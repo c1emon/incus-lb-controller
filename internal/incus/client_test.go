@@ -17,13 +17,16 @@ import (
 
 // A synchronous API double exercises SDK routing, response parsing and If-Match.
 type apiDouble struct {
-	t                    *testing.T
-	networkProject       string
-	object               *api.NetworkLoadBalancer
-	tag                  int
-	puts, posts, deletes int
-	replaceOnCreate      bool
-	staleTag             bool
+	t                      *testing.T
+	networkProject         string
+	object                 *api.NetworkLoadBalancer
+	tag                    int
+	puts, posts, deletes   int
+	replaceOnCreate        bool
+	staleTag               bool
+	createFailure          int
+	readAfterCreateFailure int
+	gets                   int
 }
 
 func (f *apiDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -64,6 +67,10 @@ func (f *apiDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.posts++
+		if f.createFailure != 0 {
+			send(f.createFailure, nil)
+			return
+		}
 		f.object = &obj
 		f.tag++
 		if f.replaceOnCreate {
@@ -73,6 +80,13 @@ func (f *apiDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		send(200, nil)
 	case networkPath + "/load-balancers/192.0.2.17":
+		if r.Method == "GET" {
+			f.gets++
+			if f.posts > 0 && f.readAfterCreateFailure != 0 {
+				send(f.readAfterCreateFailure, nil)
+				return
+			}
+		}
 		if f.object == nil {
 			send(404, nil)
 			return
@@ -218,5 +232,37 @@ func TestAPIRejectsWrongHostnameAndCA(t *testing.T) {
 	cert.RootCAs = x509.NewCertPool()
 	if _, err := New(t.Context(), s.URL, "test-project", "ovn-test", cert); err == nil {
 		t.Fatal("accepted unknown CA")
+	}
+}
+
+func TestAPICreateFailureOwnership(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		post, readAfter, gets int
+		notFound, conflict    bool
+	}{
+		{"forbidden and confirmed absent", 403, 404, 2, true, false},
+		{"address occupied outside LB path", 409, 404, 2, true, true},
+		{"unreadable after rejection", 403, 503, 2, false, false},
+		{"unreadable after conflict", 409, 403, 2, false, false},
+		{"timeout can follow a write", 408, 0, 1, false, false},
+		{"server error can follow a write", 500, 0, 1, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, s, cert := testAPI(t)
+			f.createFailure, f.readAfterCreateFailure = tc.post, tc.readAfter
+			c, err := New(t.Context(), s.URL, "test-project", "ovn-test", cert)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = c.Ensure(t.Context(), "owner", netip.MustParseAddr("192.0.2.17"), Rules{})
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("create load balancer: HTTP %d", tc.post)) ||
+				strings.Contains(err.Error(), "private") || errors.Is(err, ErrNotFound) != tc.notFound || errors.Is(err, ErrConflict) != tc.conflict {
+				t.Fatalf("unexpected create result: %v", err)
+			}
+			if f.gets != tc.gets || f.puts != 0 || f.deletes != 0 {
+				t.Fatal("unexpected follow-up requests")
+			}
+		})
 	}
 }

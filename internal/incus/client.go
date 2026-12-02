@@ -22,7 +22,7 @@ const (
 )
 
 var (
-	ErrConflict = errors.New("VIP is owned by another object")
+	ErrConflict = errors.New("VIP conflicts with another use")
 	ErrNotFound = errors.New("VIP does not exist")
 )
 
@@ -174,11 +174,24 @@ func (c *Client) Ensure(ctx context.Context, uid string, vip netip.Addr, rules R
 		if err == nil {
 			return nil
 		}
-		if !api.StatusErrorCheck(err, http.StatusConflict) {
-			return requestError("create load balancer", err)
+		createErr := requestError("create load balancer", err)
+		status, rejected := api.StatusErrorMatch(err, http.StatusBadRequest, http.StatusUnauthorized,
+			http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusConflict,
+			http.StatusPreconditionFailed, http.StatusUnprocessableEntity)
+		if !rejected {
+			// A timeout or server error can arrive after the create has taken effect.
+			return createErr
 		}
-		// Concurrent or retried creates must prove ownership before adopting the object.
+		// Confirm the current state after rejection. An earlier GET cannot establish
+		// absence when another writer may have claimed the VIP in the meantime.
 		lb, etag, err = c.readOwned(server, uid, vip)
+		if err != nil {
+			if status == http.StatusConflict && errors.Is(err, ErrNotFound) {
+				// A forward or another network can occupy a VIP without an LB at this path.
+				return errors.Join(createErr, ErrConflict, ErrNotFound)
+			}
+			return errors.Join(createErr, err)
+		}
 	}
 	if err != nil {
 		return err
