@@ -443,3 +443,47 @@ func TestLifecycleConfirmedMissingPublishedAddress(t *testing.T) {
 	f.steps(1)
 	f.status(true, vipA)
 }
+
+func TestInvalidRequestClosesUnpublishedCandidate(t *testing.T) {
+	f := newReconcileFixture(t)
+	f.steps(4)
+	f.request(vipB)
+	f.steps(1)
+	f.store.afterEnsure = func(address netip.Addr) {
+		if address == vipB {
+			f.edit(func(s *corev1.Service) {
+				delete(s.Annotations, VIPsAnnotation)
+				s.Spec.Ports[0].NodePort = 31111
+			})
+		}
+	}
+	if err := f.step(); !apierrors.IsConflict(err) {
+		t.Fatalf("expected publication conflict, got %v", err)
+	}
+	f.store.afterEnsure = nil
+	f.restart()
+	f.store.disableFailure = vipB
+	if f.step() == nil {
+		t.Fatal("expected shutdown retry")
+	}
+	f.status(false, vipA)
+	if f.store.lbs[vipA].rules.Backends[0].TargetPort != "31111" {
+		t.Fatal("published listener was not updated")
+	}
+	f.store.disableFailure = netip.Addr{}
+	f.store.subnetErr = context.DeadlineExceeded
+	if f.step() == nil {
+		t.Fatal("expected subnet failure")
+	}
+	obj := f.store.lbs[vipB]
+	if obj.uid == "" || len(obj.rules.Backends)+len(obj.rules.Ports) != 0 {
+		t.Fatal("candidate should remain owned with forwarding disabled")
+	}
+	f.store.subnetErr = nil
+	f.request(vipB)
+	f.steps(5)
+	f.status(true, vipB)
+	if f.store.lbs[vipB].rules.Backends[0].TargetPort != "31111" || f.store.created[vipB] != 1 {
+		t.Fatal("candidate did not recover with the latest port")
+	}
+}

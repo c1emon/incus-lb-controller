@@ -206,22 +206,29 @@ func (p *reconcilePass) disable(ctx context.Context) error {
 	var result error
 	for f, fb := range p.b.Families {
 		for _, addr := range fb.addresses() {
-			err := p.Store.Disable(ctx, p.b.UID, addr)
-			if errors.Is(err, incus.ErrNotFound) || errors.Is(err, incus.ErrConflict) {
-				if p.published[f] == addr {
-					delete(p.published, f)
-				}
-				if errors.Is(err, incus.ErrConflict) {
-					p.failure(f, addr, err)
-				}
-				continue
-			}
-			if err != nil {
-				result = errors.Join(result, p.failure(f, addr, err))
-			}
+			result = errors.Join(result, p.disableAddress(ctx, f, addr))
 		}
 	}
 	return result
+}
+
+// Disable only verified, owned objects. An absent or foreign address already
+// satisfies the shutdown request. Keep its binding for subsequent recovery.
+func (p *reconcilePass) disableAddress(ctx context.Context, f corev1.IPFamily, addr netip.Addr) error {
+	err := p.Store.Disable(ctx, p.b.UID, addr)
+	if errors.Is(err, incus.ErrNotFound) || errors.Is(err, incus.ErrConflict) {
+		if p.published[f] == addr {
+			delete(p.published, f)
+		}
+		if errors.Is(err, incus.ErrConflict) {
+			p.failure(f, addr, err)
+		}
+		return nil
+	}
+	if err != nil {
+		return p.failure(f, addr, err)
+	}
+	return nil
 }
 
 func (p *reconcilePass) reconcileFamilies(ctx context.Context) error {
@@ -240,6 +247,11 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context) error {
 		if p.request != nil && !want.IsValid() {
 			result = errors.Join(result, p.removeFamily(ctx, f, fb))
 			continue
+		}
+		// An invalid declaration cannot authorize an unpublished listener.
+		// Closing it requires ownership only, even if discovery failed.
+		if p.request == nil && fb.Candidate.IsValid() {
+			result = errors.Join(result, p.disableAddress(ctx, f, fb.Candidate))
 		}
 		address := fb.addresses()[0]
 		subnet := subnets[address.Is4()]
