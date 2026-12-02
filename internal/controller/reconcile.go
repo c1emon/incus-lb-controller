@@ -21,6 +21,7 @@ import (
 )
 
 type LBStore interface {
+	Owns(context.Context, string, netip.Addr) (bool, error)
 	Subnets(context.Context) (map[bool]netip.Prefix, error)
 	Ensure(context.Context, string, netip.Addr, incus.Rules) error
 	Disable(context.Context, string, netip.Addr) error
@@ -35,6 +36,7 @@ type Reconciler struct {
 	Allowed                               []netip.Prefix
 	Selector                              map[string]string
 	Store                                 LBStore
+	DriftInterval                         time.Duration // Zero uses the one-minute drift check.
 }
 
 func (r *Reconciler) warn(s *corev1.Service, reason, message string) {
@@ -69,6 +71,24 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if s.UID == "" {
 		return ctrl.Result{}, errors.New("missing Service UID")
+	}
+	if b != nil {
+		recovered, err := r.recoverPublished(ctx, s, b)
+		if err == nil && recovered {
+			_, err = newReconcilePass(r, s, b).saveBinding(ctx)
+			if err == nil {
+				return ctrl.Result{RequeueAfter: time.Millisecond}, nil
+			}
+		}
+		if err != nil {
+			r.warn(s, "BindingRecoveryFailed", err.Error())
+			if leaving || len(s.Spec.LoadBalancerSourceRanges) > 0 || ValidatePorts(s) != nil {
+				// Stop all known listeners while an uncertain status entry blocks
+				// publication and finalizer removal. Keep all recovery evidence.
+				err = errors.Join(err, newReconcilePass(r, s, b).disableForRecovery(ctx))
+			}
+			return ctrl.Result{}, err
+		}
 	}
 	run := newReconcilePass(r, s, b)
 	if leaving {
@@ -184,11 +204,21 @@ func (p *reconcilePass) failure(f corev1.IPFamily, addr netip.Addr, err error) e
 	return failure
 }
 
+// Retired addresses must stop forwarding even if deletion fails. Both
+// operations independently re-read ownership, including after an ambiguous
+// delete response. Keep the binding and retry until deletion is confirmed.
+func (p *reconcilePass) retire(ctx context.Context, f corev1.IPFamily, addr netip.Addr) error {
+	if err := p.Store.Delete(ctx, p.b.UID, addr); err != nil {
+		return errors.Join(p.failure(f, addr, err), p.disableAddress(ctx, f, addr))
+	}
+	return nil
+}
+
 func (p *reconcilePass) removeFamily(ctx context.Context, f corev1.IPFamily, fb *familyBinding) error {
 	var result error
 	for _, addr := range fb.addresses() {
-		if err := p.Store.Delete(ctx, p.b.UID, addr); err != nil {
-			result = errors.Join(result, p.failure(f, addr, err))
+		if err := p.retire(ctx, f, addr); err != nil {
+			result = errors.Join(result, err)
 		} else if p.published[f] == addr {
 			delete(p.published, f)
 		}
@@ -217,6 +247,25 @@ func (p *reconcilePass) disable(ctx context.Context) error {
 		for _, addr := range fb.addresses() {
 			result = errors.Join(result, p.disableAddress(ctx, f, addr))
 		}
+	}
+	return result
+}
+
+// When the recorded and published addresses cannot be reconciled, both
+// sources still identify potential listeners. Disable rechecks ownership for
+// each address; keep the annotation, status, and finalizer intact for recovery.
+func (p *reconcilePass) disableForRecovery(ctx context.Context) error {
+	result := p.disable(ctx)
+	for _, entry := range p.s.Status.LoadBalancer.Ingress {
+		addr := ingressAddr(entry)
+		if p.tracked[addr] || !p.allowedAddress(addr) {
+			continue
+		}
+		family := corev1.IPv6Protocol
+		if addr.Is4() {
+			family = corev1.IPv4Protocol
+		}
+		result = errors.Join(result, p.disableAddress(ctx, family, addr))
 	}
 	return result
 }
@@ -262,6 +311,25 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context) error {
 		if p.request == nil && fb.Candidate.IsValid() {
 			result = errors.Join(result, p.disableAddress(ctx, f, fb.Candidate))
 		}
+		// Retirement and cancellation depend only on recorded ownership. A
+		// failed discovery read must not keep obsolete forwarding active.
+		retired := fb.Retiring
+		superseded := fb.Candidate.IsValid() && want.IsValid() && want != fb.Candidate
+		if superseded {
+			retired = fb.Candidate
+		}
+		if retired.IsValid() {
+			if err := p.retire(ctx, f, retired); err != nil {
+				result = errors.Join(result, err)
+			} else if superseded {
+				fb.Candidate = netip.Addr{}
+				if !fb.Current.IsValid() {
+					fb.Candidate = want
+				}
+			} else {
+				fb.Retiring = netip.Addr{}
+			}
+		}
 		address := fb.addresses()[0]
 		subnet := subnets[address.Is4()]
 		if readErr != nil {
@@ -276,7 +344,22 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context) error {
 		for _, warning := range warnings {
 			p.warn(p.s, "NodeAddressMismatch", fmt.Sprintf("%s VIP %s: %s", f, address, warning))
 		}
-		result = errors.Join(result, p.reconcileFamily(ctx, f, fb, want, rules))
+		if fb.Current.IsValid() {
+			if err := p.ensure(ctx, f, fb.Current, rules); err != nil {
+				result = errors.Join(result, err)
+			} else {
+				p.published[f] = fb.Current
+			}
+		}
+		// A replacement for a superseded reservation is persisted by finish
+		// before the next pass can open it.
+		if !retired.IsValid() && fb.Candidate.IsValid() && fb.Candidate == want {
+			if err := p.ensure(ctx, f, fb.Candidate, rules); err != nil {
+				result = errors.Join(result, err)
+			} else if !fb.Current.IsValid() || len(rules.Ports) > 0 {
+				p.published[f] = fb.Candidate
+			}
+		}
 	}
 	return result
 }
@@ -292,47 +375,6 @@ func (p *reconcilePass) ensure(ctx context.Context, f corev1.IPFamily, addr neti
 		p.warn(p.s, "NoEligibleBackends", fmt.Sprintf("%s VIP %s has no eligible backends", f, addr))
 	}
 	return nil
-}
-
-func (p *reconcilePass) reconcileFamily(ctx context.Context, f corev1.IPFamily, fb *familyBinding, want netip.Addr, rules incus.Rules) error {
-	var currentErr error
-	if fb.Current.IsValid() {
-		currentErr = p.ensure(ctx, f, fb.Current, rules)
-		if currentErr == nil {
-			p.published[f] = fb.Current
-		}
-	}
-	if fb.Retiring.IsValid() {
-		if currentErr != nil && !errors.Is(currentErr, incus.ErrConflict) && !errors.Is(currentErr, incus.ErrNotFound) {
-			return currentErr
-		}
-		if err := p.Store.Delete(ctx, p.b.UID, fb.Retiring); err != nil {
-			return errors.Join(currentErr, p.failure(f, fb.Retiring, err))
-		}
-		fb.Retiring = netip.Addr{}
-		return currentErr
-	}
-	if !fb.Candidate.IsValid() {
-		return currentErr
-	}
-	if want != fb.Candidate {
-		if !want.IsValid() {
-			return currentErr
-		}
-		if err := p.Store.Delete(ctx, p.b.UID, fb.Candidate); err != nil {
-			return errors.Join(currentErr, p.failure(f, fb.Candidate, err))
-		}
-		fb.Candidate = netip.Addr{}
-		if !fb.Current.IsValid() {
-			fb.Candidate = want
-		}
-		return currentErr
-	}
-	candidateErr := p.ensure(ctx, f, fb.Candidate, rules)
-	if candidateErr == nil && (!fb.Current.IsValid() || len(rules.Ports) > 0) {
-		p.published[f] = fb.Candidate
-	}
-	return errors.Join(currentErr, candidateErr)
 }
 
 func (p *reconcilePass) finish(ctx context.Context, workErr error, leaving bool) (ctrl.Result, error) {
@@ -398,5 +440,9 @@ func (p *reconcilePass) finish(ctx context.Context, workErr error, leaving bool)
 	if changed || statusChanged {
 		return ctrl.Result{RequeueAfter: time.Millisecond}, nil
 	}
-	return ctrl.Result{RequeueAfter: time.Minute}, nil
+	interval := p.DriftInterval
+	if interval <= 0 {
+		interval = time.Minute
+	}
+	return ctrl.Result{RequeueAfter: interval}, nil
 }

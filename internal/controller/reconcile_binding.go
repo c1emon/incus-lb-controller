@@ -1,8 +1,10 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -46,6 +48,10 @@ func (b familyBinding) addresses() []netip.Addr {
 	return addresses
 }
 
+func (r *Reconciler) allowedAddress(addr netip.Addr) bool {
+	return addr.IsValid() && addr.Zone() == "" && !addr.Is4In6() && slices.ContainsFunc(r.Allowed, func(p netip.Prefix) bool { return p.Contains(addr) })
+}
+
 func (r *Reconciler) loadBinding(s *corev1.Service) (*binding, error) {
 	raw, marked := s.Annotations[bindingKey]
 	finalized := slices.Contains(s.Finalizers, Finalizer)
@@ -65,7 +71,7 @@ func (r *Reconciler) loadBinding(s *corev1.Service) (*binding, error) {
 		seen := map[netip.Addr]bool{}
 		published := 0
 		for _, addr := range fb.addresses() {
-			if (addr.Is4() && family != corev1.IPv4Protocol) || (addr.Is6() && family != corev1.IPv6Protocol) || !slices.ContainsFunc(r.Allowed, func(p netip.Prefix) bool { return p.Contains(addr) }) || seen[addr] {
+			if (addr.Is4() && family != corev1.IPv4Protocol) || (addr.Is6() && family != corev1.IPv6Protocol) || !r.allowedAddress(addr) || seen[addr] {
 				return nil, errors.New("invalid or out-of-scope address in binding")
 			}
 			seen[addr] = true
@@ -78,6 +84,53 @@ func (r *Reconciler) loadBinding(s *corev1.Service) (*binding, error) {
 		}
 	}
 	return b, nil
+}
+
+// A Service may be restored with an older copy of its binding annotation.
+// Reconstruct missing published addresses only when Incus confirms this UID owns
+// them. A status entry alone is never permission to update or delete an LB.
+func (r *Reconciler) recoverPublished(ctx context.Context, s *corev1.Service, b *binding) (bool, error) {
+	changed := false
+	for _, entry := range s.Status.LoadBalancer.Ingress {
+		addr := ingressAddr(entry)
+		if !r.allowedAddress(addr) {
+			continue
+		}
+		family := corev1.IPv6Protocol
+		if addr.Is4() {
+			family = corev1.IPv4Protocol
+		}
+		before := b.Families[family]
+		if before != nil && slices.Contains(before.addresses(), addr) {
+			continue
+		}
+		owned, err := r.Store.Owns(ctx, b.UID, addr)
+		if err != nil {
+			return changed, fmt.Errorf("check ownership of published %s VIP %s: %w", family, addr, err)
+		}
+		if !owned {
+			continue
+		}
+		recovered := &familyBinding{Current: addr}
+		if before != nil {
+			for _, old := range before.addresses() {
+				owned, err := r.Store.Owns(ctx, b.UID, old)
+				if err != nil {
+					return changed, fmt.Errorf("check ownership of recorded %s VIP %s: %w", family, old, err)
+				}
+				if !owned {
+					continue
+				}
+				if hasIngress(s, old) || recovered.Retiring.IsValid() {
+					return changed, fmt.Errorf("ambiguous published or retiring addresses for %s VIP %s", family, addr)
+				}
+				recovered.Retiring = old
+			}
+		}
+		b.Families[family] = recovered
+		changed = true
+	}
+	return changed, nil
 }
 
 func ingressAddr(entry corev1.LoadBalancerIngress) netip.Addr {

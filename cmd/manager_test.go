@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -29,42 +31,79 @@ import (
 // delete fails so shutdown occurs after publication and before cleanup.
 type sharedLB struct {
 	sync.Mutex
-	objects map[netip.Addr]incus.Rules
+	objects map[netip.Addr]replicaObject
 	creates map[netip.Addr]int
 	calls   [2]int
 	blocked bool
 }
 
+type replicaObject struct {
+	owner string
+	rules incus.Rules
+}
+
 type replicaLB struct {
+	ready   <-chan struct{}
 	state   *sharedLB
 	replica int
 }
 
-func (r replicaLB) Subnets(context.Context) (map[bool]netip.Prefix, error) {
+func (r replicaLB) Subnets(ctx context.Context) (map[bool]netip.Prefix, error) {
+	if r.ready != nil {
+		select {
+		case <-r.ready:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	return map[bool]netip.Prefix{true: netip.MustParsePrefix("10.42.0.0/24")}, nil
 }
 
-func (r replicaLB) Ensure(_ context.Context, _ string, a netip.Addr, v incus.Rules) error {
+func (r replicaLB) Owns(_ context.Context, uid string, a netip.Addr) (bool, error) {
+	r.state.Lock()
+	defer r.state.Unlock()
+	obj, ok := r.state.objects[a]
+	return ok && obj.owner == uid, nil
+}
+
+func (r replicaLB) Ensure(_ context.Context, uid string, a netip.Addr, v incus.Rules) error {
 	s := r.state
 	s.Lock()
 	defer s.Unlock()
 	s.calls[r.replica]++
-	if _, ok := s.objects[a]; !ok {
+	if obj, ok := s.objects[a]; ok && obj.owner != uid {
+		return incus.ErrConflict
+	} else if !ok {
 		s.creates[a]++
 	}
-	s.objects[a] = v
+	s.objects[a] = replicaObject{uid, v}
 	return nil
 }
 
-func (r replicaLB) Disable(ctx context.Context, uid string, a netip.Addr) error {
-	return r.Ensure(ctx, uid, a, incus.Rules{})
-}
-
-func (r replicaLB) Delete(_ context.Context, _ string, a netip.Addr) error {
+func (r replicaLB) Disable(_ context.Context, uid string, a netip.Addr) error {
 	s := r.state
 	s.Lock()
 	defer s.Unlock()
 	s.calls[r.replica]++
+	obj, ok := s.objects[a]
+	if !ok {
+		return incus.ErrNotFound
+	}
+	if obj.owner != uid {
+		return incus.ErrConflict
+	}
+	s.objects[a] = replicaObject{owner: uid}
+	return nil
+}
+
+func (r replicaLB) Delete(_ context.Context, uid string, a netip.Addr) error {
+	s := r.state
+	s.Lock()
+	defer s.Unlock()
+	s.calls[r.replica]++
+	if obj, ok := s.objects[a]; !ok || obj.owner != uid {
+		return nil
+	}
 	if r.replica == 0 {
 		s.blocked = true
 		return errors.New("injected cleanup failure")
@@ -77,6 +116,11 @@ func TestManagersTransferPublishedVIP(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("set KUBEBUILDER_ASSETS to run local API server and etcd")
 	}
+	t.Run("owned old VIP", func(t *testing.T) { testManagerTransfer(t, false) })
+	t.Run("reassigned old VIP", func(t *testing.T) { testManagerTransfer(t, true) })
+}
+
+func testManagerTransfer(t *testing.T, reassigned bool) {
 	env := &envtest.Environment{UseExistingCluster: new(false)}
 	kube, err := env.Start()
 	if err != nil {
@@ -161,7 +205,8 @@ func TestManagersTransferPublishedVIP(t *testing.T) {
 		Endpoints:   []discovery.Endpoint{{NodeName: new("worker-a"), Addresses: []string{"10.8.0.2"}}},
 	}
 	must(api.Create(ctx, ep))
-	state := &sharedLB{objects: map[netip.Addr]incus.Rules{}, creates: map[netip.Addr]int{}}
+	standbyReady := make(chan struct{})
+	state := &sharedLB{objects: map[netip.Addr]replicaObject{}, creates: map[netip.Addr]int{}}
 	start := func(id int) context.CancelFunc {
 		opts := managerOptions(ns, "incus-lb-system")
 		opts.Controller.SkipNameValidation = new(true)
@@ -170,17 +215,24 @@ func TestManagersTransferPublishedVIP(t *testing.T) {
 		opts.RetryPeriod = new(time.Second)
 		mgr, err := ctrl.NewManager(replicaConfig, opts)
 		must(err)
+		store := replicaLB{state: state, replica: id}
+		if id == 1 && reassigned {
+			store.ready = standbyReady
+		}
 		r := controller.Reconciler{
 			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Recorder: mgr.GetEventRecorder(controller.LeaseName),
 			Endpoint: "https://incus.example.net", Project: "p", Network: "n", Namespace: ns,
 			Allowed:  []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")},
-			Selector: map[string]string{"entry": "yes"}, Store: replicaLB{state, id},
+			Selector: map[string]string{"entry": "yes"}, Store: store,
+		}
+		if id == 1 {
+			r.DriftInterval = time.Second
 		}
 		must(r.SetupWithManager(mgr))
 		mctx, cancel := context.WithCancel(ctx)
 		done := make(chan error, 1)
 		go func() { done <- mgr.Start(mctx) }()
-		t.Cleanup(func() {
+		stop := sync.OnceFunc(func() {
 			cancel()
 			select {
 			case err := <-done:
@@ -191,7 +243,8 @@ func TestManagersTransferPublishedVIP(t *testing.T) {
 				t.Error("manager did not stop")
 			}
 		})
-		return cancel
+		t.Cleanup(stop)
+		return stop
 	}
 	published := func(a netip.Addr) bool {
 		var got core.Service
@@ -204,11 +257,14 @@ func TestManagersTransferPublishedVIP(t *testing.T) {
 	backend := func(ip string) bool {
 		state.Lock()
 		defer state.Unlock()
-		bs := state.objects[old].Backends
+		bs := state.objects[old].rules.Backends
 		return len(bs) == 1 && bs[0].TargetAddress == ip
 	}
 	stopFirst := start(0)
 	eventually("existing service was not reconciled", func() bool { return published(old) && backend("10.42.0.10") })
+	if !reassigned {
+		verifyRejectedServiceExit(t, api)
+	}
 	start(1)
 	ep.Endpoints[0].NodeName = new("worker-b")
 	must(api.Update(ctx, ep))
@@ -243,14 +299,67 @@ func TestManagersTransferPublishedVIP(t *testing.T) {
 		t.Fatal("standby wrote before takeover")
 	}
 	stopFirst()
+	var foreign replicaObject
+	if reassigned {
+		state.Lock()
+		foreign = replicaObject{owner: "another-service", rules: state.objects[next].rules}
+		state.objects[old] = foreign
+		state.Unlock()
+		close(standbyReady)
+	}
 	eventually("standby did not recover pending cleanup", func() bool {
+		var current core.Service
+		if api.Get(ctx, client.ObjectKeyFromObject(svc), &current) != nil {
+			return false
+		}
+		binding := current.Annotations["incus-lb-controller.io/binding"]
+		if !strings.Contains(binding, next.String()) || strings.Contains(binding, old.String()) {
+			return false
+		}
 		state.Lock()
 		defer state.Unlock()
-		_, hasOld := state.objects[old]
-		return !hasOld && state.calls[1] > 0 && state.creates[next] == 1
+		obj, hasOld := state.objects[old]
+		retired := !hasOld
+		if reassigned {
+			retired = hasOld && reflect.DeepEqual(obj, foreign)
+		}
+		return retired && state.calls[1] > 0 && state.creates[next] == 1
 	})
 	must(api.Get(ctx, leaseKey, &lease))
 	if *lease.Spec.HolderIdentity == firstHolder || !published(next) {
 		t.Fatal("expected new Lease holder and unchanged published VIP")
+	}
+	if !reassigned {
+		verifyTimedDriftRepair(t, api, svc, state, next, eventually)
+	}
+}
+
+func verifyTimedDriftRepair(t *testing.T, api client.Client, svc *core.Service, state *sharedLB, vip netip.Addr, eventually func(string, func() bool)) {
+	t.Helper()
+	ctx := t.Context()
+	var baseline core.Service
+	if err := api.Get(ctx, client.ObjectKeyFromObject(svc), &baseline); err != nil {
+		t.Fatal(err)
+	}
+	// Let events from the handoff drain before changing only the external store.
+	time.Sleep(2 * time.Second)
+	state.Lock()
+	desired := state.objects[vip]
+	state.objects[vip] = replicaObject{owner: desired.owner}
+	state.Unlock()
+	if len(desired.rules.Backends) == 0 || len(desired.rules.Ports) == 0 {
+		t.Fatal("expected working listener before injecting drift")
+	}
+	eventually("timer did not restore external rules", func() bool {
+		state.Lock()
+		defer state.Unlock()
+		return reflect.DeepEqual(state.objects[vip], desired) && state.creates[vip] == 1
+	})
+	var after core.Service
+	if err := api.Get(ctx, client.ObjectKeyFromObject(svc), &after); err != nil {
+		t.Fatal(err)
+	}
+	if after.ResourceVersion != baseline.ResourceVersion {
+		t.Fatal("Service changed during timer-only recovery")
 	}
 }

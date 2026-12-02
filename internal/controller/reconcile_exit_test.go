@@ -38,6 +38,20 @@ func TestRejectedServiceTypeExit(t *testing.T) {
 }
 
 func TestRestrictedServiceRemovesDroppedFamily(t *testing.T) {
+	t.Run("source ranges", func(t *testing.T) {
+		verifyDisabledFamilyShrink(t, func(s *corev1.Service) {
+			s.Spec.LoadBalancerSourceRanges = []string{"198.51.100.0/24"}
+		})
+	})
+	t.Run("missing NodePort", func(t *testing.T) {
+		verifyDisabledFamilyShrink(t, func(s *corev1.Service) {
+			s.Spec.Ports[0].NodePort = 0
+		})
+	})
+}
+
+func verifyDisabledFamilyShrink(t *testing.T, configure func(*corev1.Service)) {
+	t.Helper()
 	f := newReconcileFixture(t)
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
@@ -46,7 +60,7 @@ func TestRestrictedServiceRemovesDroppedFamily(t *testing.T) {
 	f.steps(4)
 	f.status(true, vipA, vip6)
 	f.edit(func(s *corev1.Service) {
-		s.Spec.LoadBalancerSourceRanges = []string{"198.51.100.0/24"}
+		configure(s)
 		s.Annotations[VIPsAnnotation] = vipA.String()
 	})
 	f.steps(1)
