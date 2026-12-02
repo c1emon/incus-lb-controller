@@ -21,3 +21,15 @@
 ## 4. 现场验收（窗口待定）
 
 - [ ] 4.1 在另行确认的 sea 窗口使用无 selector 的 Service 和两份独立 EndpointSlice，只清空并恢复 IPv6 端点，按设计中的 Local 场景核对精确前缀撤告与恢复、VIP 归属、Service 状态及两族 LAN 流量。以现场观测判定，保留结果和收敛时间。
+
+### 2026-12-02 sea 数据面实测（4.1 部分验证）
+
+在 sea-node-net 给无 selector 的双栈 Local Service 配置独立的 IPv4、IPv6 EndpointSlice。两族分别指向不同 worker 上的真实回显 Pod，监听 TCP 8080，实际 NodePort 为 30520。从 VLAN 99 的 Mac 经 OPNsense 发起新连接，后端看到该 LAN 客户端的对应地址。
+
+| 阶段 | OPNsense 精确 BGP 路由 | LAN 新连接 |
+| --- | --- | --- |
+| 两族均有后端 | 172.24.33.10/32 与 fdef:45aa:4b75:1021::10/128 各有 3 条路径 | 两族分别到达 echo-01、echo-02 |
+| 清空 IPv6 EndpointSlice，人工清空 IPv6 LB 转发 | /128 消失；/32 仍有 3 条路径。两个 Incus LB 均保留，IPv6 为 0 个监听、0 个后端 | IPv6 在 2 秒内未连通，IPv4 新连接成功 |
+| 恢复 IPv6 EndpointSlice，人工恢复原 LB 转发 | 同一 /128 恢复 3 条路径；/32 仍有 3 条路径 | 两族新连接均成功 |
+
+从发起 Incus 更新到首次观测撤告约 0.63 秒；恢复更新到观测到路由并成功连接约 0.66 秒。手工 LB 操作通过 Incus 管理端执行。没有运行 controller，Service ingress 发布、EndpointSlice 事件自动触发以及 controller 收敛耗时仍待验证。当前控制台入口终止 TLS，宿主 API 只允许 edge 来源，现有集群证书为自签叶证书。完整验收需提供可从 controller 访问的端到端 mTLS 入口、匹配的服务端信任配置及可维护目标 LB 的专用身份。
