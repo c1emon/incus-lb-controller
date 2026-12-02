@@ -43,7 +43,7 @@ nodes:
     incus-lb-controller.io/ingress: "true"
 ```
 
-上述字段均必填。endpoint 须为带主机的 HTTPS URL，VIP 允许列表须含有效 CIDR，selector 是非空的标签等值映射。每个 Pod 启动时校验配置、CA 和客户端证书密钥对，Incus 连接使用该 CA 校验服务端证书及主机名。错误信息只含字段名、文件路径或失败原因。更新 ConfigMap 或轮换 Secret 后滚动重启；变更管理范围前须按迁移章节清理。
+上述字段均必填。endpoint 须为带主机的 HTTPS URL，VIP 允许列表须含有效 CIDR，selector 是非空的标签等值映射。每个 Pod 启动时校验配置、CA 和客户端证书密钥对，Incus 连接校验服务端证书及主机名；部署方也可在 ca.crt 中显式信任经独立管理通道确认的自签服务端叶证书。错误信息只含字段名、文件路径或失败原因。更新 ConfigMap 或轮换 Secret 后滚动重启；变更管理范围前须按迁移章节清理。
 
 副本数由 Deployment 的 `spec.replicas` 设置，默认示例为 1。所有副本均启用同一选主逻辑，在 **Deployment 所在 namespace** 竞争名为 `incus-lb-controller` 的 Lease。Pod 通过 Downward API 获取自身 namespace，Lease RBAC 授予此 namespace；业务观察范围来自 `services.watchNamespace`。同一部署各副本使用同一 Incus 身份、配置和 Lease，获选后启动调谐，失去领导权时终止调谐。接管者从持久绑定、Service 状态和 Incus 对象恢复进度。
 

@@ -20,7 +20,7 @@
 
 ## 4. 现场验收（窗口待定）
 
-- [ ] 4.1 在另行确认的 sea 窗口使用无 selector 的 Service 和两份独立 EndpointSlice，只清空并恢复 IPv6 端点，按设计中的 Local 场景核对精确前缀撤告与恢复、VIP 归属、Service 状态及两族 LAN 流量。以现场观测判定，保留结果和收敛时间。
+- [x] 4.1 在另行确认的 sea 窗口使用无 selector 的 Service 和两份独立 EndpointSlice，只清空并恢复 IPv6 端点，按设计中的 Local 场景核对精确前缀撤告与恢复、VIP 归属、Service 状态及两族 LAN 流量。以现场观测判定，保留结果和收敛时间。
 
 ### 2026-12-02 sea 数据面实测（4.1 部分验证）
 
@@ -33,3 +33,18 @@
 | 恢复 IPv6 EndpointSlice，人工恢复原 LB 转发 | 同一 /128 恢复 3 条路径；/32 仍有 3 条路径 | 两族新连接均成功 |
 
 从发起 Incus 更新到首次观测撤告约 0.63 秒；恢复更新到观测到路由并成功连接约 0.66 秒。手工 LB 操作通过 Incus 管理端执行。没有运行 controller，Service ingress 发布、EndpointSlice 事件自动触发以及 controller 收敛耗时仍待验证。当前控制台入口终止 TLS，宿主 API 只允许 edge 来源，现有集群证书为自签叶证书。完整验收需提供可从 controller 访问的端到端 mTLS 入口、匹配的服务端信任配置及可维护目标 LB 的专用身份。
+
+### 2026-12-02 sea controller 端到端验收
+
+使用提交 `403b5f0` 的 linux/amd64 单副本 controller，在 K3s v1.36.6+k3s1 上通过 edge-b 临时 TCP 透传连接 Incus。专用客户端身份限制在 sea 项目；controller 显式信任由管理端取得的自签服务端证书，按主机名 io 验证。Service 为无 selector 的双栈 Local 模式，端口 8080，NodePort 30271。IPv4、IPv6 EndpointSlice 分别指向两台 worker 的真实回显 Pod。
+
+| 操作 | controller、Incus 和 Service | OPNsense 与 VLAN 99 LAN |
+| --- | --- | --- |
+| 建立基线 | 自动创建两个归属标记与 Service UID 一致的 LB，每族 1 个监听、1 个后端；两项 ingress 均为 Proxy，请求条件为 True | IPv4 /32、IPv6 /128 各 3 条 BGP 路径；连接分别到达两台 worker，Pod 看到 LAN 客户端源地址 |
+| 仅清空 IPv6 EndpointSlice | IPv6 LB 保持归属，监听与后端清零，产生 NoEligibleBackends 事件；双栈 ingress 和请求条件保持 | 从发起切片更新到首次看到 /128 撤告约 1.05 秒；IPv6 新连接超时；IPv4 /32 保有 3 条路径 |
+| 恢复原 IPv6 EndpointSlice | 同一 VIP 自动恢复 1 个监听、1 个后端 | 从发起切片更新到确认 /128 恢复 3 条路径并成功建立 IPv6 新连接约 0.94 秒；跨撤告与恢复采样的 14 次 IPv4 新连接全部成功 |
+| 删除 Service | controller 完成 finalizer 清理，目标网络的 LB 数为 0 | 两个精确前缀均消失 |
+
+时间为单次观测值，包含 kubectl、SSH 查询或 LAN 请求耗时。测试只操作 EndpointSlice 和 Service，LB 变更全部由 controller 执行。多副本接管另由本地 envtest 覆盖。
+
+验收后已删除测试 namespace、临时集群 RBAC、节点标签、测试镜像和专用 Incus 信任项。edge-b 的临时监听及回程规则已撤除，Nginx 原配置经比对恢复，原有 API 的双栈连通已复核。
