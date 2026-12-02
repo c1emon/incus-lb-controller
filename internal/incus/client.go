@@ -1,0 +1,242 @@
+// Package incus manages controller-owned load balancers on one configured OVN network.
+package incus
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"slices"
+	"time"
+
+	sdk "github.com/lxc/incus/v7/client"
+	"github.com/lxc/incus/v7/shared/api"
+)
+
+const (
+	uidKey    = "user.incus-lb-controller.uid"
+	familyKey = "user.incus-lb-controller.family"
+)
+
+var (
+	ErrConflict = errors.New("VIP is owned by another object")
+	ErrNotFound = errors.New("VIP does not exist")
+)
+
+type Rules struct {
+	Ports    []api.NetworkLoadBalancerPort
+	Backends []api.NetworkLoadBalancerBackend
+}
+
+type Client struct {
+	server           *sdk.ProtocolIncus
+	project, network string
+}
+
+// endpointTransport ensures a redirect cannot forward requests to another server.
+type endpointTransport struct {
+	base *http.Transport
+	host string
+}
+
+// The SDK requires both RoundTrip and access to the underlying transport.
+func (t endpointTransport) Transport() *http.Transport { return t.base }
+func (t endpointTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Scheme != "https" || req.URL.Host != t.host {
+		return nil, errors.New("unexpected Incus endpoint")
+	}
+	return t.base.RoundTrip(req)
+}
+
+func New(ctx context.Context, endpoint, project, network string, tlsConfig *tls.Config) (*Client, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || project == "" || network == "" {
+		return nil, errors.New("invalid Incus endpoint, project or network")
+	}
+	if tlsConfig == nil || tlsConfig.RootCAs == nil || len(tlsConfig.Certificates) == 0 || tlsConfig.InsecureSkipVerify {
+		return nil, errors.New("Incus requires a client certificate and trusted CA")
+	}
+	verifiedTLS := tlsConfig.Clone()
+	verifiedTLS.ServerName = u.Hostname()
+	server, err := sdk.ConnectIncusWithContext(ctx, endpoint, &sdk.ConnectionArgs{
+		UserAgent:     "incus-lb-controller",
+		SkipGetEvents: true,
+		HTTPClient:    &http.Client{Timeout: 30 * time.Second},
+		TransportWrapper: func(t *http.Transport) sdk.HTTPTransporter {
+			t.TLSClientConfig = verifiedTLS
+			t.DialTLSContext = nil // Use net/http's standard TLS handshake, with the configured hostname.
+			return endpointTransport{t, u.Host}
+		},
+	})
+	if err != nil {
+		return nil, requestError("connect to Incus", err)
+	}
+	server.RequireAuthenticated(true)
+	// The SDK's concrete client exposes per-request context on its project-scoped copy.
+	scoped := server.UseProject(project).(*sdk.ProtocolIncus)
+	return &Client{scoped, project, network}, nil
+}
+
+// Do not expose server response bodies or request credentials in Events.
+func requestError(op string, err error) error {
+	if code, ok := api.StatusErrorMatch(err); ok {
+		return fmt.Errorf("%s: HTTP %d", op, code)
+	}
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%s: %w", op, context.DeadlineExceeded)
+	}
+	return fmt.Errorf("%s: connection or protocol failure", op)
+}
+
+func (c *Client) target(server sdk.InstanceServer) (*api.Network, error) {
+	n, _, err := server.GetNetwork(c.network)
+	if err != nil {
+		return nil, requestError("read target network", err)
+	}
+	if n.Type != "ovn" || !n.Managed || n.Project != c.project || n.Name != c.network {
+		return nil, errors.New("target is not the configured project's managed OVN network")
+	}
+	return n, nil
+}
+
+// Subnets returns the observed business subnet per family, keyed by Is4().
+func (c *Client) Subnets(ctx context.Context) (map[bool]netip.Prefix, error) {
+	n, err := c.target(c.server.WithContext(ctx))
+	if err != nil {
+		return nil, err
+	}
+	result := map[bool]netip.Prefix{}
+	for v4, key := range map[bool]string{true: "ipv4.address", false: "ipv6.address"} {
+		raw := n.Config[key]
+		if raw == "" || raw == "none" {
+			continue
+		}
+		p, err := netip.ParsePrefix(raw)
+		if err != nil || p.Addr().Is4() != v4 || p.Addr().Is4In6() {
+			return nil, fmt.Errorf("invalid OVN %s subnet", key)
+		}
+		result[v4] = p.Masked()
+	}
+	if len(result) == 0 {
+		return nil, errors.New("no configured OVN business subnets")
+	}
+	return result, nil
+}
+
+func family(vip netip.Addr) string {
+	if vip.Is4() {
+		return "IPv4"
+	}
+	return "IPv6"
+}
+
+func (c *Client) readOwned(server sdk.InstanceServer, uid string, vip netip.Addr) (*api.NetworkLoadBalancer, string, error) {
+	if uid == "" || !vip.IsValid() || vip.Is4In6() || vip.Zone() != "" {
+		return nil, "", errors.New("invalid VIP or Service UID")
+	}
+	lb, tag, err := server.GetNetworkLoadBalancer(c.network, vip.String())
+	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		return nil, "", ErrNotFound
+	}
+	if err != nil {
+		return nil, "", requestError("read load balancer", err)
+	}
+	listen, err := netip.ParseAddr(lb.ListenAddress)
+	if err != nil || listen != vip {
+		return nil, "", errors.New("unexpected Incus listen address")
+	}
+	if lb.Config[uidKey] != uid {
+		return nil, "", ErrConflict
+	}
+	if lb.Config[familyKey] != family(vip) {
+		return nil, "", errors.New("inconsistent address family on owned load balancer")
+	}
+	return lb, tag, nil
+}
+
+func (c *Client) Ensure(ctx context.Context, uid string, vip netip.Addr, rules Rules) error {
+	server := c.server.WithContext(ctx)
+	if _, err := c.target(server); err != nil {
+		return err
+	}
+	lb, etag, err := c.readOwned(server, uid, vip)
+	if errors.Is(err, ErrNotFound) {
+		post := api.NetworkLoadBalancersPost{ListenAddress: vip.String(), NetworkLoadBalancerPut: api.NetworkLoadBalancerPut{
+			Config: api.ConfigMap{uidKey: uid, familyKey: family(vip)}, Ports: rules.Ports, Backends: rules.Backends,
+		}}
+		err = server.CreateNetworkLoadBalancer(c.network, post)
+		if err == nil {
+			return nil
+		}
+		if !api.StatusErrorCheck(err, http.StatusConflict) {
+			return requestError("create load balancer", err)
+		}
+		// Concurrent or retried creates must prove ownership before adopting the object.
+		lb, etag, err = c.readOwned(server, uid, vip)
+	}
+	if err != nil {
+		return err
+	}
+	return c.update(server, lb, etag, rules)
+}
+
+func (c *Client) Disable(ctx context.Context, uid string, vip netip.Addr) error {
+	server := c.server.WithContext(ctx)
+	if _, err := c.target(server); err != nil {
+		return err
+	}
+	lb, etag, err := c.readOwned(server, uid, vip)
+	if err != nil {
+		return err
+	}
+	return c.update(server, lb, etag, Rules{})
+}
+
+func (c *Client) update(server sdk.InstanceServer, lb *api.NetworkLoadBalancer, etag string, rules Rules) error {
+	samePorts := slices.EqualFunc(lb.Ports, rules.Ports, func(a, b api.NetworkLoadBalancerPort) bool {
+		return a.Protocol == b.Protocol && a.Description == b.Description && a.ListenPort == b.ListenPort && slices.Equal(a.TargetBackend, b.TargetBackend)
+	})
+	if samePorts && slices.Equal(lb.Backends, rules.Backends) {
+		return nil
+	}
+	if etag == "" {
+		return errors.New("missing Incus load balancer ETag")
+	}
+	put := lb.Writable()
+	put.Ports, put.Backends = rules.Ports, rules.Backends
+	if err := server.UpdateNetworkLoadBalancer(c.network, lb.ListenAddress, put, etag); err != nil {
+		return requestError("update load balancer", err)
+	}
+	return nil
+}
+
+func (c *Client) Delete(ctx context.Context, uid string, vip netip.Addr) error {
+	server := c.server.WithContext(ctx)
+	if _, err := c.target(server); err != nil {
+		return err
+	}
+	_, _, err := c.readOwned(server, uid, vip)
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err = server.DeleteNetworkLoadBalancer(c.network, vip.String()); err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) {
+		return requestError("delete load balancer", err)
+	}
+	_, _, err = c.readOwned(server, uid, vip)
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return errors.New("owned load balancer still present after deletion")
+}

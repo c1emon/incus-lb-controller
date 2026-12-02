@@ -1,0 +1,222 @@
+package incus
+
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"testing"
+
+	"github.com/lxc/incus/v7/shared/api"
+)
+
+// A synchronous API double exercises SDK routing, response parsing and If-Match.
+type apiDouble struct {
+	t                    *testing.T
+	networkProject       string
+	object               *api.NetworkLoadBalancer
+	tag                  int
+	puts, posts, deletes int
+	replaceOnCreate      bool
+	staleTag             bool
+}
+
+func (f *apiDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	send := func(code int, value any) {
+		w.WriteHeader(code)
+		if code >= 400 {
+			_ = json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": "private server diagnostic", "error_code": code})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"type": "sync", "status_code": 200, "metadata": value})
+	}
+	if len(r.TLS.PeerCertificates) == 0 {
+		send(403, nil)
+		return
+	}
+	if r.URL.Path == "/1.0" {
+		send(200, map[string]any{"api_extensions": []string{"network", "network_load_balancer"}})
+		return
+	}
+	if r.URL.Query().Get("project") != "test-project" || r.Header.Get("X-Incus-authenticated") != "true" {
+		f.t.Error("incorrect project or missing auth header")
+		send(400, nil)
+		return
+	}
+	const networkPath = "/1.0/networks/ovn-test"
+	switch r.URL.Path {
+	case networkPath:
+		send(200, map[string]any{"managed": true, "name": "ovn-test", "project": f.networkProject, "type": "ovn", "config": map[string]string{"ipv4.address": "10.78.0.1/24", "ipv6.address": "2001:db8:45::1/64"}})
+	case networkPath + "/load-balancers":
+		if r.Method != "POST" {
+			send(405, nil)
+			return
+		}
+		var obj api.NetworkLoadBalancer
+		if err := json.NewDecoder(r.Body).Decode(&obj); err != nil {
+			send(400, nil)
+			return
+		}
+		f.posts++
+		f.object = &obj
+		f.tag++
+		if f.replaceOnCreate {
+			obj.Config[uidKey] = "foreign"
+			send(409, nil)
+			return
+		}
+		send(200, nil)
+	case networkPath + "/load-balancers/192.0.2.17":
+		if f.object == nil {
+			send(404, nil)
+			return
+		}
+		tag := fmt.Sprintf("%q", fmt.Sprint(f.tag))
+		switch r.Method {
+		case "GET":
+			w.Header().Set("ETag", tag)
+			send(200, f.object)
+		case "PUT":
+			if r.Header.Get("If-Match") != tag {
+				f.t.Error("missing or stale If-Match")
+				send(412, nil)
+				return
+			}
+			if f.staleTag {
+				f.tag++
+				f.staleTag = false
+				send(412, nil)
+				return
+			}
+			if err := json.NewDecoder(r.Body).Decode(&f.object.NetworkLoadBalancerPut); err != nil {
+				send(400, nil)
+				return
+			}
+			f.puts++
+			f.tag++
+			send(200, nil)
+		case "DELETE":
+			f.object = nil
+			f.deletes++
+			send(200, nil)
+		default:
+			send(405, nil)
+		}
+	default:
+		f.t.Error("unexpected request path")
+		send(404, nil)
+	}
+}
+
+func testAPI(t *testing.T) (*apiDouble, *httptest.Server, *tls.Config) {
+	t.Helper()
+	f := &apiDouble{t: t, networkProject: "test-project"}
+	s := httptest.NewUnstartedServer(f)
+	s.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert}
+	s.StartTLS()
+	t.Cleanup(s.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(s.Certificate())
+	return f, s, &tls.Config{RootCAs: roots, Certificates: s.TLS.Certificates}
+}
+
+func TestAPILifecycle(t *testing.T) {
+	f, s, cert := testAPI(t)
+	ctx := t.Context()
+	c, err := New(ctx, s.URL, "test-project", "ovn-test", cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subnets, err := c.Subnets(ctx)
+	if err != nil || subnets[true].String() != "10.78.0.0/24" || subnets[false].String() != "2001:db8:45::/64" {
+		t.Fatalf("subnets %v: %v", subnets, err)
+	}
+	vip := netip.MustParseAddr("192.0.2.17")
+	rules := Rules{Ports: []api.NetworkLoadBalancerPort{{ListenPort: "80", Protocol: "tcp", TargetBackend: []string{"n1"}}}, Backends: []api.NetworkLoadBalancerBackend{{Name: "n1", TargetPort: "30080", TargetAddress: "10.78.0.2"}}}
+	for range 2 {
+		if err = c.Ensure(ctx, "owner", vip, rules); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f.posts != 1 || f.puts != 0 || f.object.Config[uidKey] != "owner" || f.object.Config[familyKey] != "IPv4" {
+		t.Fatal("create was not idempotent or ownership markers missing")
+	}
+	f.object.Config["user.other"] = "test"
+	f.staleTag = true
+	if err = c.Disable(ctx, "owner", vip); err == nil || strings.Contains(err.Error(), "private") || errors.Is(err, ErrConflict) {
+		t.Fatalf("stale ETag classification: %v", err)
+	}
+	if len(f.object.Ports) != 1 {
+		t.Fatal("conflicting update overwrote ports")
+	}
+	if err = c.Disable(ctx, "owner", vip); err != nil {
+		t.Fatal(err)
+	}
+	if f.object.ListenAddress != vip.String() || f.object.Config["user.other"] != "test" || len(f.object.Backends)+len(f.object.Ports) != 0 {
+		t.Fatal("disable lost reservation or retained rules")
+	}
+	if err = c.Ensure(ctx, "owner", vip, rules); err != nil {
+		t.Fatal(err)
+	}
+	if f.posts != 1 || f.puts != 2 || len(f.object.Ports) != 1 || len(f.object.Backends) != 1 {
+		t.Fatal("recovery did not restore original object")
+	}
+	f.networkProject = "default"
+	if err = c.Delete(ctx, "owner", vip); err == nil || f.deletes != 0 {
+		t.Fatal("cleanup crossed effective project")
+	}
+	f.networkProject = "test-project"
+	f.object.Config[familyKey] = "IPv6"
+	if err = c.Delete(ctx, "owner", vip); err == nil || f.deletes != 0 {
+		t.Fatal("accepted inconsistent family marker")
+	}
+	f.object.Config[familyKey] = "IPv4"
+	if err = c.Delete(ctx, "owner", vip); err != nil || f.deletes != 1 {
+		t.Fatalf("delete: %v", err)
+	}
+}
+
+func TestAPICreateRaceAndForeignOwnership(t *testing.T) {
+	f, s, cert := testAPI(t)
+	ctx := t.Context()
+	c, err := New(ctx, s.URL, "test-project", "ovn-test", cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vip := netip.MustParseAddr("192.0.2.17")
+	if err = c.Disable(ctx, "owner", vip); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("absent: %v", err)
+	}
+	f.replaceOnCreate = true
+	for range 2 {
+		if err = c.Ensure(ctx, "owner", vip, Rules{}); !errors.Is(err, ErrConflict) {
+			t.Fatalf("foreign: %v", err)
+		}
+	}
+	if err = c.Disable(ctx, "owner", vip); !errors.Is(err, ErrConflict) {
+		t.Fatalf("disable foreign: %v", err)
+	}
+	if err = c.Delete(ctx, "owner", vip); err != nil {
+		t.Fatal(err)
+	}
+	if f.posts != 1 || f.puts != 0 || f.deletes != 0 || f.object.Config[uidKey] != "foreign" {
+		t.Fatal("modified foreign object")
+	}
+}
+
+func TestAPIRejectsWrongHostnameAndCA(t *testing.T) {
+	_, s, cert := testAPI(t)
+	if _, err := New(t.Context(), strings.Replace(s.URL, "127.0.0.1", "localhost", 1), "test-project", "ovn-test", cert); err == nil {
+		t.Fatal("accepted certificate for wrong host")
+	}
+	cert.RootCAs = x509.NewCertPool()
+	if _, err := New(t.Context(), s.URL, "test-project", "ovn-test", cert); err == nil {
+		t.Fatal("accepted unknown CA")
+	}
+}
