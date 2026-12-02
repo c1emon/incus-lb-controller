@@ -1,0 +1,120 @@
+// Package config validates the controller's mounted configuration before startup.
+package config
+
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/yaml"
+)
+
+const TLSDirectory = "/var/run/incus-lb-controller/tls"
+
+type Config struct {
+	Incus struct {
+		Endpoint string `json:"endpoint"`
+		Project  string `json:"project"`
+		Network  string `json:"network"`
+	} `json:"incus"`
+	Services struct {
+		WatchNamespace  string   `json:"watchNamespace"`
+		AllowedVIPCIDRs []string `json:"allowedVIPCIDRs"`
+	} `json:"services"`
+	Nodes struct {
+		Selector map[string]string `json:"selector"`
+	} `json:"nodes"`
+}
+
+func Load(path, tlsDirectory string) (*Config, []netip.Prefix, *tls.Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("read config: %w", err)
+	}
+	var c Config
+	if err := yaml.UnmarshalStrict(data, &c); err != nil {
+		return nil, nil, nil, errors.New("invalid configuration YAML or unknown field")
+	}
+	allowed, err := c.validate()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	transport, err := loadTLS(tlsDirectory)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return &c, allowed, transport, nil
+}
+
+func (c *Config) validate() ([]netip.Prefix, error) {
+	u, err := url.Parse(c.Incus.Endpoint)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return nil, errors.New("incus.endpoint must be an HTTPS server URL")
+	}
+	for _, field := range []struct{ name, value string }{{"incus.project", c.Incus.Project}, {"incus.network", c.Incus.Network}} {
+		if strings.TrimSpace(field.value) == "" || strings.TrimSpace(field.value) != field.value || strings.ContainsAny(field.value, "/\\") {
+			return nil, fmt.Errorf("invalid %s", field.name)
+		}
+	}
+	if len(validation.IsDNS1123Label(c.Services.WatchNamespace)) != 0 {
+		return nil, errors.New("invalid services.watchNamespace")
+	}
+	if len(c.Nodes.Selector) == 0 {
+		return nil, errors.New("nodes.selector is required")
+	}
+	for k, v := range c.Nodes.Selector {
+		if len(validation.IsQualifiedName(k)) > 0 || len(validation.IsValidLabelValue(v)) > 0 {
+			return nil, errors.New("invalid nodes.selector label")
+		}
+	}
+	if len(c.Services.AllowedVIPCIDRs) == 0 {
+		return nil, errors.New("services.allowedVIPCIDRs is required")
+	}
+	var allowed []netip.Prefix
+	for _, cidr := range c.Services.AllowedVIPCIDRs {
+		p, err := netip.ParsePrefix(cidr)
+		if err != nil || p.Addr().Is4In6() {
+			return nil, errors.New("invalid services.allowedVIPCIDRs prefix")
+		}
+		allowed = append(allowed, p.Masked())
+	}
+	return allowed, nil
+}
+
+func loadTLS(dir string) (*tls.Config, error) {
+	cert, err := tls.LoadX509KeyPair(filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key"))
+	if err != nil {
+		return nil, errors.New("cannot load matching tls.crt and tls.key")
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "ca.crt"))
+	if err != nil {
+		return nil, errors.New("cannot read ca.crt")
+	}
+	roots := x509.NewCertPool()
+	count := 0
+	for len(strings.TrimSpace(string(data))) > 0 {
+		block, rest := pem.Decode(data)
+		if block == nil || block.Type != "CERTIFICATE" {
+			return nil, errors.New("invalid ca.crt PEM")
+		}
+		ca, err := x509.ParseCertificate(block.Bytes)
+		if err != nil || !ca.IsCA {
+			return nil, errors.New("invalid CA certificate in ca.crt")
+		}
+		roots.AddCert(ca)
+		count++
+		data = rest
+	}
+	if count == 0 {
+		return nil, errors.New("ca.crt is empty")
+	}
+	return &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, Certificates: []tls.Certificate{cert}}, nil
+}
