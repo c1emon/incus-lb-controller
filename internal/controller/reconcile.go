@@ -60,6 +60,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	leaving := !s.DeletionTimestamp.IsZero() || !Managed(s, r.Namespace)
 	if leaving && b == nil {
+		// A rejected declaration can have a Condition without ever having
+		// reserved an address. On exit only remove the Condition we own.
+		if meta.RemoveStatusCondition(&s.Status.Conditions, requestCondition) {
+			return ctrl.Result{}, r.Client.Status().Update(ctx, s)
+		}
 		return ctrl.Result{}, nil
 	}
 	if s.UID == "" {
@@ -205,6 +210,10 @@ func (p *reconcilePass) cleanup(ctx context.Context) error {
 func (p *reconcilePass) disable(ctx context.Context) error {
 	var result error
 	for f, fb := range p.b.Families {
+		if p.request != nil && !p.request[f].IsValid() {
+			result = errors.Join(result, p.removeFamily(ctx, f, fb))
+			continue
+		}
 		for _, addr := range fb.addresses() {
 			result = errors.Join(result, p.disableAddress(ctx, f, addr))
 		}
