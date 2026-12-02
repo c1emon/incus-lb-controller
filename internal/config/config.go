@@ -2,6 +2,7 @@
 package config
 
 import (
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
@@ -105,11 +106,17 @@ func loadTLS(dir string) (*tls.Config, error) {
 		if block == nil || block.Type != "CERTIFICATE" {
 			return nil, errors.New("invalid ca.crt PEM")
 		}
-		ca, err := x509.ParseCertificate(block.Bytes)
-		if err != nil || !ca.IsCA {
-			return nil, errors.New("invalid CA certificate in ca.crt")
+		anchor, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, errors.New("invalid certificate in ca.crt")
 		}
-		roots.AddCert(ca)
+		// Incus clusters can use a self-signed leaf. Trust the exact certificate
+		// supplied by the operator; net/http still verifies the name and validity.
+		if !anchor.IsCA && (!bytes.Equal(anchor.RawIssuer, anchor.RawSubject) ||
+			anchor.CheckSignature(anchor.SignatureAlgorithm, anchor.RawTBSCertificate, anchor.Signature) != nil) {
+			return nil, errors.New("ca.crt requires a CA or a self-signed server certificate")
+		}
+		roots.AddCert(anchor)
 		count++
 		data = rest
 	}

@@ -34,3 +34,5 @@ KUBEBUILDER_ASSETS="$(setup-envtest use -p path 1.37.x)" go test -count=1 ./...
 集成测试启动本地 API server 和 etcd，使用共享 Lease 和可注入清理失败的 Incus 替身。实际 OVN 转发、客户端源地址、LAN 连通性及 BGP 撤告和恢复须另约 sea 窗口验收。双栈 Local 验收步骤见 [变更设计](openspec/changes/add-incus-service-load-balancer/design.md)。
 
 本次首版本地验证使用 Go 1.27.4 和 Kubernetes 1.37.0 envtest。双 manager 测试使用示例 RBAC 对应的 ServiceAccount 身份，通过 API server 验证启动同步、端点迁移、Lease 接管和未完成的旧地址清理。已通过完整 Go 测试、内部包竞态检查、构建、go vet 及 Kustomize 渲染。linux/arm64 镜像已在本地构建，并在隔离网络下验证了帮助入口和缺少配置时的失败退出。
+
+对于使用自签服务端叶证书的 Incus，部署方可通过独立管理通道确认该证书后，将其作为 `ca.crt` 挂载。TLS 仍校验 endpoint 主机名、证书有效期和服务端用途；轮换时须更新受信证书并滚动重启。

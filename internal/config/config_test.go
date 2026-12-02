@@ -71,6 +71,47 @@ nodes: {selector: {edge: "west"}}
 		t.Fatal("accepted mismatched client key")
 	}
 	saveKey(key)
+	leaf := *template
+	leaf.IsCA = false
+	leaf.DNSNames = []string{"io"}
+	leaf.KeyUsage = x509.KeyUsageDigitalSignature
+	testLeaf := func(signer ed25519.PrivateKey) *x509.Certificate {
+		t.Helper()
+		raw, err := x509.CreateCertificate(rand.Reader, &leaf, template, pub, signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, err := x509.ParseCertificate(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cert
+	}
+	pinned := testLeaf(key)
+	write("ca.crt", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: pinned.Raw}))
+	cfg, err := loadTLS(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify := x509.VerifyOptions{Roots: cfg.RootCAs, DNSName: "io"}
+	if _, err := pinned.Verify(verify); err != nil {
+		t.Fatal(err)
+	}
+	verify.DNSName = "other.example"
+	if _, err := pinned.Verify(verify); err == nil {
+		t.Fatal("accepted wrong host")
+	}
+	verify.DNSName = "io"
+	verify.CurrentTime = leaf.NotAfter.Add(time.Minute)
+	if _, err := pinned.Verify(verify); err == nil {
+		t.Fatal("accepted expired leaf")
+	}
+	leaf.SerialNumber = big.NewInt(3)
+	replacement := testLeaf(key)
+	verify.CurrentTime = time.Now()
+	if _, err := replacement.Verify(verify); err == nil {
+		t.Fatal("accepted unpinned replacement")
+	}
 	write("ca.crt", []byte("bad"))
 	if _, _, _, err = Load(path, dir); err == nil {
 		t.Fatal("accepted invalid CA")
