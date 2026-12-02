@@ -2,6 +2,7 @@
 package incus
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -54,21 +55,27 @@ func (t endpointTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		return nil, errors.New("unexpected Incus endpoint")
 	}
 	resp, err := t.base.RoundTrip(req)
-	if err != nil || (resp.StatusCode >= 200 && resp.StatusCode < 300) {
+	if err != nil {
 		return resp, err
 	}
-	defer resp.Body.Close()
-	// The SDK accepts JSON without an Incus error envelope as success even
-	// on HTTP failure. Only a matching Incus envelope conveys API semantics.
-	var envelope struct {
-		Type string `json:"type"`
-		Code int    `json:"error_code"`
+	success := resp.StatusCode >= 200 && resp.StatusCode < 300
+	if success && req.Method == http.MethodGet {
+		return resp, nil
 	}
-	const maxErrorBody = 64 << 10
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody+1))
-	if readErr == nil && len(body) <= maxErrorBody && json.Unmarshal(body, &envelope) == nil &&
-		envelope.Type == "error" && envelope.Code == resp.StatusCode {
-		return nil, api.StatusErrorf(resp.StatusCode, "Incus request rejected")
+	defer resp.Body.Close()
+	// Synchronous write acknowledgments have empty metadata. Validate both
+	// success and error envelopes before the SDK can interpret arbitrary JSON.
+	const maxAckBody = 64 << 10
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxAckBody+1))
+	var envelope api.Response
+	if readErr == nil && len(body) <= maxAckBody && json.Unmarshal(body, &envelope) == nil {
+		if success && envelope.Type == api.SyncResponse && envelope.StatusCode == int(api.Success) {
+			resp.Body = io.NopCloser(bytes.NewReader(body))
+			return resp, nil
+		}
+		if !success && envelope.Type == api.ErrorResponse && envelope.Code == resp.StatusCode {
+			return nil, api.StatusErrorf(resp.StatusCode, "Incus request rejected")
+		}
 	}
 	return nil, unexpectedHTTPStatus(resp.StatusCode)
 }
@@ -232,6 +239,49 @@ func (c *Client) Owns(ctx context.Context, uid string, vip netip.Addr) (bool, er
 	return err == nil, err
 }
 
+// OwnedVIPs returns a complete inventory for this UID on the configured network.
+// Recovery and finalization require an explicit array, including for an empty result.
+func (c *Client) OwnedVIPs(ctx context.Context, uid string) ([]netip.Addr, error) {
+	if uid == "" {
+		return nil, errors.New("missing Service UID")
+	}
+	server := c.server.WithContext(ctx)
+	if _, err := c.target(server); err != nil {
+		return nil, err
+	}
+	// The typed list API omits the envelope and cannot distinguish null from
+	// an empty inventory. RawQuery requires the project to be explicit.
+	path := api.NewURL().Path("1.0", "networks", c.network, "load-balancers").
+		WithQuery("project", c.project).WithQuery("recursion", "1")
+	resp, _, err := server.RawQuery(http.MethodGet, path.String(), nil, "")
+	if err != nil {
+		return nil, requestError("list load balancers", err)
+	}
+	var objects []api.NetworkLoadBalancer
+	if resp.Type != api.SyncResponse || resp.StatusCode != int(api.Success) || json.Unmarshal(resp.Metadata, &objects) != nil || objects == nil {
+		return nil, errors.New("invalid Incus load balancer inventory")
+	}
+	if _, err := c.target(server); err != nil {
+		return nil, err
+	}
+	var owned []netip.Addr
+	for _, lb := range objects {
+		addr, err := netip.ParseAddr(lb.ListenAddress)
+		if err != nil || addr.Is4In6() || addr.Zone() != "" {
+			return nil, errors.New("invalid listen address in Incus load balancer inventory")
+		}
+		if lb.Config[uidKey] != uid {
+			continue
+		}
+		if lb.Config[familyKey] != family(addr) {
+			return nil, errors.New("inconsistent address family on owned load balancer")
+		}
+		owned = append(owned, addr)
+	}
+	slices.SortFunc(owned, netip.Addr.Compare)
+	return owned, nil
+}
+
 func (c *Client) Ensure(ctx context.Context, uid string, vip netip.Addr, rules Rules) error {
 	server := c.server.WithContext(ctx)
 	if _, err := c.target(server); err != nil {
@@ -247,6 +297,20 @@ func (c *Client) Ensure(ctx context.Context, uid string, vip netip.Addr, rules R
 			return nil
 		}
 		createErr := requestError("create load balancer", err)
+		if api.StatusErrorCheck(err, http.StatusInternalServerError) && server.HasExtension("network_forward") {
+			// OVN reports an overlap with a same-network forward as HTTP 500.
+			// Only a positively identified forward proves a conflict. For a
+			// negative or failed lookup the original POST remains ambiguous.
+			forward, _, lookupErr := server.GetNetworkForward(c.network, vip.String())
+			if lookupErr == nil {
+				if addr, parseErr := netip.ParseAddr(forward.ListenAddress); parseErr == nil && addr == vip {
+					if _, targetErr := c.target(server); targetErr != nil {
+						return errors.Join(createErr, targetErr)
+					}
+					return errors.Join(createErr, ErrConflict)
+				}
+			}
+		}
 		status, rejected := api.StatusErrorMatch(err, http.StatusBadRequest, http.StatusUnauthorized,
 			http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusConflict,
 			http.StatusPreconditionFailed, http.StatusUnprocessableEntity)

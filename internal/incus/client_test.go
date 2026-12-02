@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
@@ -36,6 +37,10 @@ type apiDouble struct {
 	proxyStatus            int
 	hideNetworkOnVIPRead   bool
 	networkHidden          bool
+	listResponse           string
+	hideNetworkAfterList   bool
+	forwardAddress         string
+	forwardStatus          int
 }
 
 func (f *apiDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -82,6 +87,16 @@ func (f *apiDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		send(200, map[string]any{"managed": true, "name": "ovn-test", "project": f.networkProject, "type": "ovn", "config": map[string]string{"ipv4.address": "10.78.0.1/24", "ipv6.address": "2001:db8:45::1/64"}})
 	case networkPath + "/load-balancers":
+		if r.Method == "GET" {
+			if r.URL.Query().Get("recursion") != "1" {
+				f.t.Error("expected recursive load balancer list")
+			}
+			if f.hideNetworkAfterList {
+				f.networkHidden = true
+			}
+			_, _ = fmt.Fprint(w, f.listResponse)
+			return
+		}
 		if r.Method != "POST" {
 			send(405, nil)
 			return
@@ -106,7 +121,12 @@ func (f *apiDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			send(409, nil)
 			return
 		}
-		send(200, nil)
+		send(201, nil)
+	case networkPath + "/forwards/192.0.2.17":
+		if r.Method != http.MethodGet {
+			f.t.Error("unexpected write to network forward")
+		}
+		send(f.forwardStatus, map[string]string{"listen_address": f.forwardAddress})
 	case networkPath + "/load-balancers/192.0.2.17":
 		if r.Method == "GET" {
 			f.gets++
@@ -374,6 +394,11 @@ func TestAPINonIncusErrors(t *testing.T) {
 	}
 	f.proxyMethod, f.proxyStatus = "POST", 503
 	check(c.Ensure(ctx, "owner", vip, Rules{}), 503)
+	f.proxyStatus = 200
+	check(c.Ensure(ctx, "owner", vip, Rules{}), 200)
+	if f.object != nil {
+		t.Fatal("proxy response created an LB")
+	}
 	f.proxyStatus = 409
 	check(c.Ensure(ctx, "owner", vip, Rules{}), 409)
 	f.proxyMethod = ""
@@ -383,6 +408,8 @@ func TestAPINonIncusErrors(t *testing.T) {
 	}
 	f.proxyMethod, f.proxyStatus = "PUT", 503
 	check(c.Disable(ctx, "owner", vip), 503)
+	f.proxyStatus = 200
+	check(c.Disable(ctx, "owner", vip), 200)
 	f.proxyMethod, f.proxyStatus = "GET", 404
 	check(c.Delete(ctx, "owner", vip), 404)
 	if f.object == nil || len(f.object.Ports) != 1 || f.deletes != 0 {
@@ -433,5 +460,89 @@ func TestAPIOwnershipAndNetworkDisappearance(t *testing.T) {
 	f.networkHidden = false
 	if owned, err := c.Owns(ctx, "owner", vip); err == nil || owned || errors.Is(err, ErrNotFound) {
 		t.Fatalf("ownership accepted inaccessible network: %v %v", owned, err)
+	}
+}
+
+func TestAPIConfirmForwardAfterCreate500(t *testing.T) {
+	for _, tc := range []struct {
+		name, address string
+		code          int
+		conflict      bool
+	}{
+		{"same VIP", "192.0.2.17", 200, true},
+		{"different VIP", "192.0.2.18", 200, false},
+		{"absent", "", 404, false},
+		{"access denied", "", 403, false},
+		{"unavailable", "", 503, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, s, cert := testAPI(t)
+			f.extensions = append(f.extensions, "network_forward")
+			f.createFailure = 500
+			f.forwardAddress, f.forwardStatus = tc.address, tc.code
+			c, err := New(t.Context(), s.URL, "test-project", "ovn-test", cert)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = c.Ensure(t.Context(), "owner", netip.MustParseAddr("192.0.2.17"), Rules{})
+			if err == nil || !strings.Contains(err.Error(), "create load balancer: HTTP 500") ||
+				errors.Is(err, ErrConflict) != tc.conflict || errors.Is(err, ErrNotFound) {
+				t.Fatalf("unexpected conflict classification: %v", err)
+			}
+		})
+	}
+}
+
+func TestAPIOwnedVIPInventory(t *testing.T) {
+	f, s, cert := testAPI(t)
+	ctx := t.Context()
+	c, err := New(ctx, s.URL, "test-project", "ovn-test", cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	object := func(addr, uid, family string) api.NetworkLoadBalancer {
+		return api.NetworkLoadBalancer{
+			ListenAddress:          addr,
+			NetworkLoadBalancerPut: api.NetworkLoadBalancerPut{Config: api.ConfigMap{uidKey: uid, familyKey: family}},
+		}
+	}
+	objects := []api.NetworkLoadBalancer{
+		object("2001:db8::17", "owner", "IPv6"),
+		object("192.0.2.81", "foreign", "IPv4"),
+		object("192.0.2.82", "", ""),
+		object("192.0.2.17", "owner", "IPv4"),
+	}
+	list := func(objects []api.NetworkLoadBalancer) string {
+		b, err := json.Marshal(objects)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf(`{"type":"sync","status_code":200,"metadata":%s}`, b)
+	}
+	f.listResponse = list(objects)
+	want := []netip.Addr{netip.MustParseAddr("192.0.2.17"), netip.MustParseAddr("2001:db8::17")}
+	got, err := c.OwnedVIPs(ctx, "owner")
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("owned VIPs: got %v, %v", got, err)
+	}
+	for _, raw := range []string{
+		`{"message":"unexpected","metadata":[]}`,
+		`{"type":"sync","status_code":400,"metadata":[]}`,
+		`{"type":"sync","status_code":200,"metadata":null}`,
+		`{"type":"sync","status_code":200,"metadata":[{}]}`,
+		list([]api.NetworkLoadBalancer{object("192.0.2.17", "owner", "IPv6")}),
+	} {
+		f.listResponse = raw
+		if _, err := c.OwnedVIPs(ctx, "owner"); err == nil {
+			t.Fatal("uncertain inventory classified as complete")
+		}
+	}
+	f.listResponse = list([]api.NetworkLoadBalancer{})
+	if got, err := c.OwnedVIPs(ctx, "owner"); err != nil || len(got) != 0 {
+		t.Fatalf("empty list: %v %v", got, err)
+	}
+	f.hideNetworkAfterList = true
+	if _, err := c.OwnedVIPs(ctx, "owner"); err == nil {
+		t.Fatal("accepted inventory after network became inaccessible")
 	}
 }
