@@ -213,6 +213,12 @@ func TestManagersTransferPublishedVIP(t *testing.T) {
 	ep.Endpoints[0].NodeName = new("worker-b")
 	must(api.Update(ctx, ep))
 	eventually("endpoint migration did not move traffic", func() bool { return backend("10.42.0.11") })
+	// A Node address change alone must still update the active listener.
+	var worker core.Node
+	must(api.Get(ctx, client.ObjectKey{Name: "worker-b"}, &worker))
+	worker.Status.Addresses = []core.NodeAddress{{Type: core.NodeInternalIP, Address: "10.42.0.12"}}
+	must(api.Status().Update(ctx, &worker))
+	eventually("Node address change did not update the backend", func() bool { return backend("10.42.0.12") })
 	must(retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if err := api.Get(ctx, client.ObjectKeyFromObject(svc), svc); err != nil {
 			return err
