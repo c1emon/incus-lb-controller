@@ -6,7 +6,9 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
+	"time"
 
 	"github.com/c1emon/incus-lb-controller/internal/config"
 	"github.com/c1emon/incus-lb-controller/internal/controller"
@@ -15,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	metrics "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
 
@@ -64,7 +67,23 @@ func run(ctx context.Context, path, podNamespace string) error {
 	if err := r.SetupWithManager(mgr); err != nil {
 		return err
 	}
+	if err := mgr.AddReadyzCheck("cache", cacheReadiness(mgr.GetCache())); err != nil {
+		return err
+	}
 	return mgr.Start(ctx)
+}
+
+func cacheReadiness(c cache.Cache) healthz.Checker {
+	// Incus discovery has already succeeded when the manager is constructed.
+	// Standbys can report readiness as soon as their Kubernetes cache is synced.
+	return func(req *http.Request) error {
+		ctx, cancel := context.WithTimeout(req.Context(), time.Second)
+		defer cancel()
+		if !c.WaitForCacheSync(ctx) {
+			return errors.New("waiting for Kubernetes cache sync")
+		}
+		return nil
+	}
 }
 
 func managerOptions(watchNamespace, podNamespace string) ctrl.Options {
@@ -74,6 +93,6 @@ func managerOptions(watchNamespace, podNamespace string) ctrl.Options {
 		LeaderElectionNamespace: podNamespace,
 		Cache:                   cache.Options{DefaultNamespaces: map[string]cache.Config{watchNamespace: {}}},
 		Metrics:                 metrics.Options{BindAddress: "0"},
-		HealthProbeBindAddress:  "0",
+		HealthProbeBindAddress:  ":8081",
 	}
 }

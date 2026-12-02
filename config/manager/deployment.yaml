@@ -18,6 +18,10 @@ spec:
         - name: controller
           image: incus-lb-controller:dev
           args: [--config=/etc/incus-lb-controller/config.yaml]
+          readinessProbe:
+            httpGet: {path: /readyz, port: 8081}
+            periodSeconds: 2
+            timeoutSeconds: 2
           env:
             - name: POD_NAMESPACE
               valueFrom:

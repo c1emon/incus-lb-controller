@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"reflect"
@@ -23,6 +26,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
@@ -64,6 +68,18 @@ func (r replicaLB) Owns(_ context.Context, uid string, a netip.Addr) (bool, erro
 	defer r.state.Unlock()
 	obj, ok := r.state.objects[a]
 	return ok && obj.owner == uid, nil
+}
+
+func (r replicaLB) OwnedVIPs(_ context.Context, uid string) ([]netip.Addr, error) {
+	r.state.Lock()
+	defer r.state.Unlock()
+	var owned []netip.Addr
+	for addr, obj := range r.state.objects {
+		if obj.owner == uid {
+			owned = append(owned, addr)
+		}
+	}
+	return owned, nil
 }
 
 func (r replicaLB) Ensure(_ context.Context, uid string, a netip.Addr, v incus.Rules) error {
@@ -110,6 +126,19 @@ func (r replicaLB) Delete(_ context.Context, uid string, a netip.Addr) error {
 	}
 	delete(s.objects, a)
 	return nil
+}
+
+func TestReadinessRequiresSyncedCache(t *testing.T) {
+	synced := false
+	probe := cacheReadiness(&informertest.FakeInformers{Synced: &synced})
+	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
+	if err := probe(req); err == nil {
+		t.Fatal("reported ready before cache sync")
+	}
+	synced = true
+	if err := probe(req); err != nil {
+		t.Fatalf("cache synced but probe failed: %v", err)
+	}
 }
 
 func TestManagersTransferPublishedVIP(t *testing.T) {
@@ -209,6 +238,10 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 	state := &sharedLB{objects: map[netip.Addr]replicaObject{}, creates: map[netip.Addr]int{}}
 	start := func(id int) context.CancelFunc {
 		opts := managerOptions(ns, "incus-lb-system")
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		must(err)
+		opts.HealthProbeBindAddress = listener.Addr().String()
+		must(listener.Close())
 		opts.Controller.SkipNameValidation = new(true)
 		opts.LeaseDuration = new(5 * time.Second)
 		opts.RenewDeadline = new(3 * time.Second)
@@ -229,6 +262,7 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 			r.DriftInterval = time.Second
 		}
 		must(r.SetupWithManager(mgr))
+		must(mgr.AddReadyzCheck("cache", cacheReadiness(mgr.GetCache())))
 		mctx, cancel := context.WithCancel(ctx)
 		done := make(chan error, 1)
 		go func() { done <- mgr.Start(mctx) }()
@@ -244,6 +278,17 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 			}
 		})
 		t.Cleanup(stop)
+		// Both the active and standby Pod must be ready during a rolling update.
+		// Waiting for leadership here would deadlock the second Pod.
+		probeClient := &http.Client{Timeout: 2 * time.Second}
+		eventually("manager readiness probe did not succeed", func() bool {
+			resp, err := probeClient.Get("http://" + opts.HealthProbeBindAddress + "/readyz")
+			if err != nil {
+				return false
+			}
+			defer resp.Body.Close()
+			return resp.StatusCode == http.StatusOK
+		})
 		return stop
 	}
 	published := func(a netip.Addr) bool {
