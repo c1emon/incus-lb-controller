@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -51,8 +53,29 @@ func (t endpointTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	if req.URL.Scheme != "https" || req.URL.Host != t.host {
 		return nil, errors.New("unexpected Incus endpoint")
 	}
-	return t.base.RoundTrip(req)
+	resp, err := t.base.RoundTrip(req)
+	if err != nil || (resp.StatusCode >= 200 && resp.StatusCode < 300) {
+		return resp, err
+	}
+	defer resp.Body.Close()
+	// The SDK accepts JSON without an Incus error envelope as success even
+	// on HTTP failure. Only a matching Incus envelope conveys API semantics.
+	var envelope struct {
+		Type string `json:"type"`
+		Code int    `json:"error_code"`
+	}
+	const maxErrorBody = 64 << 10
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody+1))
+	if readErr == nil && len(body) <= maxErrorBody && json.Unmarshal(body, &envelope) == nil &&
+		envelope.Type == "error" && envelope.Code == resp.StatusCode {
+		return nil, api.StatusErrorf(resp.StatusCode, "Incus request rejected")
+	}
+	return nil, unexpectedHTTPStatus(resp.StatusCode)
 }
+
+type unexpectedHTTPStatus int
+
+func (s unexpectedHTTPStatus) Error() string { return fmt.Sprintf("unexpected HTTP %d response", s) }
 
 func New(ctx context.Context, endpoint, project, network string, tlsConfig *tls.Config) (*Client, error) {
 	u, err := url.Parse(endpoint)
@@ -67,6 +90,7 @@ func New(ctx context.Context, endpoint, project, network string, tlsConfig *tls.
 	server, err := sdk.ConnectIncusWithContext(ctx, endpoint, &sdk.ConnectionArgs{
 		UserAgent:     "incus-lb-controller",
 		SkipGetEvents: true,
+		SkipGetServer: true,
 		HTTPClient:    &http.Client{Timeout: 30 * time.Second},
 		TransportWrapper: func(t *http.Transport) sdk.HTTPTransporter {
 			t.TLSClientConfig = verifiedTLS
@@ -78,6 +102,18 @@ func New(ctx context.Context, endpoint, project, network string, tlsConfig *tls.
 		return nil, requestError("connect to Incus", err)
 	}
 	server.RequireAuthenticated(true)
+	info, _, err := server.GetServer()
+	if err != nil {
+		return nil, requestError("connect to Incus", err)
+	}
+	if info.Auth != "trusted" {
+		return nil, errors.New("connect to Incus: client certificate is not trusted")
+	}
+	for _, extension := range []string{"network", "network_load_balancer"} {
+		if !slices.Contains(info.APIExtensions, extension) {
+			return nil, fmt.Errorf("connect to Incus: missing required %q API extension", extension)
+		}
+	}
 	// The SDK's concrete client exposes per-request context on its project-scoped copy.
 	scoped := server.UseProject(project).(*sdk.ProtocolIncus)
 	return &Client{scoped, project, network}, nil
@@ -87,6 +123,9 @@ func New(ctx context.Context, endpoint, project, network string, tlsConfig *tls.
 func requestError(op string, err error) error {
 	if code, ok := api.StatusErrorMatch(err); ok {
 		return fmt.Errorf("%s: HTTP %d", op, code)
+	}
+	if status, ok := errors.AsType[unexpectedHTTPStatus](err); ok {
+		return fmt.Errorf("%s: %w", op, status)
 	}
 	if errors.Is(err, context.Canceled) {
 		return context.Canceled
@@ -157,6 +196,11 @@ func (c *Client) readOwned(server sdk.InstanceServer, uid string, vip netip.Addr
 	}
 	lb, tag, err := server.GetNetworkLoadBalancer(c.network, vip.String())
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		// Incus also hides inaccessible networks behind a 404. Check the
+		// parent again before releasing this reservation or its finalizer.
+		if _, targetErr := c.target(server); targetErr != nil {
+			return nil, "", targetErr
+		}
 		return nil, "", ErrNotFound
 	}
 	if err != nil {
@@ -173,6 +217,19 @@ func (c *Client) readOwned(server sdk.InstanceServer, uid string, vip netip.Addr
 		return nil, "", errors.New("inconsistent address family on owned load balancer")
 	}
 	return lb, tag, nil
+}
+
+// Owns reports whether the configured network contains this Service's VIP.
+func (c *Client) Owns(ctx context.Context, uid string, vip netip.Addr) (bool, error) {
+	server := c.server.WithContext(ctx)
+	if _, err := c.target(server); err != nil {
+		return false, err
+	}
+	_, _, err := c.readOwned(server, uid, vip)
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func (c *Client) Ensure(ctx context.Context, uid string, vip netip.Addr, rules Rules) error {
