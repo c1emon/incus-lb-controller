@@ -1,11 +1,13 @@
 package incus
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -226,12 +228,38 @@ func TestAPICreateRaceAndForeignOwnership(t *testing.T) {
 
 func TestAPIRejectsWrongHostnameAndCA(t *testing.T) {
 	_, s, cert := testAPI(t)
-	if _, err := New(t.Context(), strings.Replace(s.URL, "127.0.0.1", "localhost", 1), "test-project", "ovn-test", cert); err == nil {
-		t.Fatal("accepted certificate for wrong host")
+	if _, err := New(t.Context(), strings.Replace(s.URL, "127.0.0.1", "localhost", 1), "test-project", "ovn-test", cert); err == nil || err.Error() != "connect to Incus: TLS certificate hostname mismatch" {
+		t.Fatalf("unexpected hostname diagnostic: %v", err)
 	}
 	cert.RootCAs = x509.NewCertPool()
-	if _, err := New(t.Context(), s.URL, "test-project", "ovn-test", cert); err == nil {
-		t.Fatal("accepted unknown CA")
+	if _, err := New(t.Context(), s.URL, "test-project", "ovn-test", cert); err == nil || err.Error() != "connect to Incus: untrusted TLS certificate authority" {
+		t.Fatalf("unexpected CA diagnostic: %v", err)
+	}
+}
+
+func TestAPIConnectionDiagnostics(t *testing.T) {
+	_, s, cert := testAPI(t)
+	c, err := New(t.Context(), s.URL, "test-project", "ovn-test", cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if _, err := c.Subnets(t.Context()); err == nil || err.Error() != "read target network: connection refused" {
+		t.Fatalf("unexpected refusal diagnostic: %v", err)
+	}
+
+	// Simulate DNS failure at the socket boundary. The request still goes through
+	// the SDK and HTTP transport, without consulting the machine's resolver.
+	client, err := c.server.GetHTTPClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := client.Transport.(endpointTransport).Transport()
+	transport.DialContext = func(context.Context, string, string) (net.Conn, error) {
+		return nil, &net.DNSError{Name: "sensitive.internal", Server: "private-resolver", Err: "private DNS response"}
+	}
+	if _, err := c.Subnets(t.Context()); err == nil || err.Error() != "read target network: DNS lookup failed" {
+		t.Fatalf("unexpected DNS diagnostic: %v", err)
 	}
 }
 

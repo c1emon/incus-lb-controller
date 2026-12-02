@@ -4,12 +4,15 @@ package incus
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"slices"
+	"syscall"
 	"time"
 
 	sdk "github.com/lxc/incus/v7/client"
@@ -90,6 +93,18 @@ func requestError(op string, err error) error {
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("%s: %w", op, context.DeadlineExceeded)
+	}
+	if _, ok := errors.AsType[x509.UnknownAuthorityError](err); ok {
+		return fmt.Errorf("%s: untrusted TLS certificate authority", op)
+	}
+	if _, ok := errors.AsType[x509.HostnameError](err); ok {
+		return fmt.Errorf("%s: TLS certificate hostname mismatch", op)
+	}
+	if _, ok := errors.AsType[*net.DNSError](err); ok {
+		return fmt.Errorf("%s: DNS lookup failed", op)
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return fmt.Errorf("%s: connection refused", op)
 	}
 	return fmt.Errorf("%s: connection or protocol failure", op)
 }
