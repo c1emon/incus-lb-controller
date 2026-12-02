@@ -19,11 +19,12 @@ const (
 )
 
 type binding struct {
-	UID      string                             `json:"uid"`
-	Endpoint string                             `json:"endpoint"`
-	Project  string                             `json:"project"`
-	Network  string                             `json:"network"`
-	Families map[corev1.IPFamily]*familyBinding `json:"families"`
+	UID              string                             `json:"uid"`
+	Endpoint         string                             `json:"endpoint"`
+	Project          string                             `json:"project"`
+	Network          string                             `json:"network"`
+	Families         map[corev1.IPFamily]*familyBinding `json:"families"`
+	InventoryPending bool                               `json:"inventoryPending,omitempty"`
 }
 
 // Candidate becomes Current only after Kubernetes has published it. Until Retiring
@@ -32,6 +33,21 @@ type familyBinding struct {
 	Current   netip.Addr `json:"current"`
 	Candidate netip.Addr `json:"candidate,omitzero"`
 	Retiring  netip.Addr `json:"retiring,omitzero"`
+	// A status entry already present at reservation time cannot acknowledge
+	// this candidate until an owned listener has been successfully reconciled.
+	PreexistingIngress bool `json:"preexistingIngress,omitempty"`
+	externalRetiring   bool
+}
+
+func (fb *familyBinding) reserve(s *corev1.Service, addr netip.Addr) {
+	fb.Candidate = addr
+	fb.PreexistingIngress = hasIngress(s, addr)
+}
+
+func (fb *familyBinding) externalCandidate(s *corev1.Service) bool {
+	// Older bindings did not record preexisting ingress. Our own publication
+	// replaces Current atomically, so the two entries cannot acknowledge a switch.
+	return hasIngress(s, fb.Candidate) && (fb.PreexistingIngress || hasIngress(s, fb.Current))
 }
 
 func (b familyBinding) addresses() []netip.Addr {
@@ -69,18 +85,11 @@ func (r *Reconciler) loadBinding(s *corev1.Service) (*binding, error) {
 			return nil, errors.New("incomplete family binding")
 		}
 		seen := map[netip.Addr]bool{}
-		published := 0
 		for _, addr := range fb.addresses() {
 			if (addr.Is4() && family != corev1.IPv4Protocol) || (addr.Is6() && family != corev1.IPv6Protocol) || !r.allowedAddress(addr) || seen[addr] {
 				return nil, errors.New("invalid or out-of-scope address in binding")
 			}
 			seen[addr] = true
-			if hasIngress(s, addr) {
-				published++
-			}
-		}
-		if published > 1 || (fb.Retiring.IsValid() && hasIngress(s, fb.Retiring)) {
-			return nil, errors.New("published addresses contradict the family binding")
 		}
 	}
 	return b, nil
@@ -91,6 +100,32 @@ func (r *Reconciler) loadBinding(s *corev1.Service) (*binding, error) {
 // them. A status entry alone is never permission to update or delete an LB.
 func (r *Reconciler) recoverPublished(ctx context.Context, s *corev1.Service, b *binding) (bool, error) {
 	changed := false
+	for _, fb := range b.Families {
+		if !fb.PreexistingIngress && hasIngress(s, fb.Current) && hasIngress(s, fb.Candidate) {
+			owned, err := r.Store.Owns(ctx, b.UID, fb.Candidate)
+			if err != nil {
+				return false, fmt.Errorf("check ownership of published candidate %s: %w", fb.Candidate, err)
+			}
+			if owned {
+				return false, fmt.Errorf("ambiguous published candidate %s alongside current %s", fb.Candidate, fb.Current)
+			}
+			// Checkpoint the origin of this overlapping status entry so it
+			// cannot acknowledge a switch after the old ingress disappears.
+			fb.PreexistingIngress = true
+			changed = true
+		}
+		if !hasIngress(s, fb.Retiring) {
+			continue
+		}
+		owned, err := r.Store.Owns(ctx, b.UID, fb.Retiring)
+		if err != nil {
+			return false, fmt.Errorf("check ownership of published retiring VIP %s: %w", fb.Retiring, err)
+		}
+		if owned {
+			return false, fmt.Errorf("published VIP %s contradicts its retirement", fb.Retiring)
+		}
+		fb.externalRetiring = true
+	}
 	for _, entry := range s.Status.LoadBalancer.Ingress {
 		addr := ingressAddr(entry)
 		if !r.allowedAddress(addr) {
@@ -131,6 +166,57 @@ func (r *Reconciler) recoverPublished(ctx context.Context, s *corev1.Service, b 
 		changed = true
 	}
 	return changed, nil
+}
+
+func addressFamily(addr netip.Addr) corev1.IPFamily {
+	if addr.Is4() {
+		return corev1.IPv4Protocol
+	}
+	return corev1.IPv6Protocol
+}
+
+// The ownership inventory is durable even when a stale annotation loses an
+// unpublished candidate or several retiring addresses. A pending inventory
+// keeps recovery active across restarts until every extra address is accounted for.
+func (p *reconcilePass) discoverUnrecorded(ctx context.Context) error {
+	owned, err := p.Store.OwnedVIPs(ctx, p.b.UID)
+	if err != nil {
+		return fmt.Errorf("list owned VIPs: %w", err)
+	}
+	var scopeErr error
+	for _, addr := range owned {
+		f := addressFamily(addr)
+		if !p.allowedAddress(addr) {
+			scopeErr = errors.Join(scopeErr, fmt.Errorf("owned VIP %s outside allowedVIPCIDRs", addr))
+			continue
+		}
+		if fb := p.b.Families[f]; fb == nil || !slices.Contains(fb.addresses(), addr) {
+			p.unrecorded = append(p.unrecorded, addr)
+		}
+	}
+	return scopeErr
+}
+
+func (p *reconcilePass) reconcileUnrecorded(ctx context.Context, leaving, shutdown bool) error {
+	var result error
+	for _, addr := range p.unrecorded {
+		f := addressFamily(addr)
+		want := p.request[f]
+		// A valid request can adopt an unpublished candidate through the
+		// usual reservation path. Keep it closed until that path succeeds.
+		if !leaving && (p.request == nil || want.IsValid() && (shutdown || want == addr)) {
+			result = errors.Join(result, p.disableAddress(ctx, f, addr))
+			continue
+		}
+		if err := p.retire(ctx, f, addr); err != nil {
+			result = errors.Join(result, err)
+			if p.blockCandidate == nil {
+				p.blockCandidate = make(map[corev1.IPFamily]bool)
+			}
+			p.blockCandidate[f] = true
+		}
+	}
+	return result
 }
 
 func ingressAddr(entry corev1.LoadBalancerIngress) netip.Addr {

@@ -16,6 +16,16 @@ func (m *testLBStore) Owns(_ context.Context, uid string, addr netip.Addr) (bool
 	return found && obj.uid == uid, nil
 }
 
+func (m *testLBStore) OwnedVIPs(_ context.Context, uid string) ([]netip.Addr, error) {
+	var addresses []netip.Addr
+	for addr, obj := range m.lbs {
+		if obj.uid == uid {
+			addresses = append(addresses, addr)
+		}
+	}
+	return addresses, nil
+}
+
 type ownershipReadFailure struct {
 	*testLBStore
 	address netip.Addr

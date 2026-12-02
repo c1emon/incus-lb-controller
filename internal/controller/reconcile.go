@@ -22,6 +22,7 @@ import (
 
 type LBStore interface {
 	Owns(context.Context, string, netip.Addr) (bool, error)
+	OwnedVIPs(context.Context, string) ([]netip.Addr, error)
 	Subnets(context.Context) (map[bool]netip.Prefix, error)
 	Ensure(context.Context, string, netip.Addr, incus.Rules) error
 	Disable(context.Context, string, netip.Addr) error
@@ -72,26 +73,38 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if s.UID == "" {
 		return ctrl.Result{}, errors.New("missing Service UID")
 	}
+	portErr := ValidatePorts(s)
+	restricted := len(s.Spec.LoadBalancerSourceRanges) > 0
+	shutdown := leaving || restricted || portErr != nil
+	var recovered bool
 	if b != nil {
-		recovered, err := r.recoverPublished(ctx, s, b)
+		recovered, err = r.recoverPublished(ctx, s, b)
+	}
+	run := newReconcilePass(r, s, b)
+	if b != nil && (shutdown || recovered || err != nil || b.InventoryPending) {
+		inventoryErr := run.discoverUnrecorded(ctx)
+		if inventoryErr == nil {
+			b.InventoryPending = len(run.unrecorded) != 0
+		}
+		err = errors.Join(err, inventoryErr)
 		if err == nil && recovered {
-			_, err = newReconcilePass(r, s, b).saveBinding(ctx)
-			if err == nil {
-				return ctrl.Result{RequeueAfter: time.Millisecond}, nil
-			}
+			_, err = run.saveBinding(ctx)
+		}
+		if (err != nil || recovered) && shutdown {
+			err = errors.Join(err, run.disableForRecovery(ctx))
 		}
 		if err != nil {
 			r.warn(s, "BindingRecoveryFailed", err.Error())
-			if leaving || len(s.Spec.LoadBalancerSourceRanges) > 0 || ValidatePorts(s) != nil {
-				// Stop all known listeners while an uncertain status entry blocks
-				// publication and finalizer removal. Keep all recovery evidence.
-				err = errors.Join(err, newReconcilePass(r, s, b).disableForRecovery(ctx))
-			}
 			return ctrl.Result{}, err
 		}
+		if recovered {
+			return ctrl.Result{RequeueAfter: time.Millisecond}, nil
+		}
 	}
-	run := newReconcilePass(r, s, b)
 	if leaving {
+		if err := run.reconcileUnrecorded(ctx, true, false); err != nil {
+			return ctrl.Result{}, errors.Join(err, run.disableForRecovery(ctx))
+		}
 		return run.finish(ctx, run.cleanup(ctx), true)
 	}
 
@@ -100,8 +113,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		r.warn(s, "InvalidVIPRequest", err.Error())
 		run.request = nil
 	}
-	portErr := ValidatePorts(s)
-	restricted := len(s.Spec.LoadBalancerSourceRanges) > 0
 	if restricted {
 		r.warn(s, "UnsupportedLoadBalancerSourceRanges", "spec.loadBalancerSourceRanges prevents opening listeners")
 	}
@@ -114,42 +125,51 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if b == nil {
 		run.b = &binding{UID: string(s.UID), Endpoint: r.Endpoint, Project: r.Project, Network: r.Network, Families: make(map[corev1.IPFamily]*familyBinding)}
 	}
+	unrecordedErr := run.reconcileUnrecorded(ctx, false, shutdown)
 	// Publication is a durable commit point even if the leader exited before
 	// rotating these slots. Record it before any operation can change ingress.
 	for _, fb := range run.b.Families {
-		if hasIngress(s, fb.Candidate) {
+		if hasIngress(s, fb.Candidate) && !fb.externalCandidate(s) {
 			fb.Retiring, fb.Current, fb.Candidate = fb.Current, fb.Candidate, netip.Addr{}
+			fb.PreexistingIngress = false
 		}
 	}
 	if !restricted && portErr == nil {
 		for f, want := range run.request {
 			fb := run.b.Families[f]
 			if fb == nil {
-				run.b.Families[f] = &familyBinding{Candidate: want}
-				continue
+				fb = &familyBinding{}
+				run.b.Families[f] = fb
 			}
 			if want != fb.Current && !fb.Candidate.IsValid() && !fb.Retiring.IsValid() {
-				fb.Candidate = want
+				fb.reserve(s, want)
 			}
 		}
 	}
 	changed, err := run.saveBinding(ctx)
 	if err != nil || changed {
-		return ctrl.Result{RequeueAfter: time.Millisecond}, err
+		if shutdown {
+			// Closing owned listeners does not depend on publishing the
+			// candidate-to-current checkpoint or any Service metadata write.
+			err = errors.Join(err, newReconcilePass(r, s, run.b).disable(ctx))
+		}
+		return ctrl.Result{RequeueAfter: time.Millisecond}, errors.Join(err, unrecordedErr)
 	}
 	if restricted || portErr != nil {
-		return run.finish(ctx, run.disable(ctx), false)
+		return run.finish(ctx, errors.Join(unrecordedErr, run.disable(ctx)), false)
 	}
-	return run.finish(ctx, run.reconcileFamilies(ctx), false)
+	return run.finish(ctx, errors.Join(unrecordedErr, run.reconcileFamilies(ctx)), false)
 }
 
 type reconcilePass struct {
 	*Reconciler
-	s         *corev1.Service
-	b         *binding
-	request   map[corev1.IPFamily]netip.Addr
-	tracked   map[netip.Addr]bool
-	published map[corev1.IPFamily]netip.Addr
+	s              *corev1.Service
+	b              *binding
+	request        map[corev1.IPFamily]netip.Addr
+	tracked        map[netip.Addr]bool
+	published      map[corev1.IPFamily]netip.Addr
+	unrecorded     []netip.Addr
+	blockCandidate map[corev1.IPFamily]bool
 }
 
 func newReconcilePass(r *Reconciler, s *corev1.Service, b *binding) *reconcilePass {
@@ -157,6 +177,9 @@ func newReconcilePass(r *Reconciler, s *corev1.Service, b *binding) *reconcilePa
 	if b != nil {
 		for f, fb := range b.Families {
 			for _, addr := range fb.addresses() {
+				if addr == fb.Candidate && fb.externalCandidate(s) || addr == fb.Retiring && fb.externalRetiring {
+					continue
+				}
 				p.tracked[addr] = true
 				if hasIngress(s, addr) {
 					p.published[f] = addr
@@ -256,6 +279,9 @@ func (p *reconcilePass) disable(ctx context.Context) error {
 // each address; keep the annotation, status, and finalizer intact for recovery.
 func (p *reconcilePass) disableForRecovery(ctx context.Context) error {
 	result := p.disable(ctx)
+	for _, addr := range p.unrecorded {
+		result = errors.Join(result, p.disableAddress(ctx, addressFamily(addr), addr))
+	}
 	for _, entry := range p.s.Status.LoadBalancer.Ingress {
 		addr := ingressAddr(entry)
 		if p.tracked[addr] || !p.allowedAddress(addr) {
@@ -323,8 +349,9 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context) error {
 				result = errors.Join(result, err)
 			} else if superseded {
 				fb.Candidate = netip.Addr{}
+				fb.PreexistingIngress = false
 				if !fb.Current.IsValid() {
-					fb.Candidate = want
+					fb.reserve(p.s, want)
 				}
 			} else {
 				fb.Retiring = netip.Addr{}
@@ -353,11 +380,13 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context) error {
 		}
 		// A replacement for a superseded reservation is persisted by finish
 		// before the next pass can open it.
-		if !retired.IsValid() && fb.Candidate.IsValid() && fb.Candidate == want {
+		if !p.blockCandidate[f] && !retired.IsValid() && fb.Candidate.IsValid() && fb.Candidate == want {
 			if err := p.ensure(ctx, f, fb.Candidate, rules); err != nil {
 				result = errors.Join(result, err)
 			} else if !fb.Current.IsValid() || len(rules.Ports) > 0 {
 				p.published[f] = fb.Candidate
+				p.tracked[fb.Candidate] = true
+				fb.PreexistingIngress = false
 			}
 		}
 	}

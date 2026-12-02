@@ -27,6 +27,8 @@ Kubernetes 事件用于定位地址冲突、端口错误、无可用后端和外
 
 恢复旧绑定或删除 Service 时，尚未发布的候选 VIP 可能只存在于 Incus。清理期间请保留控制器读取目标网络 LB 列表的权限。若 finalizer 等待归属确认，先恢复原有范围和读取权限，让控制器按 Service UID 重试。
 
+回退到 `a5e17f4` 或更早版本前，请用当前版本完成正在进行的换址和恢复。旧版会拒绝含 `preexistingIngress` 或 `inventoryPending` 的绑定。等待这两个临时字段从 Service 的绑定注解消失后再回退。
+
 ## 本地验证与现场验收
 
 普通 Go 测试使用生成的证书、模拟的 Kubernetes 对象和本地 Incus HTTP 替身。以下命令运行包含双 manager 接管用例的全仓竞态测试。可通过 `KUBEBUILDER_ASSETS` 指定 envtest 目录，或在 PATH 中提供 `setup-envtest`。脚本会先检查 kube-apiserver 和 etcd 两个可执行文件。
