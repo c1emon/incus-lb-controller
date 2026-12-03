@@ -2,8 +2,8 @@
 
 ## 1. Release workflow
 
-- [ ] 1.1 Add a GitHub Actions workflow for stable version tags. Check the tag filter with `v1.2.3` and a non-release tag, provision the envtest assets and run `./hack/test-envtest.sh` against the checked-out revision.
-- [ ] 1.2 Configure Buildx to publish the existing Dockerfile as one versioned GHCR image after tests pass. Validate the workflow syntax, the dependency on successful tests, both target platforms and the publishing job's package permissions.
+- [x] 1.1 Add a GitHub Actions workflow for stable version tags. Check the tag filter with `v1.2.3` and a non-release tag, provision the envtest assets and run `./hack/test-envtest.sh` against the checked-out revision.
+- [x] 1.2 Configure Buildx to publish the existing Dockerfile as one versioned GHCR image after tests pass. Validate the workflow syntax, the dependency on successful tests, both target platforms and the publishing job's package permissions.
 
 ## 2. Installation instructions
 
