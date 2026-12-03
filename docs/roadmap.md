@@ -4,8 +4,6 @@ One controller deployment can serve selected application namespaces or the entir
 
 ## Next milestone
 
-**Expose controller metrics.** Surface reconciliation failures, Incus API errors, address families without eligible backends and pending cleanup. Operators should be able to tell when a controller cannot apply a change and when a configured listener lacks backends.
-
 ### Release and installation
 
 When a maintainer pushes a release tag such as `v1.2.3`, a GitHub Actions workflow should test that revision and publish a single multi-platform image to GitHub Container Registry (GHCR) for `linux/amd64` and `linux/arm64`. Attach a deployment manifest to the corresponding GitHub Release that references the published image by digest.
