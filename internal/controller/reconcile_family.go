@@ -47,7 +47,8 @@ func (p *reconcilePass) prepareFamilies(allowReservation bool) {
 func (p *reconcilePass) reconcileFamilies(ctx context.Context) error {
 	var nodes corev1.NodeList
 	var endpoints discoveryv1.EndpointSliceList
-	subnets, readErr := p.Store.Subnets(ctx)
+	subnets, subnetErr := p.Store.Subnets(ctx)
+	readErr := subnetErr
 	if readErr == nil {
 		readErr = p.Client.List(ctx, &nodes, client.MatchingLabels(p.Selector))
 	}
@@ -91,12 +92,17 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context) error {
 		}
 		address := fb.addresses()[0]
 		subnet := subnets[address.Is4()]
-		if readErr != nil {
-			result = errors.Join(result, p.failure(f, address, readErr))
+		if subnetErr == nil && !subnet.IsValid() {
+			// No node address can qualify for this family. Close existing
+			// listeners even if the subsequent Kubernetes discovery failed.
+			for _, addr := range fb.addresses() {
+				result = errors.Join(result, p.disableAddress(ctx, f, addr))
+			}
+			result = errors.Join(result, p.failure(f, address, errors.New("missing OVN business subnet")))
 			continue
 		}
-		if !subnet.IsValid() {
-			result = errors.Join(result, p.failure(f, address, errors.New("missing OVN business subnet")))
+		if readErr != nil {
+			result = errors.Join(result, p.failure(f, address, readErr))
 			continue
 		}
 		rules, warnings := DesiredRules(p.s, f, subnet, p.Selector, nodes.Items, endpoints.Items)

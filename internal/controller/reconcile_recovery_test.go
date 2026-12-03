@@ -371,3 +371,27 @@ func TestHealthyFamilyRotatesDuringSiblingRecovery(t *testing.T) {
 	f.steps(4)
 	f.status(true, vipB, vip6)
 }
+
+type singleSubnetStore struct{ *testLBStore }
+
+func (m singleSubnetStore) Subnets(context.Context) (map[bool]netip.Prefix, error) {
+	return map[bool]netip.Prefix{true: netip.MustParsePrefix("10.20.0.0/16")}, nil
+}
+
+func TestDisabledSubnetStopsOnlyItsFamily(t *testing.T) {
+	f := staleSingleStackBinding(t)
+	f.steps(4)
+	f.r.Store = singleSubnetStore{f.store}
+	if err := f.step(); err == nil {
+		t.Fatal("missing subnet was not reported")
+	}
+	if len(f.store.lbs[vip6].rules.Ports)+len(f.store.lbs[vip6].rules.Backends) != 0 || f.store.lbs[vip6].uid == "" || len(f.store.lbs[vipA].rules.Ports) == 0 {
+		t.Fatal("incorrect listeners after IPv6 subnet was disabled")
+	}
+	f.status(true, vipA, vip6)
+	f.r.Store = f.store
+	f.steps(2)
+	if len(f.store.lbs[vip6].rules.Ports) == 0 {
+		t.Fatal("IPv6 listener did not recover")
+	}
+}

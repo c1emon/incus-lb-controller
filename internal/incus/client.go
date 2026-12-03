@@ -196,6 +196,9 @@ func (c *Client) Subnets(ctx context.Context) (map[bool]netip.Prefix, error) {
 	if err != nil {
 		return nil, err
 	}
+	if n.Config == nil {
+		return nil, errors.New("missing OVN network config")
+	}
 	result := map[bool]netip.Prefix{}
 	for v4, key := range map[bool]string{true: "ipv4.address", false: "ipv6.address"} {
 		raw := n.Config[key]
@@ -207,9 +210,6 @@ func (c *Client) Subnets(ctx context.Context) (map[bool]netip.Prefix, error) {
 			return nil, fmt.Errorf("invalid OVN %s subnet", key)
 		}
 		result[v4] = p.Masked()
-	}
-	if len(result) == 0 {
-		return nil, errors.New("no configured OVN business subnets")
 	}
 	return result, nil
 }
