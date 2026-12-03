@@ -114,7 +114,6 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		return ctrl.Result{}, errors.Join(errOwnership, err)
 	}
 	if b == nil {
-		r.metrics.observedCleanup(s)
 		records := publicationRecords(s)
 		for _, addr := range records {
 			if !r.allowedAddress(addr) {
@@ -135,6 +134,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 				return addr.IsValid() && records[addressFamily(addr)] == addr
 			})
 		}
+		r.metrics.observedCleanup(s)
 	}
 	if leaving && b == nil {
 		removed := meta.RemoveStatusCondition(&s.Status.Conditions, requestCondition)

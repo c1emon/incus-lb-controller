@@ -7,6 +7,7 @@ import (
 
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func TestPendingCleanupAcrossRetirementAndOrphanRecovery(t *testing.T) {
@@ -136,5 +137,27 @@ func TestPendingCleanupClearedByDisableAfterAmbiguousDelete(t *testing.T) {
 		if err := f.step(); !errors.Is(err, context.DeadlineExceeded) || f.r.metrics.count() != 0 {
 			t.Fatalf("after disable confirmed release (reassigned=%t): count=%d err=%v", reassign, f.r.metrics.count(), err)
 		}
+	}
+}
+
+func TestCleanupBaselineWaitsForPublicationRecovery(t *testing.T) {
+	f := newReconcileFixture(t)
+	f.steps(4)
+	f.edit(func(s *corev1.Service) {
+		delete(s.Annotations, bindingKey)
+		s.Finalizers = nil
+	})
+	f.r.metrics = new(controllerMetrics)
+	if err := f.r.startMetrics(f.ctx, func(client.ObjectKey) {}); err != nil {
+		t.Fatal(err)
+	}
+	f.r.Store = ownershipReadFailure{f.store, vipA}
+	if err := f.step(); err == nil || len(f.r.metrics.cleanupWaiting) != 1 {
+		t.Fatalf("unresolved publication lost its baseline gate: %v", err)
+	}
+	f.r.Store = f.store
+	f.steps(4)
+	if len(f.r.metrics.cleanupWaiting) != 0 {
+		t.Fatal("restored Service is still waiting for its cleanup observation")
 	}
 }
