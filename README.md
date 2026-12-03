@@ -107,7 +107,7 @@ To remove the example, run `kubectl -n lb-test delete service web` while the con
 
 ## Further reading
 
-- [Roadmap](docs/roadmap.md) covers controller metrics, release distribution and multi-network support.
+- [Roadmap](docs/roadmap.md) covers release distribution and multi-network support.
 - [Service examples and troubleshooting (中文)](docs/services.md) covers dual stack, Local traffic policy, VIP changes and status conditions.
-- [Deployment and operations (中文)](docs/operations.md) covers authentication, RBAC, configuration changes, recovery and downgrade.
+- [Deployment and operations (中文)](docs/operations.md) covers authentication, RBAC, configuration changes, [per-Pod metrics](docs/operations.md#抓取控制器指标), recovery and downgrade.
 - [Testing and field validation (中文)](docs/validation.md) describes the local test suite and links to results from a dual-stack K3s deployment.

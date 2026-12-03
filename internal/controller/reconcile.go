@@ -12,6 +12,7 @@ import (
 	"github.com/c1emon/incus-lb-controller/internal/config"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -41,6 +42,7 @@ type Reconciler struct {
 	Selector                   map[string]string
 	Store                      LBStore
 	DriftInterval              time.Duration // Zero uses the one-minute drift check.
+	metrics                    *controllerMetrics
 	vipReleased                func(context.Context, client.ObjectKey, netip.Addr)
 }
 
@@ -65,8 +67,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	s := new(corev1.Service)
 	if err := r.Reader.Get(ctx, req.NamespacedName, s); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.metrics.listenerIdentity(req.NamespacedName, "")
+			r.metrics.pruneCleanupSlots(req.NamespacedName, "", nil)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	r.metrics.listenerIdentity(req.NamespacedName, s.UID)
 	result, err := r.reconcileService(ctx, s)
 	if err != nil {
 		err = r.reportSyncError(ctx, s, err)
@@ -88,6 +95,15 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		r.warn(s, "InvalidPorts", portErr.Error())
 	}
 	b, err := r.loadBinding(s)
+	if err == nil {
+		r.metrics.pruneCleanupSlots(client.ObjectKeyFromObject(s), string(s.UID), b)
+	}
+	requested, requestErr := RequestedVIPs(s, r.Allowed)
+	if leaving || shutdown {
+		r.metrics.replaceListeners(s, nil)
+	} else if err == nil {
+		r.metrics.pruneListeners(s, listenerFamilies(s, requested, b))
+	}
 	if b == nil && (shutdown || leaving) && (err != nil || !leaving) {
 		// A damaged checkpoint cannot authorize writes. Only current-target
 		// reservations with the complete deployment and Service identity can.
@@ -122,6 +138,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 				return addr.IsValid() && records[addressFamily(addr)] == addr
 			})
 		}
+		r.metrics.observedCleanup(s)
 	}
 	if leaving && b == nil {
 		removed := meta.RemoveStatusCondition(&s.Status.Conditions, requestCondition)
@@ -135,7 +152,9 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 	}
 	store := r.storeFor(s, b)
 	if leaving {
-		return ctrl.Result{}, newReconcilePass(r, store, s, b).cleanupExit(ctx)
+		run := newReconcilePass(r, store, s, b)
+		run.observeBoundCleanup(true, nil)
+		return ctrl.Result{}, run.cleanupExit(ctx)
 	}
 	recovery := r.recoverBinding(ctx, store, s, b)
 	run := newReconcilePass(r, store, s, b)
@@ -143,7 +162,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		run.tracked[addr] = true
 		run.forgetPublication(addressFamily(addr), addr)
 	}
-	requested, requestErr := RequestedVIPs(s, r.Allowed)
+	run.observeBoundCleanup(false, requested)
 	var recoveryErr error // Report the failed family after advancing a healthy sibling.
 	if run.needsFreshInventory(ctx, requested, shutdown || recovery.changed || recovery.err != nil) {
 		inventoryErr := run.discoverUnrecorded(run.store.inventory(ctx))
@@ -201,6 +220,9 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		if recovery.changed {
 			return ctrl.Result{RequeueAfter: time.Millisecond}, recoveryErr
 		}
+	}
+	if recovery.err == nil && run.inputReason != "OwnershipUnknown" {
+		defer r.metrics.observedCleanup(s)
 	}
 	run.request = requested
 	if requestErr != nil {

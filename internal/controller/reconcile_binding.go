@@ -149,6 +149,7 @@ func (p *reconcilePass) discoverUnrecorded(owned []netip.Addr, err error) error 
 			scopeErr = errors.Join(scopeErr, fmt.Errorf("owned VIP %s outside allowedVIPCIDRs", addr))
 			continue
 		}
+		p.metrics.observedOwned(p.store.reservation(addr))
 		if fb := p.b.Families[f]; fb == nil || !slices.Contains(fb.addresses(), addr) {
 			p.unrecorded = append(p.unrecorded, addr)
 		}
@@ -167,6 +168,7 @@ func (p *reconcilePass) reconcileUnrecorded(ctx context.Context, shutdown bool) 
 		// A valid request can adopt an unpublished candidate through the
 		// usual reservation path. Keep it closed until that path succeeds.
 		if p.request == nil || want.IsValid() && (shutdown || want == addr) {
+			p.metrics.setCleanup(p.store.reservation(addr), slotCleanup, false)
 			result = errors.Join(result, p.disableAddress(ctx, f, addr))
 			continue
 		}

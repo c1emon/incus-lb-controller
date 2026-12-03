@@ -21,6 +21,8 @@ import (
 
 	sdk "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
+	"github.com/prometheus/client_golang/prometheus"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 )
 
 const (
@@ -30,6 +32,13 @@ const (
 	namespaceKey  = "user.incus-lb-controller.service-namespace"
 	nameKey       = "user.incus-lb-controller.service-name"
 )
+
+var apiErrors = prometheus.NewCounter(prometheus.CounterOpts{
+	Name: "incus_lb_controller_incus_api_errors_total",
+	Help: "Number of failed Incus API requests.",
+})
+
+func init() { metrics.Registry.MustRegister(apiErrors) }
 
 var (
 	ErrConflict = errors.New("VIP conflicts with another use")
@@ -125,7 +134,7 @@ func New(ctx context.Context, endpoint, project, network string, tlsConfig *tls.
 		},
 	})
 	if err != nil {
-		return nil, requestError("connect to Incus", err)
+		return nil, formatRequestError("connect to Incus", err)
 	}
 	server.RequireAuthenticated(true)
 	info, _, err := server.GetServer()
@@ -149,8 +158,20 @@ func New(ctx context.Context, endpoint, project, network string, tlsConfig *tls.
 	return c, nil
 }
 
-// Do not expose server response bodies or request credentials in Events.
+// Count at the SDK request boundary after operation-specific expected outcomes.
 func requestError(op string, err error) error {
+	recordRequestFailure(err)
+	return formatRequestError(op, err)
+}
+
+func recordRequestFailure(err error) {
+	if !errors.Is(err, context.Canceled) {
+		apiErrors.Inc()
+	}
+}
+
+// Do not expose server response bodies or request credentials in Events.
+func formatRequestError(op string, err error) error {
 	if code, ok := api.StatusErrorMatch(err); ok {
 		return fmt.Errorf("%s: HTTP %d", op, code)
 	}
@@ -220,7 +241,14 @@ func family(vip netip.Addr) string {
 	return "IPv6"
 }
 
-func (c *Client) readReservation(server sdk.InstanceServer, res Reservation) (*api.NetworkLoadBalancer, string, error) {
+type reservationReadMode bool
+
+const (
+	probeReservation   reservationReadMode = false // A confirmed absence answers an existence/cleanup check.
+	requireReservation reservationReadMode = true  // A confirmed absence fails the requested operation.
+)
+
+func (c *Client) readReservation(server sdk.InstanceServer, res Reservation, mode reservationReadMode) (*api.NetworkLoadBalancer, string, error) {
 	uid, vip := res.Owner.UID, res.VIP
 	if uid == "" || !vip.IsValid() || vip.Is4In6() || vip.Zone() != "" {
 		return nil, "", errors.New("invalid VIP or Service UID")
@@ -229,7 +257,11 @@ func (c *Client) readReservation(server sdk.InstanceServer, res Reservation) (*a
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
 		// Incus also hides inaccessible networks behind a 404. Check the
 		// parent again before releasing this reservation or its finalizer.
-		if _, targetErr := c.target(server); targetErr != nil {
+		_, targetErr := c.target(server)
+		if targetErr != nil || mode == requireReservation {
+			recordRequestFailure(err)
+		}
+		if targetErr != nil {
 			return nil, "", targetErr
 		}
 		return nil, "", ErrNotFound
@@ -276,7 +308,7 @@ func (c *Client) OwnsReservation(ctx context.Context, res Reservation) (bool, er
 	if _, err := c.target(server); err != nil {
 		return false, err
 	}
-	_, _, err := c.readReservation(server, res)
+	_, _, err := c.readReservation(server, res, probeReservation)
 	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
 		return false, nil
 	}
@@ -382,7 +414,7 @@ func (c *Client) EnsureReservation(ctx context.Context, res Reservation, rules R
 	if _, err := c.target(server); err != nil {
 		return err
 	}
-	lb, etag, err := c.readReservation(server, res)
+	lb, etag, err := c.readReservation(server, res, probeReservation)
 	if errors.Is(err, ErrNotFound) {
 		post := api.NetworkLoadBalancersPost{ListenAddress: vip.String(), NetworkLoadBalancerPut: api.NetworkLoadBalancerPut{
 			Config: api.ConfigMap{uidKey: uid, familyKey: family(vip), deploymentKey: owner.DeploymentUID, namespaceKey: owner.Namespace, nameKey: owner.Name},
@@ -393,7 +425,7 @@ func (c *Client) EnsureReservation(ctx context.Context, res Reservation, rules R
 		err = server.CreateNetworkLoadBalancer(c.network, post)
 		if err == nil {
 			// A delayed reservation can survive a cancelled request. Begin forwarding only after a fresh ownership read.
-			lb, etag, err = c.readReservation(server, res)
+			lb, etag, err = c.readReservation(server, res, requireReservation)
 			if err != nil {
 				return err
 			}
@@ -405,6 +437,9 @@ func (c *Client) EnsureReservation(ctx context.Context, res Reservation, rules R
 			// Only a positively identified forward proves a conflict. For a
 			// negative or failed lookup the original POST remains ambiguous.
 			forward, _, lookupErr := server.GetNetworkForward(c.network, vip.String())
+			if lookupErr != nil && !api.StatusErrorCheck(lookupErr, http.StatusNotFound) {
+				recordRequestFailure(lookupErr)
+			}
 			if lookupErr == nil {
 				if addr, parseErr := netip.ParseAddr(forward.ListenAddress); parseErr == nil && addr == vip {
 					if _, targetErr := c.target(server); targetErr != nil {
@@ -423,7 +458,7 @@ func (c *Client) EnsureReservation(ctx context.Context, res Reservation, rules R
 		}
 		// Confirm the current state after rejection. An earlier GET cannot establish
 		// absence when another writer may have claimed the VIP in the meantime.
-		lb, etag, err = c.readReservation(server, res)
+		lb, etag, err = c.readReservation(server, res, probeReservation)
 		if err != nil {
 			if status == http.StatusConflict && errors.Is(err, ErrNotFound) {
 				// A forward or another network can occupy a VIP without an LB at this path.
@@ -439,10 +474,14 @@ func (c *Client) EnsureReservation(ctx context.Context, res Reservation, rules R
 }
 
 func (c *Client) DisableReservation(ctx context.Context, res Reservation) error {
-	return c.UpdateReservation(ctx, res, Rules{})
+	return c.updateReservation(ctx, res, Rules{}, probeReservation)
 }
 
 func (c *Client) UpdateReservation(ctx context.Context, res Reservation, rules Rules) error {
+	return c.updateReservation(ctx, res, rules, requireReservation)
+}
+
+func (c *Client) updateReservation(ctx context.Context, res Reservation, rules Rules, mode reservationReadMode) error {
 	if res.Owner.DeploymentUID == "" || res.Owner.Namespace == "" || res.Owner.Name == "" {
 		return errors.New("missing reservation scope")
 	}
@@ -450,7 +489,7 @@ func (c *Client) UpdateReservation(ctx context.Context, res Reservation, rules R
 	if _, err := c.target(server); err != nil {
 		return err
 	}
-	lb, etag, err := c.readReservation(server, res)
+	lb, etag, err := c.readReservation(server, res, mode)
 	if err != nil {
 		return err
 	}
@@ -511,19 +550,24 @@ func (c *Client) DeleteReservation(ctx context.Context, res Reservation) error {
 	if _, err := c.target(server); err != nil {
 		return err
 	}
-	_, _, err := c.readReservation(server, res)
+	_, _, err := c.readReservation(server, res, probeReservation)
 	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if err = server.DeleteNetworkLoadBalancer(c.network, res.VIP.String()); err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) {
-		return requestError("delete load balancer", err)
+	deleteErr := server.DeleteNetworkLoadBalancer(c.network, res.VIP.String())
+	if deleteErr != nil && !api.StatusErrorCheck(deleteErr, http.StatusNotFound) {
+		return requestError("delete load balancer", deleteErr)
 	}
-	_, _, err = c.readReservation(server, res)
+	_, _, err = c.readReservation(server, res, probeReservation)
 	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
 		return nil
+	}
+	if deleteErr != nil {
+		// The DELETE's 404 did not establish that the reservation was released.
+		recordRequestFailure(deleteErr)
 	}
 	if err != nil {
 		return err

@@ -20,20 +20,24 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	metrics "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
+
+const defaultMetricsAddress = "127.0.0.1:8080"
 
 func main() {
 	path := flag.String("config", "/etc/incus-lb-controller/config.yaml", "deployment configuration file")
+	metricsAddress := flag.String("metrics-bind-address", defaultMetricsAddress, "metrics listener address (0 to disable)")
 	flag.Parse()
 	ctrl.SetLogger(logr.FromSlogHandler(slog.NewJSONHandler(os.Stderr, nil)))
-	if err := run(ctrl.SetupSignalHandler(), *path, os.Getenv("POD_NAMESPACE")); err != nil {
+	if err := run(ctrl.SetupSignalHandler(), *path, os.Getenv("POD_NAMESPACE"), *metricsAddress); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, path, podNamespace string) error {
+func run(ctx context.Context, path, podNamespace, metricsAddress string) error {
 	c, allowed, transport, err := config.Load(path, config.TLSDirectory)
 	if err != nil {
 		return err
@@ -49,7 +53,7 @@ func run(ctx context.Context, path, podNamespace string) error {
 	if err != nil {
 		return fmt.Errorf("load Kubernetes config: %w", err)
 	}
-	mgr, err := ctrl.NewManager(kube, managerOptions(c.Services.WatchNamespaces, podNamespace))
+	mgr, err := ctrl.NewManager(kube, managerOptions(c.Services.WatchNamespaces, podNamespace, metricsAddress))
 	if err != nil {
 		return err
 	}
@@ -74,6 +78,9 @@ func run(ctx context.Context, path, podNamespace string) error {
 		Store:           store,
 	}
 
+	if err := r.RegisterMetrics(metrics.Registry); err != nil {
+		return err
+	}
 	if err := r.SetupWithManager(mgr); err != nil {
 		return err
 	}
@@ -118,7 +125,11 @@ func (r *cacheReadiness) check(*http.Request) error {
 	return nil
 }
 
-func managerOptions(watchNamespaces config.NamespaceScope, podNamespace string) ctrl.Options {
+func managerOptions(watchNamespaces config.NamespaceScope, podNamespace, metricsAddress string) ctrl.Options {
+	// controller-runtime treats an empty bind address as a wildcard listener.
+	if metricsAddress == "" {
+		metricsAddress = defaultMetricsAddress
+	}
 	namespaces := make(map[string]cache.Config, len(watchNamespaces))
 	for _, namespace := range watchNamespaces {
 		namespaces[namespace] = cache.Config{}
@@ -128,7 +139,7 @@ func managerOptions(watchNamespaces config.NamespaceScope, podNamespace string) 
 		LeaderElectionID:        controller.LeaseName,
 		LeaderElectionNamespace: podNamespace,
 		Cache:                   cache.Options{DefaultNamespaces: namespaces},
-		Metrics:                 metrics.Options{BindAddress: "0"},
+		Metrics:                 metricsserver.Options{BindAddress: metricsAddress},
 		HealthProbeBindAddress:  ":8081",
 	}
 }

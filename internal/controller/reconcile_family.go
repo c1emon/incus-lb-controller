@@ -54,6 +54,33 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 	if readErr == nil && p.s.Spec.ExternalTrafficPolicy == corev1.ServiceExternalTrafficPolicyLocal {
 		readErr = p.Client.List(ctx, &endpoints, client.InNamespace(p.s.Namespace), client.MatchingLabels{discoveryv1.LabelServiceName: p.s.Name})
 	}
+	rulesByFamily := make(map[corev1.IPFamily]incus.Rules)
+	if readErr == nil {
+		missingByFamily := make(map[corev1.IPFamily][]listenerPort)
+		for f, vip := range listenerFamilies(p.s, p.request, p.b) {
+			subnet := subnets[f == corev1.IPv4Protocol]
+			rules, warnings := DesiredRules(p.s, f, subnet, p.Selector, nodes.Items, endpoints.Items)
+			missing := unservedPorts(p.s.Spec.Ports, rules)
+			rulesByFamily[f] = rules
+			if subnet.IsValid() {
+				for _, warning := range warnings {
+					p.warn(p.s, "NodeAddressMismatch", fmt.Sprintf("%s VIP %s: %s", f, vip, warning))
+				}
+			}
+			if p.Recorder != nil {
+				for _, listener := range missing {
+					// The events.k8s.io broadcaster groups by action and ignores the note.
+					action := fmt.Sprintf("ReconcileListener-%s-%s-%d", f, listener.protocol, listener.port)
+					p.Recorder.Eventf(p.s, nil, corev1.EventTypeWarning, "NoEligibleBackends", action,
+						"%s %s/%d has no eligible backends", f, listener.protocol, listener.port)
+				}
+			}
+			if len(missing) > 0 {
+				missingByFamily[f] = missing
+			}
+		}
+		p.metrics.replaceListeners(p.s, missingByFamily)
+	}
 	var result error
 	records := publicationRecords(p.s)
 	for f, fb := range p.b.Families {
@@ -137,10 +164,7 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 			result = errors.Join(result, p.failure(f, address, readErr))
 			continue
 		}
-		rules, warnings := DesiredRules(p.s, f, subnet, p.Selector, nodes.Items, endpoints.Items)
-		for _, warning := range warnings {
-			p.warn(p.s, "NodeAddressMismatch", fmt.Sprintf("%s VIP %s: %s", f, address, warning))
-		}
+		rules := rulesByFamily[f]
 		if fb.Current.IsValid() {
 			if err := p.ensure(ctx, f, fb.Current, rules, !publishedOnly); err != nil {
 				result = errors.Join(result, err)

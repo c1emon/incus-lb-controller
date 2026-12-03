@@ -56,9 +56,10 @@ func TestManagerNamespaceWatch(t *testing.T) {
 		must(api.Status().Update(ctx, n))
 	}
 	state := &sharedLB{objects: map[netip.Addr]replicaObject{}, creates: map[netip.Addr]int{}}
+	var scrape func() string
 	start := func(t *testing.T, namespaces config.NamespaceScope) ctrl.Manager {
 		t.Helper()
-		opts := managerOptions(namespaces, system)
+		opts := managerOptions(namespaces, system, "0")
 		opts.HealthProbeBindAddress = "0"
 		opts.Controller.SkipNameValidation = new(true)
 		opts.LeaseDuration = new(5 * time.Second)
@@ -74,6 +75,7 @@ func TestManagerNamespaceWatch(t *testing.T) {
 			Allowed: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}, Store: replicaLB{state: state, replica: 1},
 			DriftInterval: time.Hour,
 		}
+		scrape = replicaMetrics(t, r)
 		if err := r.SetupWithManager(mgr); err != nil {
 			t.Fatal(err)
 		}
@@ -136,6 +138,14 @@ func TestManagerNamespaceWatch(t *testing.T) {
 			t.Fatalf("%s did not publish %s with backend %s: %v", client.ObjectKeyFromObject(s), vip, ip, err)
 		}
 	}
+	t.Run("empty scope", func(t *testing.T) {
+		start(t, config.NamespaceScope{first})
+		if err := wait.PollUntilContextTimeout(t.Context(), 50*time.Millisecond, 15*time.Second, true, func(context.Context) (bool, error) {
+			return hasGauges(scrape(), "0", "0"), nil
+		}); err != nil {
+			t.Fatalf("empty scope did not establish healthy baselines: %v", err)
+		}
+	})
 	a, ep := create(t, first, "192.0.2.20", "node-a")
 	b, _ := create(t, second, "192.0.2.21", "node-b")
 	c, _ := create(t, outside, "192.0.2.22", "node-a")

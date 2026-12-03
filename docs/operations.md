@@ -47,3 +47,41 @@ Kubernetes 事件用于定位地址冲突、端口错误、无可用后端和外
 回退到无法读取当前绑定格式的版本（包括 `a5e17f4` 及更早版本）时，旧版会拒绝含未知字段的绑定。即使换址已经完成，绑定仍可含有持久字段 `requireReservationIdentity` 和 `legacyVIPs`。请保留受影响 Service 的声明，在当前版本删除这些 Service，确认 finalizer 已释放且其 Incus LB 已清理，再降级并按原声明重建。
 
 新建 VIP 时，控制器先在 Incus 创建无监听端口的对象，随后核对归属并配置转发。如果创建请求超时，且 Incus 在 Service 清理完成后才创建对象，获选副本会定期扫描目标网络。它只回收带有本部署标记、具有完整 Service 身份、属于当前观察范围且位于允许 CIDR 内的遗留对象，并从 Kubernetes API 直接核对 Service 的身份。部署标记使用控制器 namespace 的 UID，跨副本和滚动升级保持稳定。删除并重建该 namespace 前，应先确认遗留对象已清理。升级前缺少部署标记的对象仍由对应的 Service 按原绑定管理；其 Service 已消失时需要管理员核对归属。
+
+## 抓取控制器指标
+
+每个 Pod 默认在 `127.0.0.1:8080/metrics` 提供 HTTP 指标。先列出副本，选定一个 Pod 做端口转发。在另一个终端抓取，检查其他副本时更换 Pod 名称。
+
+```sh
+kubectl -n incus-lb-system get pods -l app=incus-lb-controller
+kubectl -n incus-lb-system port-forward pod/<pod-name> 18080:8080
+```
+
+```sh
+curl -fsS http://127.0.0.1:18080/metrics | grep -E '^(incus_lb_controller_|controller_runtime_reconcile_errors_total)'
+```
+
+集群内持续采集时，在 Deployment 的容器参数中加入 `--metrics-bind-address=:8080`，用 NetworkPolicy 将该 HTTP 端口限制给采集端。配置 Prometheus 发现并逐 Pod 抓取，保留独立的实例标签。使用 `--metrics-bind-address=0` 可关闭指标端口，原就绪探针仍使用 8081。
+
+每个进程独立累计错误，重启后从零开始。以下 PromQL 在每条序列上先计算最近五分钟的每秒错误率，再汇总副本。多部署环境请加上本部署的抓取标签。
+
+```promql
+sum(rate(controller_runtime_reconcile_errors_total{controller="service"}[5m]))
+sum(rate(incus_lb_controller_incus_api_errors_total[5m]))
+```
+
+前者按返回错误的调谐轮次计数，后者按实际失败的 Incus 请求计数，涵盖前台调谐和后台回收。一轮中的两次独立请求都失败时，后者增加二。配置拒绝原因可从 Service 的 Condition 和 Warning 事件读取。
+
+| 当前值 | 含义 |
+| --- | --- |
+| `incus_lb_controller_listeners_without_backends{family="IPv4"}`（另有 `IPv6`） | 每个 Service 的每个协议、端口在所属地址族只计一次。即使同族其他端口正常也会计入，换址时不会翻倍。 |
+| `incus_lb_controller_pending_cleanup_vips` | 已确认待清理的不同 VIP 数，包括旧地址及后台确认应回收的自有遗留地址。 |
+
+仅主副本在对应观察基线建立后输出当前值。备用副本省略这两个 Gauge。接管后，主副本先观察初始 Service；待清理 VIP 数还要等首次归属核查完成才会出现。零表示已完成观察且没有对应异常。查询时保留缺失状态，结合抓取目标的 `up` 和 Lease 判断。建立基线后的读取失败会保留最后确认的结果，可结合错误率判断数据是否滞后。
+
+按原因查询事件，逐行查看受影响的 namespace、Service 和消息中的地址族、协议、端口（例如 IPv4 TCP/443）。查询单个业务 namespace 时，将 `-A` 换为 `-n <namespace>`。
+
+```sh
+kubectl get events -A --field-selector involvedObject.kind=Service,reason=NoEligibleBackends \
+  -o custom-columns='NAMESPACE:.metadata.namespace,SERVICE:.involvedObject.name,MESSAGE:.message'
+```
