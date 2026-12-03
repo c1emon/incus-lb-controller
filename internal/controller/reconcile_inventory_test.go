@@ -454,6 +454,58 @@ func TestDriftDiscoversCandidateAfterBindingAndRequestRestore(t *testing.T) {
 
 type inventoryReadFailure struct{ *testLBStore }
 
+type observationReadFailure struct{ *testLBStore }
+
+func (observationReadFailure) ObservedReservations(context.Context, incus.ServiceOwner) ([]netip.Addr, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func TestFailedObservationRequiresFreshInventoryBeforeNextSwitch(t *testing.T) {
+	f := newReconcileFixture(t)
+	f.steps(4)
+	checkpoint := f.get().Annotations[bindingKey]
+	f.request(vipB)
+	f.steps(1)
+	f.store.afterEnsure = func(addr netip.Addr) {
+		if addr == vipB {
+			f.edit(func(s *corev1.Service) {
+				s.Annotations[bindingKey] = checkpoint
+				s.Annotations[VIPsAnnotation] = vipC.String()
+				s.Spec.Ports[0].NodePort = 31123
+			})
+		}
+	}
+	if err := f.step(); !apierrors.IsConflict(err) {
+		t.Fatalf("expected conflict publishing B, got %v", err)
+	}
+	f.store.afterEnsure = nil
+	f.restart()
+	f.r.Store = inventoryReadFailure{f.store}
+	for range 2 {
+		if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected inventory failure, got %v", err)
+		}
+		if f.store.created[vipC] != 0 || f.get().Annotations[bindingKey] != checkpoint {
+			t.Fatal("started replacement before verifying previous candidate cleanup")
+		}
+	}
+	backends := f.store.lbs[vipA].rules.Backends
+	if !confirmedPublication(f.get(), vipA) || len(backends) != 1 || backends[0].TargetPort != "31123" {
+		t.Fatal("did not maintain the current listener while inventory was unavailable")
+	}
+	// Observation is still unavailable, but the authoritative list is working.
+	f.r.Store = observationReadFailure{f.store}
+	f.store.deleteFailure = vipB
+	if err := f.step(); !errors.Is(err, errRetirement) || f.store.created[vipC] != 0 || len(f.store.lbs[vipB].rules.Ports) != 0 {
+		t.Fatalf("expected B to close and block C until deletion, got %v", err)
+	}
+	f.store.deleteFailure = netip.Addr{}
+	f.steps(6)
+	if _, exists := f.store.lbs[vipB]; exists || !confirmedPublication(f.get(), vipC) {
+		t.Fatal("fresh inventory did not retire B and finish the switch to C")
+	}
+}
+
 func (inventoryReadFailure) OwnedVIPs(context.Context, string) ([]netip.Addr, error) {
 	return nil, context.DeadlineExceeded
 }

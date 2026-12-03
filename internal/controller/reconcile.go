@@ -183,13 +183,29 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 	if b != nil && !shutdown && !recovered && err == nil && !b.InventoryPending {
 		observed, scanErr := r.Store.ObservedVIPs(ctx, b.UID)
 		if scanErr != nil {
-			run.inputReason, run.inputMessage = "OwnershipUnknown", scanErr.Error()
 			r.warn(s, "InventoryScanFailed", scanErr.Error())
-			for f := range b.Families {
-				if requested != nil && !requested[f].IsValid() {
+			for f, want := range requested {
+				// A restored binding can omit an active, superseded candidate.
+				// Obtain a fresh inventory before starting another switch.
+				if fb := b.Families[f]; fb == nil || fb.Current != want {
 					b.InventoryPending = true
-					break
 				}
+			}
+			if requested != nil {
+				for f := range b.Families {
+					if !requested[f].IsValid() {
+						b.InventoryPending = true
+					}
+				}
+				for _, entry := range s.Status.LoadBalancer.Ingress {
+					addr := ingressAddr(entry)
+					if r.allowedAddress(addr) && !requested[addressFamily(addr)].IsValid() {
+						b.InventoryPending = true
+					}
+				}
+			}
+			if !b.InventoryPending {
+				run.inputReason, run.inputMessage = "OwnershipUnknown", scanErr.Error()
 			}
 		} else {
 			for _, addr := range observed {

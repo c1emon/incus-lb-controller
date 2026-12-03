@@ -212,3 +212,49 @@ func TestRemovedFamilyClosesStatusHintsDuringInventoryFailure(t *testing.T) {
 		t.Fatal("unexpected removed-family publication or shared ingress")
 	}
 }
+
+func TestInventoryFailureClosesRemovedFamilyWithOnlySharedIngress(t *testing.T) {
+	f := newReconcileFixture(t)
+	f.steps(4)
+	// The restored binding and publication condition only describe IPv4.
+	// The shared ingress still points to an active IPv6 reservation.
+	f.store.lbs[vip6] = f.store.lbs[vipA]
+	foreign := vip6.Next()
+	other := f.store.lbs[vipA]
+	other.uid = "another-service"
+	f.store.lbs[foreign] = other
+	s := f.get()
+	for _, addr := range []netip.Addr{vip6, foreign} {
+		s.Status.LoadBalancer.Ingress = append(s.Status.LoadBalancer.Ingress, corev1.LoadBalancerIngress{IP: addr.String()})
+	}
+	if err := f.k.Status().Update(f.ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	f.edit(func(s *corev1.Service) {
+		s.Annotations[VIPsAnnotation] = vipB.String()
+		s.Spec.Ports[0].NodePort = 31123
+	})
+	f.r.Store = inventoryReadFailure{f.store}
+	if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected inventory failure, got %v", err)
+	}
+	if lb, ok := f.store.lbs[vip6]; !ok || len(lb.rules.Ports)+len(lb.rules.Backends) != 0 {
+		t.Fatal("IPv6 reservation from shared ingress is still forwarding")
+	}
+	s = f.get()
+	backends := f.store.lbs[vipA].rules.Backends
+	if !confirmedPublication(s, vipA) || !hasIngress(s, vipA) || len(backends) != 1 || backends[0].TargetPort != "31123" || f.store.created[vipB] != 0 {
+		t.Fatal("IPv4 current listener was not maintained while replacement was deferred")
+	}
+	if lb := f.store.lbs[foreign]; lb.uid != other.uid || len(lb.rules.Ports) == 0 || !hasIngress(s, foreign) {
+		t.Fatal("changed foreign IPv6 listener or ingress")
+	}
+	f.r.Store = f.store
+	f.steps(6)
+	if !confirmedPublication(f.get(), vipB) {
+		t.Fatal("IPv4 replacement stalled after inventory recovery")
+	}
+	if _, ok := f.store.lbs[vip6]; ok {
+		t.Fatal("IPv6 reservation survived inventory recovery")
+	}
+}
