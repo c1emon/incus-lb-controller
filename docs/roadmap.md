@@ -4,7 +4,7 @@ Today, each controller deployment watches one application namespace and manages 
 
 ## Next milestone
 
-1. **Share one OVN network across namespaces.** Let an administrator select the namespaces a controller may manage. Extend watches, RBAC, ownership checks and cleanup to that scope. Existing single-namespace configurations should keep their behavior. Verify that same-named Services in two namespaces can publish different VIPs, that only one Service can acquire a contested VIP, and that deleting either Service preserves the other's load balancer.
+1. **Share one OVN network across namespaces.** Replace the unreleased `services.watchNamespace` field with the optional `services.watchNamespaces` list. An omitted or empty list selects all Kubernetes namespaces. A nonempty list selects only the named namespaces. All selected namespaces share one configured Incus project and OVN network, with one load balancer per VIP. Verify that same-named Services can publish different VIPs and that deleting one preserves the other's load balancer. For a contested VIP, verify exclusive ownership, safe deletion of the waiter, and automatic takeover if the owner is deleted first.
 2. **Expose controller metrics.** This can ship alongside namespace support. Surface reconciliation failures, Incus API errors, address families without eligible backends and pending cleanup. Operators should be able to tell when a controller cannot apply a change and when a configured listener lacks backends.
 
 ### Release and installation
@@ -15,7 +15,10 @@ Make the release installation the default README path. An operator should be abl
 
 ## When a second OVN network is needed
 
-Let each Service use one OVN network from those its namespace is authorized to use. Before implementation, verify that the controller can identify an eligible node address for the second network and that the network can reach its NodePort. Persist the selected Incus project and network with the VIP binding. After a namespace default changes or the controller restarts, verify that updates and deletion of an existing Service still reach its original load balancer.
+1. **Multiple networks within one Incus cluster.** When a workload needs a second network, start by letting each Service select one OVN network authorized for its namespace. The networks can belong to the same or different Incus projects. First verify that the second network has an eligible node InternalIP in its subnet and can reach the Service's NodePort at that address. Persist the selected project and network with the VIP binding so that updates and deletion reach the original load balancer after a restart or a change of namespace defaults.
+2. **Networks across Incus clusters.** Consider this when one Kubernetes cluster needs ingress through a second Incus cluster. Each target also needs an Incus cluster identity, API endpoint and credentials. Preserve the cluster identity with the project and network so cleanup retries reach the owning cluster even if another cluster has an identically named project and network. Verify backend reachability for each target.
+
+**Publishing one Service to several targets** is a separate decision at either level. Defer it until a workload needs simultaneous ingress through multiple networks. If one target succeeds while another fails, the controller must track publication per target, report which VIPs are ready, and retry the failed target independently. Deletion must retain enough state to finish cleanup on an unavailable target after it recovers.
 
 ## Demand-driven features
 
