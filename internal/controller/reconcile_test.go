@@ -72,6 +72,12 @@ func (m *testLBStore) Ensure(ctx context.Context, owner incus.ServiceOwner, ip n
 	}
 	return nil
 }
+func (m *testLBStore) UpdateOwned(ctx context.Context, uid string, ip netip.Addr, rules incus.Rules) error {
+	if _, ok := m.lbs[ip]; !ok {
+		return incus.ErrNotFound
+	}
+	return m.Ensure(ctx, incus.ServiceOwner{UID: uid}, ip, rules)
+}
 func (m *testLBStore) Delete(ctx context.Context, uid string, ip netip.Addr) error {
 	if ip == m.deleteFailure {
 		return context.DeadlineExceeded

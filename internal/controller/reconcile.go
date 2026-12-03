@@ -24,6 +24,7 @@ type LBStore interface {
 	ObservedVIPs(context.Context, string) ([]netip.Addr, error)
 	Subnets(context.Context) (map[bool]netip.Prefix, error)
 	Ensure(context.Context, incus.ServiceOwner, netip.Addr, incus.Rules) error
+	UpdateOwned(context.Context, string, netip.Addr, incus.Rules) error
 	Disable(context.Context, string, netip.Addr) error
 	DisableReservation(context.Context, incus.Reservation) error
 	Delete(context.Context, string, netip.Addr) error

@@ -245,9 +245,23 @@ func TestRecoveredBindingWithdrawsReassignedPublication(t *testing.T) {
 	foreign.uid = "another-service"
 	f.store.lbs[vipB] = foreign
 	f.edit(func(s *corev1.Service) { s.Annotations[bindingKey] = old })
+	f.store.lbs[vipC] = foreign
 	f.request(vipC)
 	f.restart()
-	f.steps(8)
+	for range 5 {
+		_ = f.step() // C is occupied.
+		if f.store.created[vipA] != 1 || hasIngress(f.get(), vipA) {
+			t.Fatal("recreated or published the retired VIP during recovery")
+		}
+	}
+	if hasIngress(f.get(), vipB) {
+		t.Fatal("continued advertising reassigned B while C was pending")
+	}
+	delete(f.store.lbs, vipC)
+	for range 7 {
+		_ = f.step()
+	}
+	f.steps(1)
 	f.status(true, vipC)
 	if f.store.lbs[vipB].uid != foreign.uid || len(f.store.lbs[vipB].rules.Ports) == 0 {
 		t.Fatal("withdrawing stale publication modified the other owner's LB")

@@ -413,14 +413,19 @@ func (c *Client) DisableReservation(ctx context.Context, res Reservation) error 
 	if res.Owner.DeploymentUID == "" || res.Owner.Namespace == "" || res.Owner.Name == "" {
 		return errors.New("missing reservation scope")
 	}
-	return c.disable(ctx, res.Owner.UID, res.VIP, &res.Owner)
+	return c.updateOwned(ctx, res.Owner.UID, res.VIP, &res.Owner, Rules{})
 }
 
 func (c *Client) Disable(ctx context.Context, uid string, vip netip.Addr) error {
-	return c.disable(ctx, uid, vip, nil)
+	return c.UpdateOwned(ctx, uid, vip, Rules{})
 }
 
-func (c *Client) disable(ctx context.Context, uid string, vip netip.Addr, owner *ServiceOwner) error {
+// UpdateOwned never creates a missing address while maintaining an old listener.
+func (c *Client) UpdateOwned(ctx context.Context, uid string, vip netip.Addr, rules Rules) error {
+	return c.updateOwned(ctx, uid, vip, nil, rules)
+}
+
+func (c *Client) updateOwned(ctx context.Context, uid string, vip netip.Addr, owner *ServiceOwner, rules Rules) error {
 	server := c.server.WithContext(ctx)
 	if _, err := c.target(server); err != nil {
 		return err
@@ -432,7 +437,7 @@ func (c *Client) disable(ctx context.Context, uid string, vip netip.Addr, owner 
 	if owner != nil && reservationOwner(lb) != *owner {
 		return ErrConflict
 	}
-	return c.update(server, lb, etag, Rules{})
+	return c.update(server, lb, etag, rules)
 }
 
 func (c *Client) update(server sdk.InstanceServer, lb *api.NetworkLoadBalancer, etag string, rules Rules) error {

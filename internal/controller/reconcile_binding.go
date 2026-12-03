@@ -138,26 +138,30 @@ func (r *Reconciler) recoverPublishedFamily(ctx context.Context, s *corev1.Servi
 		if err != nil {
 			return changed, fmt.Errorf("check ownership of published %s VIP %s: %w", family, published, err)
 		}
-		if owned {
-			recovered := &familyBinding{Current: published}
-			if before != nil {
-				for _, old := range before.addresses() {
-					owned, err := r.Store.Owns(ctx, b.UID, old)
-					if err != nil {
-						return changed, fmt.Errorf("check ownership of recorded %s VIP %s: %w", family, old, err)
-					}
-					if !owned {
-						continue
-					}
-					if recovered.Retiring.IsValid() {
-						return changed, fmt.Errorf("ambiguous retiring addresses for %s VIP %s", family, published)
-					}
-					recovered.Retiring = old
-				}
-			}
-			b.Families[family] = recovered
-			changed = true
+		// A newer publication supersedes an older checkpoint even if its
+		// listener was reassigned. Only a currently requested VIP can be
+		// created; the old listener is maintained through UpdateOwned.
+		if !owned && before == nil {
+			return changed, nil
 		}
+		recovered := &familyBinding{Current: published}
+		if before != nil {
+			for _, old := range before.addresses() {
+				owned, err := r.Store.Owns(ctx, b.UID, old)
+				if err != nil {
+					return changed, fmt.Errorf("check ownership of recorded %s VIP %s: %w", family, old, err)
+				}
+				if !owned {
+					continue
+				}
+				if recovered.Retiring.IsValid() {
+					return changed, fmt.Errorf("ambiguous retiring addresses for %s VIP %s", family, published)
+				}
+				recovered.Retiring = old
+			}
+		}
+		b.Families[family] = recovered
+		changed = true
 	}
 	fb := b.Families[family]
 	if fb == nil || !hasIngress(s, fb.Current) {

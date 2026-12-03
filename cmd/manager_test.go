@@ -117,6 +117,20 @@ func (r replicaLB) Ensure(_ context.Context, owner incus.ServiceOwner, a netip.A
 	return nil
 }
 
+func (r replicaLB) UpdateOwned(_ context.Context, uid string, a netip.Addr, rules incus.Rules) error {
+	r.state.Lock()
+	defer r.state.Unlock()
+	obj, exists := r.state.objects[a]
+	if !exists {
+		return incus.ErrNotFound
+	}
+	if obj.owner != uid {
+		return incus.ErrConflict
+	}
+	r.state.objects[a] = replicaObject{uid, rules}
+	return nil
+}
+
 func (r replicaLB) Disable(_ context.Context, uid string, a netip.Addr) error {
 	s := r.state
 	s.Lock()
