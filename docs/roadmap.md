@@ -4,11 +4,11 @@ One controller deployment can serve selected application namespaces or the entir
 
 ## Next milestone
 
-### Release and installation
+### Publish the controller image
 
-When a maintainer pushes a release tag such as `v1.2.3`, a GitHub Actions workflow should test that revision and publish a single multi-platform image to GitHub Container Registry (GHCR) for `linux/amd64` and `linux/arm64`. Attach a deployment manifest to the corresponding GitHub Release that references the published image by digest.
+When a maintainer pushes a release tag such as `v1.2.3`, a GitHub Actions workflow should test that revision and, on success, publish a single image with that tag to GitHub Container Registry (GHCR) for `linux/amd64` and `linux/arm64`.
 
-Make the release installation the default README path. An operator should be able to supply the Incus configuration and TLS Secret, apply the release manifests, and see the controller become Ready on a node that has never cached the image. Keep local image builds in the development instructions.
+The README quick start should use the published image with the deployment files from the matching repository tag. Show operators how to select `config/default` or `config/cluster-wide`, supply their Incus configuration and TLS Secret, set the published image reference, and apply the selected directory with `kubectl apply -k`. Following these steps on a node that has never cached the image should bring the controller to Ready. Keep local image builds in the development instructions.
 
 ## When a second OVN network is needed
 
