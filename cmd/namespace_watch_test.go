@@ -58,7 +58,7 @@ func TestManagerNamespaceWatch(t *testing.T) {
 	state := &sharedLB{objects: map[netip.Addr]replicaObject{}, creates: map[netip.Addr]int{}}
 	start := func(t *testing.T, namespaces config.NamespaceScope) ctrl.Manager {
 		t.Helper()
-		opts := managerOptions(namespaces, system)
+		opts := managerOptions(namespaces, system, "0")
 		opts.HealthProbeBindAddress = "0"
 		opts.Controller.SkipNameValidation = new(true)
 		opts.LeaseDuration = new(5 * time.Second)

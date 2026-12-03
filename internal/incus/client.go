@@ -21,6 +21,8 @@ import (
 
 	sdk "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
+	"github.com/prometheus/client_golang/prometheus"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 )
 
 const (
@@ -30,6 +32,13 @@ const (
 	namespaceKey  = "user.incus-lb-controller.service-namespace"
 	nameKey       = "user.incus-lb-controller.service-name"
 )
+
+var apiErrors = prometheus.NewCounter(prometheus.CounterOpts{
+	Name: "incus_lb_controller_incus_api_errors_total",
+	Help: "Number of failed Incus API requests.",
+})
+
+func init() { metrics.Registry.MustRegister(apiErrors) }
 
 var (
 	ErrConflict = errors.New("VIP conflicts with another use")
@@ -125,7 +134,7 @@ func New(ctx context.Context, endpoint, project, network string, tlsConfig *tls.
 		},
 	})
 	if err != nil {
-		return nil, requestError("connect to Incus", err)
+		return nil, formatRequestError("connect to Incus", err)
 	}
 	server.RequireAuthenticated(true)
 	info, _, err := server.GetServer()
@@ -149,8 +158,20 @@ func New(ctx context.Context, endpoint, project, network string, tlsConfig *tls.
 	return c, nil
 }
 
-// Do not expose server response bodies or request credentials in Events.
+// Count at the SDK request boundary after operation-specific expected outcomes.
 func requestError(op string, err error) error {
+	recordRequestFailure(err)
+	return formatRequestError(op, err)
+}
+
+func recordRequestFailure(err error) {
+	if !errors.Is(err, context.Canceled) {
+		apiErrors.Inc()
+	}
+}
+
+// Do not expose server response bodies or request credentials in Events.
+func formatRequestError(op string, err error) error {
 	if code, ok := api.StatusErrorMatch(err); ok {
 		return fmt.Errorf("%s: HTTP %d", op, code)
 	}
@@ -405,6 +426,9 @@ func (c *Client) EnsureReservation(ctx context.Context, res Reservation, rules R
 			// Only a positively identified forward proves a conflict. For a
 			// negative or failed lookup the original POST remains ambiguous.
 			forward, _, lookupErr := server.GetNetworkForward(c.network, vip.String())
+			if lookupErr != nil && !api.StatusErrorCheck(lookupErr, http.StatusNotFound) {
+				recordRequestFailure(lookupErr)
+			}
 			if lookupErr == nil {
 				if addr, parseErr := netip.ParseAddr(forward.ListenAddress); parseErr == nil && addr == vip {
 					if _, targetErr := c.target(server); targetErr != nil {

@@ -300,7 +300,7 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 	standbyReady := make(chan struct{})
 	state := &sharedLB{objects: map[netip.Addr]replicaObject{}, creates: map[netip.Addr]int{}}
 	start := func(id int, watchNamespace string) context.CancelFunc {
-		opts := managerOptions([]string{watchNamespace}, "incus-lb-system")
+		opts := managerOptions([]string{watchNamespace}, "incus-lb-system", "0")
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		must(err)
 		opts.HealthProbeBindAddress = listener.Addr().String()
