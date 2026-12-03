@@ -35,8 +35,17 @@ For both policies, an ingress node must match the configured labels, be Ready an
 
 ### 1. Prepare the environment
 
-Run these commands from the repository root with `kubectl` pointed at your cluster. The example uses namespaces `incus-lb-system` and `lb-test`. Create them if needed.
+Set `RELEASE_TAG` to a published version of the GHCR image (in the form `vMAJOR.MINOR.PATCH`). Clone the matching tag and print the image reference you will use in step 2.
 
+```sh
+git clone --branch "${RELEASE_TAG:?set RELEASE_TAG to a published version}" --depth 1 https://github.com/c1emon/incus-lb-controller.git
+cd incus-lb-controller
+echo "ghcr.io/c1emon/incus-lb-controller:${RELEASE_TAG}"
+```
+
+Point `kubectl` at your cluster. The example uses namespaces `incus-lb-system` and `lb-test`. Create them if needed.
+
+- Each node eligible to run the controller needs access to GHCR and a supported platform (`linux/amd64` or `linux/arm64`). For a private package, configure node pull credentials or create a registry pull Secret in `incus-lb-system` and reference it in the Deployment's `spec.template.spec.imagePullSecrets`. Use a separate Secret for Incus TLS in step 2.
 - Reserve an IPv4 VIP on a subnet routed to your Incus OVN network. Choose an ingress node whose NodePort is reachable from that network.
 - Choose the installation scope below. Set the Incus HTTPS endpoint, project, OVN network, reserved VIP CIDRs and ingress node selector in the configuration file for that scope.
 - Prepare a project-scoped Incus client certificate with access to manage load balancers and read the network and its forwards. See the [operations guide](docs/operations.md) for the required permissions and certificate setup.
@@ -48,11 +57,7 @@ Run these commands from the repository root with `kubectl` pointed at your clust
 
 ### 2. Deploy the controller
 
-Build the image for your cluster's node architecture. Load it onto each node that can run the controller, or push it to your registry and set the image reference in the [Deployment](config/manager/deployment.yaml).
-
-```sh
-docker build -t incus-lb-controller:dev .
-```
+In the [shared Deployment](config/manager/deployment.yaml), replace `incus-lb-controller:dev` in the controller container's `image` field with the full reference printed in step 1. Both installation scopes use this Deployment.
 
 Set `INGRESS_NODE` to the Kubernetes name of your chosen node. Supply the paths to the Incus server CA, client certificate and matching key.
 
@@ -104,6 +109,16 @@ EOF_SERVICE
 Run `kubectl -n lb-test get service web --watch` and wait for your VIP to appear under `EXTERNAL-IP`. From a client with a route to that VIP, run `curl --fail "http://${VIP}/"`. A successful request returns the nginx welcome page. If either check fails, `kubectl -n lb-test describe service web` shows the controller's conditions and events.
 
 To remove the example, run `kubectl -n lb-test delete service web` while the controller is running so it can release the Incus load balancer. Then run `kubectl -n lb-test delete deployment web`.
+
+## Development
+
+From the repository root, build a development image for your node's architecture.
+
+```sh
+docker build -t incus-lb-controller:dev .
+```
+
+Load the image onto each node that can run the controller, or push it to your registry and set that image reference in the [Deployment](config/manager/deployment.yaml).
 
 ## Further reading
 

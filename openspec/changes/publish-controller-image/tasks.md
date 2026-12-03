@@ -7,7 +7,7 @@
 
 ## 2. Installation instructions
 
-- [ ] 2.1 Update the README quick start to use the matching repository tag, published image, registry access prerequisites, scope-specific configuration, Incus TLS Secret and rollout check. Move local build instructions to the development section. Follow the documented edits in a disposable checkout and render both directories with `kubectl kustomize` to confirm their image reference and scope.
+- [x] 2.1 Update the README quick start to use the matching repository tag, published image, registry access prerequisites, scope-specific configuration, Incus TLS Secret and rollout check. Move local build instructions to the development section. Follow the documented edits in a disposable checkout and render both directories with `kubectl kustomize` to confirm their image reference and scope.
 
 ## Workflow follow-up
 
