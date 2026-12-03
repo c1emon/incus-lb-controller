@@ -61,3 +61,19 @@
 | 删除等待方 | finalizer 完成，目标网络 LB 数为 0 | A、B、IPv6 精确路径数均为 0，最长前缀查找分别命中 IPv4 或 IPv6 默认路由 |
 
 本次通过删除 leader Pod 验证副本接管，采样结果限于本次窗口。已清除测试 namespace、集群级 RBAC、节点标签、专用信任项、edge-b 临时监听与单条策略路由。未修改 OPNsense 配置。两台 worker 和本机的测试镜像标签均已清理。清场后使用原有 IPv4、IPv6 API VIP 分别访问 Kubernetes `/readyz`，两者均返回 `ok`。
+
+### 2026-12-03 sea 在 b03e477 上的恢复与数据面复验
+
+从 `b03e477` 构建的 linux/amd64 controller 通过 edge-b 的临时 mTLS 透传访问 Incus。两副本分布在 sea 的两台 worker。测试使用双栈 Local Service、真实回显 Pod 和 8080/TCP。下表中的 A、B 和 IPv6 VIP 分别为 `172.24.33.10`、`172.24.33.11` 和 `fdef:45aa:4b75:1021::10`。路由数字取自 OPNsense 的精确 BGP 前缀，回显从 LAN 发起。
+
+| 场景 | 现场观测 |
+| --- | --- |
+| 基线、移除及恢复 IPv6 EndpointSlice | 两族均发布 Proxy ingress，各有 3 条有效路径，分别返回 echo-01、echo-02。移除切片后 IPv6 监听与后端清零、/128 撤告，双栈 ingress 和请求满足条件保留，IPv4 仍返回 echo-01。恢复切片后 IPv6 的 3 条路径和回显恢复。 |
+| B 已由占位 Service 持有时申请 A→B，删除 leader Pod | 观察到 current=A、candidate=B，原备用副本取得 Lease。删除占位 Service 后 B 成为 current，A 撤告，B 返回 echo-01。测试窗口内 96 次 IPv6 新连接均返回 echo-02。 |
+| 恢复仅含 IPv4 candidate=A 的旧检查点，而 B 仍在转发 | 暂停两副本，在测试 Service 内构造旧绑定并移除 IPv4 发布证据，保留 IPv6 证据。恢复前已实查 Incus 中 B 和 IPv6 各有 1 个监听。重启后只余 A 和 IPv6，两个条件均为 True，B 精确路由为 0，A 和 IPv6 各有 3 条路径且能回显。该场景验证最终收敛，未对两个 Incus 写入之间逐瞬间采样。 |
+| 加入来源限制，在限制生效时缩为 IPv4 单栈 | 两个自有 LB 均保留归属、监听和后端清零，两个前缀撤告。移除 IPv6 后只余关闭的 A，Service ingress 只含 A。解除限制后 A 恢复监听、3 条路径及 echo-01 回显。 |
+| 不同 Service 交接同一 IPv4 | 等待方因 A 遇到 VIPConflict，同时已成功发布 IPv6。删除原持有者后，A 的 Incus UID 与等待方 Service 一致，实际回显从 echo-01 变为 echo-02，两项 Condition 恢复 True。 |
+
+额外从 edge-b 自身直连同一测试 Service，IPv4 返回 HTTP 200，IPv6 TCP 握手超时。同步抓包期间，OPNsense 的 vlan0030 收到这次 IPv6 连接的 4 个 SYN，pflog0 对同一四元组记录 4 次入站阻断，命中 PF 的 IPv6 默认拒绝规则。此时 IPv6 VIP 的 /128 路由仍在，worker-02 未收到对应请求，LAN 来源仍能访问 IPv6 VIP。edge-b 的控制面 mTLS 透传在本轮正常工作。验收未调整 OPNsense 放行策略。
+
+清场后 sea-node-net 的 LB 数为 0，三个测试前缀的精确路径数均为 0。两个测试 namespace、集群级 RBAC、节点标签、客户端信任项、本轮镜像、edge-b 临时监听与回程规则均已清理。5 个节点全部 Ready，原有 IPv4、IPv6 API VIP 的 /readyz 均返回 ok。
