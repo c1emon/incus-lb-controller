@@ -18,11 +18,12 @@ import (
 )
 
 type LBStore interface {
+	reservationStore
 	Owns(context.Context, string, netip.Addr) (bool, error)
 	OwnedVIPs(context.Context, string) ([]netip.Addr, error)
 	ObservedVIPs(context.Context, string) ([]netip.Addr, error)
 	Subnets(context.Context) (map[bool]netip.Prefix, error)
-	Ensure(context.Context, string, netip.Addr, incus.Rules) error
+	Ensure(context.Context, incus.ServiceOwner, netip.Addr, incus.Rules) error
 	Disable(context.Context, string, netip.Addr) error
 	Delete(context.Context, string, netip.Addr) error
 }
@@ -32,6 +33,7 @@ type Reconciler struct {
 	Reader                                client.Reader
 	Recorder                              events.EventRecorder
 	Endpoint, Project, Network, Namespace string
+	DeploymentUID                         string
 	Allowed                               []netip.Prefix
 	Selector                              map[string]string
 	Store                                 LBStore

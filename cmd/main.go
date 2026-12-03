@@ -53,17 +53,25 @@ func run(ctx context.Context, path, podNamespace string) error {
 	if err != nil {
 		return err
 	}
+	var deploymentNamespace corev1.Namespace
+	if err := mgr.GetAPIReader().Get(ctx, client.ObjectKey{Name: podNamespace}, &deploymentNamespace); err != nil {
+		return fmt.Errorf("read deployment namespace identity: %w", err)
+	}
+	if deploymentNamespace.UID == "" {
+		return errors.New("missing deployment namespace UID")
+	}
 	r := &controller.Reconciler{
-		Client:    mgr.GetClient(),
-		Reader:    mgr.GetAPIReader(),
-		Recorder:  mgr.GetEventRecorder(controller.LeaseName),
-		Namespace: c.Services.WatchNamespace,
-		Allowed:   allowed,
-		Selector:  c.Nodes.Selector,
-		Endpoint:  c.Incus.Endpoint,
-		Project:   c.Incus.Project,
-		Network:   c.Incus.Network,
-		Store:     store,
+		DeploymentUID: string(deploymentNamespace.UID),
+		Client:        mgr.GetClient(),
+		Reader:        mgr.GetAPIReader(),
+		Recorder:      mgr.GetEventRecorder(controller.LeaseName),
+		Namespace:     c.Services.WatchNamespace,
+		Allowed:       allowed,
+		Selector:      c.Nodes.Selector,
+		Endpoint:      c.Incus.Endpoint,
+		Project:       c.Incus.Project,
+		Network:       c.Incus.Network,
+		Store:         store,
 	}
 
 	if err := r.SetupWithManager(mgr); err != nil {

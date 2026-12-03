@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"slices"
 	"strings"
@@ -44,7 +45,14 @@ type testLBStore struct {
 func (m *testLBStore) Subnets(context.Context) (map[bool]netip.Prefix, error) {
 	return map[bool]netip.Prefix{true: netip.MustParsePrefix("10.20.0.0/16"), false: netip.MustParsePrefix("fd42::/64")}, m.subnetErr
 }
-func (m *testLBStore) Ensure(ctx context.Context, uid string, ip netip.Addr, rules incus.Rules) error {
+func (m *testLBStore) Reservations(context.Context, string, string) ([]incus.Reservation, error) {
+	return nil, nil
+}
+func (m *testLBStore) DeleteReservation(context.Context, incus.Reservation) error {
+	return errors.New("unexpected reservation deletion")
+}
+func (m *testLBStore) Ensure(ctx context.Context, owner incus.ServiceOwner, ip netip.Addr, rules incus.Rules) error {
+	uid := owner.UID
 	obj, found := m.lbs[ip]
 	if !found && ip == m.createRejected {
 		return incus.ErrNotFound

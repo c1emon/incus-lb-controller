@@ -8,7 +8,7 @@
 
 1. 准备控制器和业务 namespace。示例分别使用 `incus-lb-system`、`lb-test`，须预先存在。在 [ConfigMap 源文件](config/manager/config.yaml) 填入真实的 HTTPS endpoint、项目、OVN 网络名、业务 namespace、预留的 VIP CIDR 和入口节点标签。节点地址根据 Incus 网络的 IPv4/IPv6 业务子网分别筛选。
 2. 为该部署配置专用的 Incus 客户端身份，限制到目标项目。它需要读取服务器 API 能力和目标网络，列出该网络的 LB，并读取、创建、更新和删除 LB。要识别同址 network forward 占用，还需允许读取目标网络的单个 forward。多个副本共用这一身份。用能够验证 endpoint 主机名的服务端 CA，准备 PEM 格式的 ca.crt、客户端 tls.crt 及匹配的 tls.key。用已有凭据管理流程在控制器 namespace 创建名为 `incus-lb-controller-tls` 的 Secret，键名与三个文件名一致。
-3. [RBAC](config/rbac/access.yaml) 将 Node 读取授予集群范围，Service、状态、EndpointSlice 和业务事件权限授予业务 namespace，Lease 权限授予控制器 namespace。调整 namespace 时同步修改 Deployment、ConfigMap generator、Role、RoleBinding 及绑定的 ServiceAccount 引用。
+3. [RBAC](config/rbac/access.yaml) 允许按名称读取控制器 namespace 的 UID，将 Node 读取授予集群范围，Service、状态、EndpointSlice 和业务事件权限授予业务 namespace，Lease 权限授予控制器 namespace。调整 namespace 时同步修改 Deployment、ConfigMap generator、Role、RoleBinding、ClusterRole 中的 namespace resourceNames 及绑定的 ServiceAccount 引用。
 4. 运行 `kubectl kustomize config/default` 检查组合清单，再在选定集群部署。Deployment 的 `--config` 指向只读挂载的 ConfigMap，TLS 文件来自独立的只读 Secret 卷。两者在启动时加载，更新后滚动重启。每个副本完成 Incus 认证、API 能力检查和目标 OVN 网络校验，并同步 Service、Node、EndpointSlice 三类缓存后，`/readyz` 探针才会通过。多副本在 Downward API 提供的 Pod namespace 竞争同一个 `incus-lb-controller` Lease，备用副本也可就绪，获选副本执行调谐。
 
 使用 Incus 原生 TLS 授权时，管理员可用下列命令将客户端公钥证书限制到目标项目。若服务器对受限 TLS 身份配置了其他授权后端，需在该后端授予对应权限。[Incus 项目证书配置](https://linuxcontainers.org/incus/docs/main/howto/projects_confine/) · [授权后端](https://linuxcontainers.org/incus/docs/main/authorization/)
@@ -40,3 +40,5 @@ Kubernetes 事件用于定位地址冲突、端口错误、无可用后端和外
 集成测试启动本地 API server 和 etcd，使用共享 Lease 和可注入清理失败的 Incus 替身。2026-12-02 在 sea 使用单副本 controller、双栈 Local Service 和真实 LAN 客户端，验证了按族更新 OVN 转发、保留客户端源地址、IPv6 精确路由撤告与恢复。观测时间与清理结果见 [现场验收记录](openspec/changes/add-incus-service-load-balancer/tasks.md)。
 
 本次首版本地验证使用 Go 1.27.4 和 Kubernetes 1.37.0 envtest。双 manager 测试使用示例 RBAC 对应的 ServiceAccount 身份，通过 API server 验证启动同步、端点迁移、Lease 接管和未完成的旧地址清理。已通过完整 Go 测试、内部包竞态检查、构建、go vet 及 Kustomize 渲染。linux/arm64 镜像已在本地构建，并在隔离网络下验证了帮助入口和缺少配置时的失败退出。
+
+新建 VIP 时，控制器先在 Incus 创建无监听端口的对象，随后核对归属并配置转发。如果创建请求超时，且 Incus 在 Service 清理完成后才创建对象，获选副本会定期扫描目标网络。它只回收带有本部署标记、属于业务 namespace 且位于允许 CIDR 内的遗留对象，并从 Kubernetes API 直接核对 Service 的身份。部署标记使用控制器 namespace 的 UID，跨副本和滚动升级保持稳定。删除并重建该 namespace 前，应先确认遗留对象已清理。升级前缺少部署标记的对象仍由对应的 Service 按原绑定管理；其 Service 已消失时需要管理员核对归属。

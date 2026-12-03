@@ -22,6 +22,9 @@ const LeaseName = "incus-lb-controller"
 const waitingVIPIndex = "incus-lb-controller.io/waiting-vip"
 
 func (r *Reconciler) SetupWithManager(m ctrl.Manager) error {
+	if err := m.Add(&reservationCollector{r}); err != nil {
+		return err
+	}
 	return ctrl.NewControllerManagedBy(m).
 		For(&core.Service{}).
 		WatchesRawSource(source.Func(func(ctx context.Context, queue workqueue.TypedRateLimitingInterface[ctrl.Request]) error {

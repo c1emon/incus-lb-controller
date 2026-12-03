@@ -24,14 +24,26 @@ import (
 )
 
 const (
-	uidKey    = "user.incus-lb-controller.uid"
-	familyKey = "user.incus-lb-controller.family"
+	uidKey        = "user.incus-lb-controller.uid"
+	familyKey     = "user.incus-lb-controller.family"
+	deploymentKey = "user.incus-lb-controller.deployment-namespace-uid"
+	namespaceKey  = "user.incus-lb-controller.service-namespace"
+	nameKey       = "user.incus-lb-controller.service-name"
 )
 
 var (
 	ErrConflict = errors.New("VIP conflicts with another use")
 	ErrNotFound = errors.New("VIP does not exist")
 )
+
+type ServiceOwner struct {
+	DeploymentUID, Namespace, Name, UID string
+}
+
+type Reservation struct {
+	Owner ServiceOwner
+	VIP   netip.Addr
+}
 
 type Rules struct {
 	Ports    []api.NetworkLoadBalancerPort
@@ -329,7 +341,11 @@ func (c *Client) listLoadBalancers(ctx context.Context) ([]api.NetworkLoadBalanc
 	return objects, nil
 }
 
-func (c *Client) Ensure(ctx context.Context, uid string, vip netip.Addr, rules Rules) error {
+func (c *Client) Ensure(ctx context.Context, owner ServiceOwner, vip netip.Addr, rules Rules) error {
+	if owner.DeploymentUID == "" || owner.Namespace == "" || owner.Name == "" {
+		return errors.New("missing Service ownership scope")
+	}
+	uid := owner.UID
 	server := c.server.WithContext(ctx)
 	if _, err := c.target(server); err != nil {
 		return err
@@ -337,11 +353,16 @@ func (c *Client) Ensure(ctx context.Context, uid string, vip netip.Addr, rules R
 	lb, etag, err := c.readOwned(server, uid, vip)
 	if errors.Is(err, ErrNotFound) {
 		post := api.NetworkLoadBalancersPost{ListenAddress: vip.String(), NetworkLoadBalancerPut: api.NetworkLoadBalancerPut{
-			Config: api.ConfigMap{uidKey: uid, familyKey: family(vip)}, Ports: rules.Ports, Backends: rules.Backends,
+			Config: api.ConfigMap{uidKey: uid, familyKey: family(vip), deploymentKey: owner.DeploymentUID, namespaceKey: owner.Namespace, nameKey: owner.Name},
 		}}
 		err = server.CreateNetworkLoadBalancer(c.network, post)
 		if err == nil {
-			return nil
+			// A delayed reservation can survive a cancelled request. Begin forwarding only after a fresh ownership read.
+			lb, etag, err = c.readOwned(server, uid, vip)
+			if err != nil {
+				return err
+			}
+			return c.update(server, lb, etag, rules)
 		}
 		createErr := requestError("create load balancer", err)
 		if api.StatusErrorCheck(err, http.StatusInternalServerError) && server.HasExtension("network_forward") {
@@ -412,17 +433,59 @@ func (c *Client) update(server sdk.InstanceServer, lb *api.NetworkLoadBalancer, 
 	return nil
 }
 
+func reservationOwner(lb *api.NetworkLoadBalancer) ServiceOwner {
+	return ServiceOwner{DeploymentUID: lb.Config[deploymentKey], Namespace: lb.Config[namespaceKey], Name: lb.Config[nameKey], UID: lb.Config[uidKey]}
+}
+
+// Reservations returns only objects carrying the deployment's durable Service identity.
+func (c *Client) Reservations(ctx context.Context, deploymentUID, namespace string) ([]Reservation, error) {
+	if deploymentUID == "" || namespace == "" {
+		return nil, errors.New("missing reservation scope")
+	}
+	objects, err := c.listLoadBalancers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var result []Reservation
+	for _, lb := range objects {
+		owner := reservationOwner(&lb)
+		if owner.DeploymentUID != deploymentUID || owner.Namespace != namespace || owner.UID == "" || owner.Name == "" {
+			continue
+		}
+		addr := netip.MustParseAddr(lb.ListenAddress)
+		if lb.Config[familyKey] != family(addr) {
+			continue
+		}
+		result = append(result, Reservation{Owner: owner, VIP: addr})
+	}
+	return result, nil
+}
+
+func (c *Client) DeleteReservation(ctx context.Context, res Reservation) error {
+	if res.Owner.DeploymentUID == "" || res.Owner.Name == "" || res.Owner.Namespace == "" {
+		return errors.New("missing reservation scope")
+	}
+	return c.delete(ctx, res.Owner.UID, res.VIP, &res.Owner)
+}
+
 func (c *Client) Delete(ctx context.Context, uid string, vip netip.Addr) error {
+	return c.delete(ctx, uid, vip, nil)
+}
+
+func (c *Client) delete(ctx context.Context, uid string, vip netip.Addr, owner *ServiceOwner) error {
 	server := c.server.WithContext(ctx)
 	if _, err := c.target(server); err != nil {
 		return err
 	}
-	_, _, err := c.readOwned(server, uid, vip)
+	lb, _, err := c.readOwned(server, uid, vip)
 	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if owner != nil && reservationOwner(lb) != *owner {
+		return nil
 	}
 	if err = server.DeleteNetworkLoadBalancer(c.network, vip.String()); err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) {
 		return requestError("delete load balancer", err)

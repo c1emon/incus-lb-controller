@@ -200,6 +200,8 @@ func testAPI(t *testing.T) (*apiDouble, *httptest.Server, *tls.Config) {
 	return f, s, &tls.Config{RootCAs: roots, Certificates: s.TLS.Certificates}
 }
 
+func testOwner(uid string) ServiceOwner { return ServiceOwner{"deployment", "apps", "web", uid} }
+
 func TestAPILifecycle(t *testing.T) {
 	f, s, cert := testAPI(t)
 	ctx := t.Context()
@@ -214,11 +216,11 @@ func TestAPILifecycle(t *testing.T) {
 	vip := netip.MustParseAddr("192.0.2.17")
 	rules := Rules{Ports: []api.NetworkLoadBalancerPort{{ListenPort: "80", Protocol: "tcp", TargetBackend: []string{"n1"}}}, Backends: []api.NetworkLoadBalancerBackend{{Name: "n1", TargetPort: "30080", TargetAddress: "10.78.0.2"}}}
 	for range 2 {
-		if err = c.Ensure(ctx, "owner", vip, rules); err != nil {
+		if err = c.Ensure(ctx, testOwner("owner"), vip, rules); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if f.posts != 1 || f.puts != 0 || f.object.Config[uidKey] != "owner" || f.object.Config[familyKey] != "IPv4" {
+	if f.posts != 1 || f.puts != 1 || f.object.Config[uidKey] != "owner" || f.object.Config[familyKey] != "IPv4" {
 		t.Fatal("create was not idempotent or ownership markers missing")
 	}
 	f.object.Config["user.other"] = "test"
@@ -235,10 +237,10 @@ func TestAPILifecycle(t *testing.T) {
 	if f.object.ListenAddress != vip.String() || f.object.Config["user.other"] != "test" || len(f.object.Backends)+len(f.object.Ports) != 0 {
 		t.Fatal("disable lost reservation or retained rules")
 	}
-	if err = c.Ensure(ctx, "owner", vip, rules); err != nil {
+	if err = c.Ensure(ctx, testOwner("owner"), vip, rules); err != nil {
 		t.Fatal(err)
 	}
-	if f.posts != 1 || f.puts != 2 || len(f.object.Ports) != 1 || len(f.object.Backends) != 1 {
+	if f.posts != 1 || f.puts != 3 || len(f.object.Ports) != 1 || len(f.object.Backends) != 1 {
 		t.Fatal("recovery did not restore original object")
 	}
 	f.networkProject = "default"
@@ -269,7 +271,7 @@ func TestAPICreateRaceAndForeignOwnership(t *testing.T) {
 	}
 	f.replaceOnCreate = true
 	for range 2 {
-		if err = c.Ensure(ctx, "owner", vip, Rules{}); !errors.Is(err, ErrConflict) {
+		if err = c.Ensure(ctx, testOwner("owner"), vip, Rules{}); !errors.Is(err, ErrConflict) {
 			t.Fatalf("foreign: %v", err)
 		}
 	}
@@ -364,7 +366,7 @@ func TestAPICreateFailureOwnership(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = c.Ensure(t.Context(), "owner", netip.MustParseAddr("192.0.2.17"), Rules{})
+			err = c.Ensure(t.Context(), testOwner("owner"), netip.MustParseAddr("192.0.2.17"), Rules{})
 			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("create load balancer: HTTP %d", tc.post)) ||
 				strings.Contains(err.Error(), "private") || errors.Is(err, ErrNotFound) != tc.notFound || errors.Is(err, ErrConflict) != tc.conflict {
 				t.Fatalf("unexpected create result: %v", err)
@@ -423,17 +425,17 @@ func TestAPINonIncusErrors(t *testing.T) {
 		}
 	}
 	f.proxyMethod, f.proxyStatus = "POST", 503
-	check(c.Ensure(ctx, "owner", vip, Rules{}), 503)
+	check(c.Ensure(ctx, testOwner("owner"), vip, Rules{}), 503)
 	f.proxyStatus = 200
-	check(c.Ensure(ctx, "owner", vip, Rules{}), 200)
+	check(c.Ensure(ctx, testOwner("owner"), vip, Rules{}), 200)
 	if f.object != nil {
 		t.Fatal("proxy response created an LB")
 	}
 	f.proxyStatus = 409
-	check(c.Ensure(ctx, "owner", vip, Rules{}), 409)
+	check(c.Ensure(ctx, testOwner("owner"), vip, Rules{}), 409)
 	f.proxyMethod = ""
 	rules := Rules{Ports: []api.NetworkLoadBalancerPort{{Protocol: "tcp", ListenPort: "80"}}}
-	if err := c.Ensure(ctx, "owner", vip, rules); err != nil {
+	if err := c.Ensure(ctx, testOwner("owner"), vip, rules); err != nil {
 		t.Fatal(err)
 	}
 	f.proxyMethod, f.proxyStatus = "PUT", 503
@@ -455,10 +457,10 @@ func TestAPIReadAfterLostCreateResponse(t *testing.T) {
 	}
 	vip := netip.MustParseAddr("192.0.2.17")
 	f.loseResponseFor = http.MethodPost
-	if err = c.Ensure(t.Context(), "owner", vip, Rules{}); err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
+	if err = c.Ensure(t.Context(), testOwner("owner"), vip, Rules{}); err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
 		t.Fatalf("lost response: %v", err)
 	}
-	if err = c.Ensure(t.Context(), "owner", vip, Rules{}); err != nil || f.posts != 1 || f.puts != 0 || f.object.Config[uidKey] != "owner" {
+	if err = c.Ensure(t.Context(), testOwner("owner"), vip, Rules{}); err != nil || f.posts != 1 || f.puts != 0 || f.object.Config[uidKey] != "owner" {
 		t.Fatalf("did not recover the committed create: %v", err)
 	}
 }
@@ -475,7 +477,7 @@ func activeLBForRetry(t *testing.T) (*Client, *apiDouble, netip.Addr, Rules) {
 		Ports:    []api.NetworkLoadBalancerPort{{Protocol: "tcp", ListenPort: "80", TargetBackend: []string{"web"}}},
 		Backends: []api.NetworkLoadBalancerBackend{{Name: "web", TargetAddress: "10.78.0.2", TargetPort: "30080"}},
 	}
-	if err := c.Ensure(t.Context(), "owner", vip, rules); err != nil {
+	if err := c.Ensure(t.Context(), testOwner("owner"), vip, rules); err != nil {
 		t.Fatal(err)
 	}
 	return c, f, vip, rules
@@ -491,7 +493,7 @@ func TestAPIRetryAfterLostDisableResponse(t *testing.T) {
 	if err := c.Disable(t.Context(), "owner", vip); err != nil || f.gets == reads {
 		t.Fatalf("expected retry to confirm the disabled listener, got %v", err)
 	}
-	if f.object == nil || f.object.Config[uidKey] != "owner" || len(f.object.Ports)+len(f.object.Backends) != 0 || f.puts != 1 {
+	if f.object == nil || f.object.Config[uidKey] != "owner" || len(f.object.Ports)+len(f.object.Backends) != 0 || f.puts != 2 {
 		t.Fatal("disable retry repeated the write or lost the disabled reservation")
 	}
 }
@@ -505,14 +507,14 @@ func TestAPIRetryAfterLostDeleteResponse(t *testing.T) {
 	if f.object != nil || f.deletes != 1 {
 		t.Fatal("deletion did not take effect before losing the response")
 	}
-	if err := c.Ensure(t.Context(), "new-owner", vip, rules); err != nil {
+	if err := c.Ensure(t.Context(), testOwner("new-owner"), vip, rules); err != nil {
 		t.Fatal(err)
 	}
 	reads := f.gets
 	if err := c.Delete(t.Context(), "owner", vip); err != nil || f.gets == reads {
 		t.Fatalf("expected retry to confirm foreign ownership, got %v", err)
 	}
-	if f.object == nil || f.object.Config[uidKey] != "new-owner" || len(f.object.Ports) != 1 || len(f.object.Backends) != 1 || f.deletes != 1 || f.puts != 0 {
+	if f.object == nil || f.object.Config[uidKey] != "new-owner" || len(f.object.Ports) != 1 || len(f.object.Backends) != 1 || f.deletes != 1 || f.puts != 2 {
 		t.Fatal("cleanup retry changed the reassigned VIP")
 	}
 }
@@ -532,7 +534,7 @@ func TestAPIOwnershipAndNetworkDisappearance(t *testing.T) {
 		}
 	}
 	check("owner", false)
-	if err := c.Ensure(ctx, "owner", vip, Rules{}); err != nil {
+	if err := c.Ensure(ctx, testOwner("owner"), vip, Rules{}); err != nil {
 		t.Fatal(err)
 	}
 	check("owner", true)
@@ -568,7 +570,7 @@ func TestAPIConfirmForwardAfterCreate500(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = c.Ensure(t.Context(), "owner", netip.MustParseAddr("192.0.2.17"), Rules{})
+			err = c.Ensure(t.Context(), testOwner("owner"), netip.MustParseAddr("192.0.2.17"), Rules{})
 			if err == nil || !strings.Contains(err.Error(), "create load balancer: HTTP 500") ||
 				errors.Is(err, ErrConflict) != tc.conflict || errors.Is(err, ErrNotFound) {
 				t.Fatalf("unexpected conflict classification: %v", err)
@@ -654,5 +656,43 @@ func TestPeriodicInventoryIsSharedAndNeverAuthorizesCleanup(t *testing.T) {
 	c.refreshAfter = time.Time{}
 	if _, err := c.ObservedVIPs(ctx, "first"); err == nil {
 		t.Fatal("expired snapshot did not refresh")
+	}
+}
+
+func TestClosedReservationAndScopedCleanup(t *testing.T) {
+	f, s, cert := testAPI(t)
+	c, err := New(t.Context(), s.URL, "test-project", "ovn-test", cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vip := netip.MustParseAddr("192.0.2.17")
+	owner := testOwner("service-uid")
+	rules := Rules{Ports: []api.NetworkLoadBalancerPort{{Protocol: "tcp", ListenPort: "80"}}}
+	f.loseResponseFor = http.MethodPost
+	if err := c.Ensure(t.Context(), owner, vip, rules); err == nil {
+		t.Fatal("expected ambiguous submission")
+	}
+	if f.object == nil || len(f.object.Ports)+len(f.object.Backends) != 0 || reservationOwner(f.object) != owner {
+		t.Fatal("reservation must be closed with full identity")
+	}
+	objects, err := json.Marshal([]api.NetworkLoadBalancer{*f.object})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.listResponse = fmt.Sprintf(`{"type":"sync","status_code":200,"metadata":%s}`, objects)
+	reservations, err := c.Reservations(t.Context(), owner.DeploymentUID, owner.Namespace)
+	if err != nil || len(reservations) != 1 {
+		t.Fatalf("inventory: %v %v", reservations, err)
+	}
+	for _, key := range []string{deploymentKey, namespaceKey, nameKey, uidKey} {
+		previous := f.object.Config[key]
+		f.object.Config[key] = ""
+		if err := c.DeleteReservation(t.Context(), reservations[0]); err != nil || f.deletes != 0 {
+			t.Fatalf("marker change %s: %v", key, err)
+		}
+		f.object.Config[key] = previous
+	}
+	if err := c.DeleteReservation(t.Context(), reservations[0]); err != nil || f.deletes != 1 {
+		t.Fatalf("delete unchanged scoped reservation: %v", err)
 	}
 }

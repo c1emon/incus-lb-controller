@@ -117,7 +117,8 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context) error {
 }
 
 func (p *reconcilePass) ensure(ctx context.Context, f corev1.IPFamily, addr netip.Addr, rules incus.Rules) error {
-	if err := p.Store.Ensure(ctx, p.b.UID, addr, rules); err != nil {
+	owner := incus.ServiceOwner{DeploymentUID: p.DeploymentUID, Namespace: p.s.Namespace, Name: p.s.Name, UID: p.b.UID}
+	if err := p.Store.Ensure(ctx, owner, addr, rules); err != nil {
 		if (errors.Is(err, incus.ErrConflict) || errors.Is(err, incus.ErrNotFound)) && p.published[f] == addr {
 			delete(p.published, f)
 		}

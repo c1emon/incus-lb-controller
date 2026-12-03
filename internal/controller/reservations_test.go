@@ -1,0 +1,130 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"slices"
+	"testing"
+
+	"github.com/c1emon/incus-lb-controller/internal/incus"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// Simulate a synchronous request whose daemon work outlives the caller.
+type delayedReservationStore struct {
+	*testLBStore
+	pending incus.Reservation
+	listed  []incus.Reservation
+}
+
+func (m *delayedReservationStore) Ensure(_ context.Context, owner incus.ServiceOwner, addr netip.Addr, _ incus.Rules) error {
+	m.pending = incus.Reservation{Owner: owner, VIP: addr}
+	return context.DeadlineExceeded
+}
+func (m *delayedReservationStore) commit() {
+	m.lbs[m.pending.VIP] = storedLB{uid: m.pending.Owner.UID}
+	m.listed = append(m.listed, m.pending)
+}
+func (m *delayedReservationStore) Reservations(context.Context, string, string) ([]incus.Reservation, error) {
+	return m.listed, nil
+}
+func (m *delayedReservationStore) DeleteReservation(ctx context.Context, res incus.Reservation) error {
+	return m.Delete(ctx, res.Owner.UID, res.VIP)
+}
+
+func TestDelayedReservationRecoveredAfterRestart(t *testing.T) {
+	for _, kind := range []string{"deleted", "recreated", "type exit", "other finalizer"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newReconcileFixture(t)
+			store := &delayedReservationStore{testLBStore: f.store}
+			f.r.Store = store
+			f.r.DeploymentUID = "deployment"
+			f.steps(1)
+			if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("create: %v", err)
+			}
+			if kind == "other finalizer" {
+				f.edit(func(s *corev1.Service) { s.Finalizers = append(s.Finalizers, "example.net/wait") })
+			}
+			if kind == "type exit" {
+				f.edit(func(s *corev1.Service) { s.Spec.Type = corev1.ServiceTypeClusterIP; s.Spec.LoadBalancerClass = nil })
+			} else if err := f.k.Delete(f.ctx, f.get()); err != nil {
+				t.Fatal(err)
+			}
+			f.steps(1)
+			if kind == "type exit" || kind == "other finalizer" {
+				if slices.Contains(f.get().Finalizers, Finalizer) {
+					t.Fatal("finalizer still held")
+				}
+			} else if err := f.k.Get(f.ctx, f.req.NamespacedName, new(corev1.Service)); !apierrors.IsNotFound(err) {
+				t.Fatalf("expected completed deletion, got %v", err)
+			}
+			if kind == "recreated" {
+				s := new(corev1.Service)
+				s.Name = f.req.Name
+				s.Namespace = f.req.Namespace
+				s.UID = "replacement"
+				if err := f.k.Create(f.ctx, s); err != nil {
+					t.Fatal(err)
+				}
+			}
+			store.commit()
+			f.restart()
+			collector := reservationCollector{f.r}
+			if !collector.NeedLeaderElection() {
+				t.Fatal("collector must run only on leader")
+			}
+			if err := collector.collect(f.ctx); err != nil {
+				t.Fatal(err)
+			}
+			if kind == "type exit" {
+				if !slices.Contains(f.get().Finalizers, Finalizer) || len(store.lbs) != 1 {
+					t.Fatal("expected serialized cleanup through Service finalizer")
+				}
+				f.steps(1)
+			}
+			if len(store.lbs) != 0 {
+				t.Fatal("orphan reservation survived recovery")
+			}
+		})
+	}
+}
+
+type failedOwnerReader struct{ client.Reader }
+
+func (failedOwnerReader) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
+	return context.DeadlineExceeded
+}
+func TestReservationScopeAndUncertainRead(t *testing.T) {
+	f := newReconcileFixture(t)
+	store := &delayedReservationStore{testLBStore: f.store}
+	f.r.Store = store
+	f.r.DeploymentUID = "deployment"
+	owner := incus.ServiceOwner{DeploymentUID: "deployment", Namespace: "apps", Name: "deleted", UID: "old"}
+	for i, modify := range []func(*incus.Reservation){
+		func(r *incus.Reservation) { r.Owner.DeploymentUID = "another" },
+		func(r *incus.Reservation) { r.Owner.Namespace = "other" },
+		func(r *incus.Reservation) { r.Owner.Name = "bad/name" },
+		func(r *incus.Reservation) { r.VIP = netip.MustParseAddr("198.51.100.1") },
+		func(r *incus.Reservation) { r.Owner.DeploymentUID = "" },
+	} {
+		res := incus.Reservation{Owner: owner, VIP: netip.AddrFrom4([4]byte{192, 0, 2, byte(i + 1)})}
+		modify(&res)
+		store.listed = append(store.listed, res)
+		store.lbs[res.VIP] = storedLB{uid: owner.UID}
+	}
+	c := reservationCollector{f.r}
+	if err := c.collect(f.ctx); err != nil || len(store.lbs) != len(store.listed) {
+		t.Fatalf("out-of-scope cleanup: %v", err)
+	}
+	res := incus.Reservation{Owner: owner, VIP: vipA}
+	store.listed = append(store.listed, res)
+	store.lbs[vipA] = storedLB{uid: owner.UID}
+	f.r.Reader = failedOwnerReader{f.k}
+	if err := c.collect(f.ctx); !errors.Is(err, context.DeadlineExceeded) || store.lbs[vipA].uid != owner.UID {
+		t.Fatalf("uncertain owner read: %v", err)
+	}
+}

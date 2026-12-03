@@ -90,7 +90,14 @@ func (r replicaLB) OwnedVIPs(_ context.Context, uid string) ([]netip.Addr, error
 	return owned, nil
 }
 
-func (r replicaLB) Ensure(_ context.Context, uid string, a netip.Addr, v incus.Rules) error {
+func (r replicaLB) Reservations(context.Context, string, string) ([]incus.Reservation, error) {
+	return nil, nil
+}
+func (r replicaLB) DeleteReservation(context.Context, incus.Reservation) error {
+	return errors.New("unexpected reservation deletion")
+}
+func (r replicaLB) Ensure(_ context.Context, owner incus.ServiceOwner, a netip.Addr, v incus.Rules) error {
+	uid := owner.UID
 	s := r.state
 	s.Lock()
 	defer s.Unlock()
@@ -274,13 +281,18 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 		opts.RetryPeriod = new(time.Second)
 		mgr, err := ctrl.NewManager(replicaConfig, opts)
 		must(err)
+		deploymentNS := new(core.Namespace)
+		must(mgr.GetAPIReader().Get(ctx, client.ObjectKey{Name: "incus-lb-system"}, deploymentNS))
+		if err := mgr.GetAPIReader().Get(ctx, client.ObjectKey{Name: ns}, new(core.Namespace)); !apierrors.IsForbidden(err) {
+			t.Fatalf("expected GET of business Namespace object to be forbidden: %v", err)
+		}
 		store := replicaLB{state: state, replica: id}
 		if id == 1 && reassigned {
 			store.ready = standbyReady
 		}
 		r := controller.Reconciler{
 			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Recorder: mgr.GetEventRecorder(controller.LeaseName),
-			Endpoint: "https://incus.example.net", Project: "p", Network: "n", Namespace: watchNamespace,
+			Endpoint: "https://incus.example.net", Project: "p", Network: "n", Namespace: watchNamespace, DeploymentUID: string(deploymentNS.UID),
 			Allowed:  []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")},
 			Selector: map[string]string{"entry": "yes"}, Store: store,
 		}

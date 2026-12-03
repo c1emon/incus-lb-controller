@@ -132,3 +132,8 @@
 
 - **WHEN** IPv4 已删除，确认 IPv6 归属时 Incus API 超时
 - **THEN** 保留 finalizer，恢复后重新读取 IPv6 对象，再决定是否删除。
+
+#### Scenario: 创建超时后 Service 已退出
+
+- **WHEN** Incus 在 Service 完成清理后才提交先前超时的创建操作
+- **THEN** 新出现的 VIP 起初没有监听端口。获选副本按目标网络、部署身份、业务 namespace 和允许的 VIP 范围识别遗留对象，直接向 Kubernetes 核对 Service 身份，并在回收前重新核对 Incus 归属。其他部署以及缺少可核实部署标记的对象保留。
