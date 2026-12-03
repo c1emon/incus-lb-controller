@@ -154,6 +154,36 @@ func TestRestoreWithUnpublishedCandidate(t *testing.T) {
 	}
 }
 
+func TestDriftDiscoversCandidateAfterBindingAndRequestRestore(t *testing.T) {
+	f := newReconcileFixture(t)
+	f.steps(4)
+	binding := f.get().Annotations[bindingKey]
+	f.request(vipB)
+	f.steps(1)
+	f.store.afterEnsure = func(addr netip.Addr) {
+		if addr == vipB {
+			f.edit(func(s *corev1.Service) {
+				s.Annotations[bindingKey] = binding
+				s.Annotations[VIPsAnnotation] = vipA.String()
+				s.Spec.Ports[0].NodePort = 31222
+			})
+		}
+	}
+	if !apierrors.IsConflict(f.step()) {
+		t.Fatal("expected conflict publishing the newly created candidate")
+	}
+	f.store.afterEnsure = nil
+	f.restart()
+	f.steps(4)
+	f.status(true, vipA)
+	if _, exists := f.store.lbs[vipB]; exists {
+		t.Fatal("forgotten candidate still exists after ordinary reconciliation")
+	}
+	if rules := f.store.lbs[vipA].rules; len(rules.Backends) != 1 || rules.Backends[0].TargetPort != "31222" {
+		t.Fatal("restored Service did not update its current listener")
+	}
+}
+
 type inventoryReadFailure struct{ *testLBStore }
 
 func (inventoryReadFailure) OwnedVIPs(context.Context, string) ([]netip.Addr, error) {

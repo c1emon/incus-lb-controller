@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lxc/incus/v7/shared/api"
 )
@@ -567,5 +568,31 @@ func TestAPIOwnedVIPInventory(t *testing.T) {
 	f.hideNetworkAfterList = true
 	if _, err := c.OwnedVIPs(ctx, "owner"); err == nil {
 		t.Fatal("accepted inventory after network became inaccessible")
+	}
+}
+
+func TestPeriodicInventoryIsSharedAndNeverAuthorizesCleanup(t *testing.T) {
+	f, s, cert := testAPI(t)
+	ctx := t.Context()
+	c, err := New(ctx, s.URL, "test-project", "ovn-test", cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.listResponse = `{"type":"sync","status_code":200,"metadata":[{"listen_address":"192.0.2.17","config":{"user.incus-lb-controller.uid":"first"}},{"listen_address":"192.0.2.18","config":{"user.incus-lb-controller.uid":"second"}}]}`
+	got, err := c.ObservedVIPs(ctx, "first")
+	if err != nil || !slices.Equal(got, []netip.Addr{netip.MustParseAddr("192.0.2.17")}) {
+		t.Fatalf("first observation: %v %v", got, err)
+	}
+	f.listResponse = `{"message":"unavailable"}`
+	got, err = c.ObservedVIPs(ctx, "second")
+	if err != nil || !slices.Equal(got, []netip.Addr{netip.MustParseAddr("192.0.2.18")}) {
+		t.Fatalf("second Service did not reuse the snapshot: %v %v", got, err)
+	}
+	if _, err := c.OwnedVIPs(ctx, "first"); err == nil {
+		t.Fatal("recovery accepted stale ownership evidence")
+	}
+	c.refreshAfter = time.Time{}
+	if _, err := c.ObservedVIPs(ctx, "first"); err == nil {
+		t.Fatal("expired snapshot did not refresh")
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"sync"
 	"syscall"
 	"time"
 
@@ -40,6 +41,10 @@ type Rules struct {
 type Client struct {
 	server           *sdk.ProtocolIncus
 	project, network string
+	inventoryMu      sync.Mutex
+	observed         map[string][]netip.Addr
+	refreshAfter     time.Time
+	observationErr   error
 }
 
 // endpointTransport ensures a redirect cannot forward requests to another server.
@@ -249,6 +254,53 @@ func (c *Client) OwnedVIPs(ctx context.Context, uid string) ([]netip.Addr, error
 	if uid == "" {
 		return nil, errors.New("missing Service UID")
 	}
+	c.inventoryMu.Lock()
+	defer c.inventoryMu.Unlock()
+	objects, err := c.listLoadBalancers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var owned []netip.Addr
+	for _, lb := range objects {
+		if lb.Config[uidKey] != uid {
+			continue
+		}
+		addr := netip.MustParseAddr(lb.ListenAddress) // Validated by listLoadBalancers.
+		if lb.Config[familyKey] != family(addr) {
+			return nil, errors.New("inconsistent address family on owned load balancer")
+		}
+		owned = append(owned, addr)
+	}
+	slices.SortFunc(owned, netip.Addr.Compare)
+	if c.observed != nil {
+		c.observed[uid] = owned
+	}
+	return owned, nil
+}
+
+// ObservedVIPs shares a periodic network snapshot across Services. It only
+// signals when recovery needs a fresh OwnedVIPs read.
+func (c *Client) ObservedVIPs(ctx context.Context, uid string) ([]netip.Addr, error) {
+	c.inventoryMu.Lock()
+	defer c.inventoryMu.Unlock()
+	if !time.Now().Before(c.refreshAfter) {
+		objects, err := c.listLoadBalancers(ctx)
+		c.observationErr = err
+		c.refreshAfter = time.Now().Add(time.Minute)
+		c.observed = nil
+		if err == nil {
+			c.observed = make(map[string][]netip.Addr)
+			for _, lb := range objects {
+				if owner := lb.Config[uidKey]; owner != "" {
+					c.observed[owner] = append(c.observed[owner], netip.MustParseAddr(lb.ListenAddress))
+				}
+			}
+		}
+	}
+	return c.observed[uid], c.observationErr
+}
+
+func (c *Client) listLoadBalancers(ctx context.Context) ([]api.NetworkLoadBalancer, error) {
 	server := c.server.WithContext(ctx)
 	if _, err := c.target(server); err != nil {
 		return nil, err
@@ -268,22 +320,13 @@ func (c *Client) OwnedVIPs(ctx context.Context, uid string) ([]netip.Addr, error
 	if _, err := c.target(server); err != nil {
 		return nil, err
 	}
-	var owned []netip.Addr
 	for _, lb := range objects {
 		addr, err := netip.ParseAddr(lb.ListenAddress)
 		if err != nil || addr.Is4In6() || addr.Zone() != "" {
 			return nil, errors.New("invalid listen address in Incus load balancer inventory")
 		}
-		if lb.Config[uidKey] != uid {
-			continue
-		}
-		if lb.Config[familyKey] != family(addr) {
-			return nil, errors.New("inconsistent address family on owned load balancer")
-		}
-		owned = append(owned, addr)
 	}
-	slices.SortFunc(owned, netip.Addr.Compare)
-	return owned, nil
+	return objects, nil
 }
 
 func (c *Client) Ensure(ctx context.Context, uid string, vip netip.Addr, rules Rules) error {

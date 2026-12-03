@@ -70,6 +70,10 @@ func (r replicaLB) Owns(_ context.Context, uid string, a netip.Addr) (bool, erro
 	return ok && obj.owner == uid, nil
 }
 
+func (r replicaLB) ObservedVIPs(ctx context.Context, uid string) ([]netip.Addr, error) {
+	return r.OwnedVIPs(ctx, uid)
+}
+
 func (r replicaLB) OwnedVIPs(_ context.Context, uid string) ([]netip.Addr, error) {
 	r.state.Lock()
 	defer r.state.Unlock()

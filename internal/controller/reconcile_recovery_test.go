@@ -16,6 +16,10 @@ func (m *testLBStore) Owns(_ context.Context, uid string, addr netip.Addr) (bool
 	return found && obj.uid == uid, nil
 }
 
+func (m *testLBStore) ObservedVIPs(ctx context.Context, uid string) ([]netip.Addr, error) {
+	return m.OwnedVIPs(ctx, uid)
+}
+
 func (m *testLBStore) OwnedVIPs(_ context.Context, uid string) ([]netip.Addr, error) {
 	var addresses []netip.Addr
 	for addr, obj := range m.lbs {

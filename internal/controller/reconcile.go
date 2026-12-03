@@ -23,6 +23,7 @@ import (
 type LBStore interface {
 	Owns(context.Context, string, netip.Addr) (bool, error)
 	OwnedVIPs(context.Context, string) ([]netip.Addr, error)
+	ObservedVIPs(context.Context, string) ([]netip.Addr, error)
 	Subnets(context.Context) (map[bool]netip.Prefix, error)
 	Ensure(context.Context, string, netip.Addr, incus.Rules) error
 	Disable(context.Context, string, netip.Addr) error
@@ -81,6 +82,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		recovered, err = r.recoverPublished(ctx, s, b)
 	}
 	run := newReconcilePass(r, s, b)
+	if b != nil && !shutdown && !recovered && err == nil && !b.InventoryPending {
+		observed, scanErr := r.Store.ObservedVIPs(ctx, b.UID)
+		if scanErr != nil {
+			r.warn(s, "InventoryScanFailed", scanErr.Error())
+		} else {
+			for _, addr := range observed {
+				fb := b.Families[addressFamily(addr)]
+				if r.allowedAddress(addr) && (fb == nil || !slices.Contains(fb.addresses(), addr)) {
+					b.InventoryPending = true
+					break
+				}
+			}
+		}
+	}
 	if b != nil && (shutdown || recovered || err != nil || b.InventoryPending) {
 		inventoryErr := run.discoverUnrecorded(ctx)
 		if inventoryErr == nil {
