@@ -99,6 +99,7 @@ To remove the example, run `kubectl -n lb-test delete service web` while the con
 
 ## Further reading
 
+- [Roadmap](docs/roadmap.md) sets priorities for shared deployments, controller metrics and multi-network support.
 - [Service examples and troubleshooting (中文)](docs/services.md) covers dual stack, Local traffic policy, VIP changes and status conditions.
 - [Deployment and operations (中文)](docs/operations.md) covers authentication, RBAC, configuration changes, recovery and downgrade.
 - [Testing and field validation (中文)](docs/validation.md) describes the local test suite and links to results from a dual-stack K3s deployment.
