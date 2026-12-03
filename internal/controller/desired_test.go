@@ -163,6 +163,7 @@ func TestDesiredInternalIPsAndUnnamedPort(t *testing.T) {
 	nodes := []corev1.Node{desiredTestNode("a", "10.9.0.2", "10.10.0.2"), desiredTestNode("b", "10.9.0.3", "10.9.0.4"), desiredTestNode("c", "10.10.0.4"), desiredTestNode("d", "10.9.0.5")}
 	nodes[3].Labels = nil
 	slice := desiredTestSlice(discoveryv1.AddressTypeIPv4, "", "a")
+	s.UID = "new-service"
 	slice.Ports[0].Name = nil
 	slice.Ports[0].Protocol = ptr.To(corev1.ProtocolUDP)
 	build := func() (incus.Rules, []string) {
@@ -173,7 +174,12 @@ func TestDesiredInternalIPsAndUnnamedPort(t *testing.T) {
 		!strings.Contains(warnings[0], "b has 2") || !strings.Contains(warnings[1], "c has 0") {
 		t.Fatalf("got %+v %v", rules, warnings)
 	}
+	slice.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "Service", Name: s.Name, UID: s.UID}}
+	if rules, _ := build(); len(rules.Ports) != 1 {
+		t.Fatal("rejected current Service owner")
+	}
 	for _, modify := range []func(*discoveryv1.EndpointSlice){
+		func(slice *discoveryv1.EndpointSlice) { slice.OwnerReferences[0].UID = "previous-service" },
 		func(s *discoveryv1.EndpointSlice) { s.Namespace = "other" },
 		func(s *discoveryv1.EndpointSlice) { s.Labels[discoveryv1.LabelServiceName] = "other" },
 		func(s *discoveryv1.EndpointSlice) { s.Ports[0].Protocol = nil },

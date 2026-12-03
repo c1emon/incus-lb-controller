@@ -74,12 +74,27 @@ func readyNode(node *corev1.Node) bool {
 	})
 }
 
+// A manual EndpointSlice can be associated by label alone. When the slice
+// names a Service owner, require the identity of this incarnation.
+func sliceOwnedByService(slice *discoveryv1.EndpointSlice, s *corev1.Service) bool {
+	hasServiceOwner := false
+	for _, owner := range slice.OwnerReferences {
+		if owner.APIVersion == "v1" && owner.Kind == "Service" {
+			hasServiceOwner = true
+			if owner.Name == s.Name && owner.UID == s.UID {
+				return true
+			}
+		}
+	}
+	return !hasServiceOwner
+}
+
 // localNodes returns eligible node names for one listener. The EndpointSlice port
 // identifies which Pods can serve the listener; the forward itself uses NodePort.
 func localNodes(s *corev1.Service, family corev1.IPFamily, port corev1.ServicePort, endpointSlices []discoveryv1.EndpointSlice) map[string]bool {
 	nodes := make(map[string]bool)
 	for _, slice := range endpointSlices {
-		if slice.Namespace != s.Namespace || slice.Labels[discoveryv1.LabelServiceName] != s.Name || string(slice.AddressType) != string(family) {
+		if slice.Namespace != s.Namespace || slice.Labels[discoveryv1.LabelServiceName] != s.Name || string(slice.AddressType) != string(family) || !sliceOwnedByService(&slice, s) {
 			continue
 		}
 		match := slices.ContainsFunc(slice.Ports, func(p discoveryv1.EndpointPort) bool {
