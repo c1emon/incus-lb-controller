@@ -18,6 +18,35 @@ type reservationStore interface {
 	DeleteReservation(context.Context, incus.Reservation) error
 }
 
+func (c *Reconciler) disableUnboundReservations(ctx context.Context, s *corev1.Service) error {
+	owner := incus.ServiceOwner{DeploymentUID: c.DeploymentUID, Namespace: s.Namespace, Name: s.Name, UID: string(s.UID)}
+	if owner.DeploymentUID == "" || owner.Namespace == "" || owner.Name == "" || owner.UID == "" {
+		return errors.New("missing reservation scope")
+	}
+	reservations, err := c.Store.Reservations(ctx, owner.DeploymentUID, owner.Namespace)
+	if err != nil {
+		return fmt.Errorf("list Service reservations: %w", err)
+	}
+	var result error
+	for _, res := range reservations {
+		if res.Owner != owner {
+			continue
+		}
+		// Even a successfully closed listener still lacks a valid checkpoint.
+		if result == nil {
+			result = errors.New("Service reservation without a valid binding")
+		}
+		if !c.allowedAddress(res.VIP) {
+			result = errors.Join(result, fmt.Errorf("owned VIP %s outside allowedVIPCIDRs", res.VIP))
+			continue
+		}
+		if err := c.Store.DisableReservation(ctx, res); err != nil {
+			result = errors.Join(result, fmt.Errorf("disable reservation %s: %w", res.VIP, err))
+		}
+	}
+	return result
+}
+
 func (c *Reconciler) collectReservations(ctx context.Context) error {
 	if c.DeploymentUID == "" || c.Namespace == "" {
 		return errors.New("missing deployment scope")
@@ -58,6 +87,11 @@ func (c *Reconciler) recoverReservation(ctx context.Context, res incus.Reservati
 		_, marked := s.Annotations[bindingKey]
 		if marked || slices.Contains(s.Finalizers, Finalizer) {
 			return nil
+		}
+		if s.DeletionTimestamp.IsZero() && Managed(&s, c.Namespace) &&
+			(len(s.Spec.LoadBalancerSourceRanges) > 0 || ValidatePorts(&s) != nil) {
+			// Both checkpoints may have been lost while the Service was active.
+			return c.Store.DisableReservation(ctx, res)
 		}
 	}
 	// The Service has no checkpoint for this reservation. Recover only the

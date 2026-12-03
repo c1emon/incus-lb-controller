@@ -25,6 +25,7 @@ type LBStore interface {
 	Subnets(context.Context) (map[bool]netip.Prefix, error)
 	Ensure(context.Context, incus.ServiceOwner, netip.Addr, incus.Rules) error
 	Disable(context.Context, string, netip.Addr) error
+	DisableReservation(context.Context, incus.Reservation) error
 	Delete(context.Context, string, netip.Addr) error
 }
 
@@ -73,12 +74,28 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 }
 
 func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (ctrl.Result, error) {
+	leaving := !s.DeletionTimestamp.IsZero() || !Managed(s, r.Namespace)
+	portErr := ValidatePorts(s)
+	restricted := len(s.Spec.LoadBalancerSourceRanges) > 0
+	shutdown := restricted || portErr != nil
+	const sourceRangesReason = "UnsupportedLoadBalancerSourceRanges"
+	const sourceRangesMessage = "spec.loadBalancerSourceRanges prevents opening listeners"
+	if restricted && !leaving {
+		r.warn(s, sourceRangesReason, sourceRangesMessage)
+	}
+	if portErr != nil && !leaving {
+		r.warn(s, "InvalidPorts", portErr.Error())
+	}
 	b, err := r.loadBinding(s)
+	if b == nil && shutdown && (err != nil || !leaving) {
+		// A damaged checkpoint cannot authorize writes. Only current-target
+		// reservations with the complete deployment and Service identity can.
+		err = errors.Join(err, r.disableUnboundReservations(ctx, s))
+	}
 	if err != nil {
 		r.warn(s, "InvalidBinding", err.Error())
 		return ctrl.Result{}, errors.Join(errOwnership, err)
 	}
-	leaving := !s.DeletionTimestamp.IsZero() || !Managed(s, r.Namespace)
 	if leaving && b == nil {
 		// A rejected declaration can have a Condition without ever having
 		// reserved an address. On exit only remove the Condition we own.
@@ -94,9 +111,6 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 	if leaving {
 		return ctrl.Result{}, newReconcilePass(r, s, b).cleanupExit(ctx)
 	}
-	portErr := ValidatePorts(s)
-	restricted := len(s.Spec.LoadBalancerSourceRanges) > 0
-	shutdown := restricted || portErr != nil
 	var recovered bool
 	frozen := make(map[corev1.IPFamily]bool)
 	var recoveryErr error
@@ -185,12 +199,10 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		run.request = nil
 	}
 	if restricted {
-		run.inputReason, run.inputMessage = "UnsupportedLoadBalancerSourceRanges", "spec.loadBalancerSourceRanges prevents opening listeners"
-		r.warn(s, run.inputReason, run.inputMessage)
+		run.inputReason, run.inputMessage = sourceRangesReason, sourceRangesMessage
 	}
 	if portErr != nil {
 		run.inputReason, run.inputMessage = "InvalidPorts", portErr.Error()
-		r.warn(s, run.inputReason, run.inputMessage)
 	}
 	if b == nil && (run.request == nil || restricted || portErr != nil) {
 		return run.finish(ctx, nil)

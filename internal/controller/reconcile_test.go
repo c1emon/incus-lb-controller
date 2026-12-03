@@ -48,6 +48,9 @@ func (m *testLBStore) Subnets(context.Context) (map[bool]netip.Prefix, error) {
 func (m *testLBStore) Reservations(context.Context, string, string) ([]incus.Reservation, error) {
 	return nil, nil
 }
+func (m *testLBStore) DisableReservation(context.Context, incus.Reservation) error {
+	return errors.New("unexpected reservation disable")
+}
 func (m *testLBStore) DeleteReservation(context.Context, incus.Reservation) error {
 	return errors.New("unexpected reservation deletion")
 }
@@ -115,7 +118,7 @@ func newReconcileFixture(t *testing.T) *reconcileFixture {
 	k := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(s, node).WithObjects(s, node).Build()
 	store := &testLBStore{lbs: make(map[netip.Addr]storedLB), created: make(map[netip.Addr]int)}
 	rec := events.NewFakeRecorder(256)
-	r := &Reconciler{Client: k, Reader: k, Store: store, Recorder: rec, Namespace: "apps", Project: "infra", Network: "private", Endpoint: "https://incus.example", Selector: map[string]string{"ingress": "yes"}, Allowed: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("2001:db8::/64")}}
+	r := &Reconciler{Client: k, Reader: k, Store: store, Recorder: rec, DeploymentUID: "deployment", Namespace: "apps", Project: "infra", Network: "private", Endpoint: "https://incus.example", Selector: map[string]string{"ingress": "yes"}, Allowed: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("2001:db8::/64")}}
 	return &reconcileFixture{t: t, ctx: t.Context(), k: k, store: store, r: r, req: ctrl.Request{NamespacedName: client.ObjectKeyFromObject(s)}, events: rec}
 }
 func (f *reconcileFixture) get() *corev1.Service {

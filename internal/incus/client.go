@@ -409,7 +409,18 @@ func (c *Client) Ensure(ctx context.Context, owner ServiceOwner, vip netip.Addr,
 	return c.update(server, lb, etag, rules)
 }
 
+func (c *Client) DisableReservation(ctx context.Context, res Reservation) error {
+	if res.Owner.DeploymentUID == "" || res.Owner.Namespace == "" || res.Owner.Name == "" {
+		return errors.New("missing reservation scope")
+	}
+	return c.disable(ctx, res.Owner.UID, res.VIP, &res.Owner)
+}
+
 func (c *Client) Disable(ctx context.Context, uid string, vip netip.Addr) error {
+	return c.disable(ctx, uid, vip, nil)
+}
+
+func (c *Client) disable(ctx context.Context, uid string, vip netip.Addr, owner *ServiceOwner) error {
 	server := c.server.WithContext(ctx)
 	if _, err := c.target(server); err != nil {
 		return err
@@ -417,6 +428,9 @@ func (c *Client) Disable(ctx context.Context, uid string, vip netip.Addr) error 
 	lb, etag, err := c.readOwned(server, uid, vip)
 	if err != nil {
 		return err
+	}
+	if owner != nil && reservationOwner(lb) != *owner {
+		return ErrConflict
 	}
 	return c.update(server, lb, etag, Rules{})
 }
