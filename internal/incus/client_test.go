@@ -26,7 +26,7 @@ type apiDouble struct {
 	object                 *api.NetworkLoadBalancer
 	tag                    int
 	puts, posts, deletes   int
-	replaceOnCreate        bool
+	afterCreate            func(*api.NetworkLoadBalancer) int
 	staleTag               bool
 	createFailure          int
 	readAfterCreateFailure int
@@ -118,9 +118,8 @@ func (f *apiDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if f.loseResponseFor == http.MethodPost {
 			panic(http.ErrAbortHandler) // The write took effect before the connection closed.
 		}
-		if f.replaceOnCreate {
-			obj.Config[uidKey] = "foreign"
-			send(409, nil)
+		if f.afterCreate != nil {
+			send(f.afterCreate(&obj), nil)
 			return
 		}
 		send(201, nil)
@@ -274,7 +273,10 @@ func TestAPICreateRaceAndForeignOwnership(t *testing.T) {
 	if err = c.DisableReservation(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("absent: %v", err)
 	}
-	f.replaceOnCreate = true
+	f.afterCreate = func(obj *api.NetworkLoadBalancer) int {
+		obj.Config[uidKey] = "foreign"
+		return http.StatusConflict
+	}
 	for range 2 {
 		if err = c.EnsureReservation(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}, Rules{}); !errors.Is(err, ErrConflict) {
 			t.Fatalf("foreign: %v", err)
@@ -288,6 +290,30 @@ func TestAPICreateRaceAndForeignOwnership(t *testing.T) {
 	}
 	if f.posts != 1 || f.puts != 0 || f.deletes != 0 || f.object.Config[uidKey] != "foreign" {
 		t.Fatal("modified foreign object")
+	}
+}
+
+func TestRecreatedLegacyVIPRequiresFullIdentity(t *testing.T) {
+	for _, status := range []int{http.StatusCreated, http.StatusConflict} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			f, server, cert := testAPI(t)
+			c, err := New(t.Context(), server.URL, "test-project", "ovn-test", cert)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.afterCreate = func(obj *api.NetworkLoadBalancer) int {
+				for _, key := range []string{deploymentKey, namespaceKey, nameKey} {
+					delete(obj.Config, key)
+				}
+				return status
+			}
+			res := Reservation{Owner: testOwner("owner"), VIP: netip.MustParseAddr("192.0.2.17"), AllowUnmarked: true}
+			rules := Rules{Ports: []api.NetworkLoadBalancerPort{{Protocol: "tcp", ListenPort: "80"}}}
+			err = c.EnsureReservation(t.Context(), res, rules)
+			if err == nil || f.posts != 1 || f.gets < 2 || f.puts != 0 {
+				t.Fatalf("markerless object after POST: err=%v gets=%d posts=%d puts=%d", err, f.gets, f.posts, f.puts)
+			}
+		})
 	}
 }
 

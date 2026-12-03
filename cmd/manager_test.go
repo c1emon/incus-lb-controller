@@ -133,6 +133,7 @@ func (r replicaLB) UpdateReservation(_ context.Context, res incus.Reservation, r
 	a := res.VIP
 	r.state.Lock()
 	defer r.state.Unlock()
+	r.state.calls[r.replica]++
 	obj, exists := r.state.objects[a]
 	if !exists || obj.identity != res.Owner {
 		return incus.ErrConflict
