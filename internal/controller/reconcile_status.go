@@ -97,8 +97,7 @@ func (p *reconcilePass) withdrawLostPublications(ctx context.Context, checkpoint
 		if (!frozen[f] || removed) && records[f] == addr {
 			// Preserve the committed switch before removing its status evidence.
 			if fb := p.b.Families[f]; !removed && fb != nil && fb.Candidate == addr {
-				fb.Retiring, fb.Current, fb.Candidate = fb.Current, addr, netip.Addr{}
-				fb.PreexistingIngress = false
+				fb.promoteCandidate()
 				checkpoint = true
 			}
 			delete(records, f)

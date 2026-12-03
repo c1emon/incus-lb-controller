@@ -48,6 +48,11 @@ func (fb *familyBinding) reserve(s *corev1.Service, addr netip.Addr) {
 	fb.PreexistingIngress = hasIngress(s, addr)
 }
 
+func (fb *familyBinding) promoteCandidate() {
+	fb.Retiring, fb.Current, fb.Candidate = fb.Current, fb.Candidate, netip.Addr{}
+	fb.PreexistingIngress = false
+}
+
 func (fb *familyBinding) externalCandidate(s *corev1.Service) bool {
 	// Our status write replaces Current and records the selected VIP in the
 	// same resourceVersion. Other writers can replace the whole ingress list.

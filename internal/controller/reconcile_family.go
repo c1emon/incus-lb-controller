@@ -22,9 +22,8 @@ func (p *reconcilePass) prepareFamilies(allowReservation bool) {
 		// A separate status writer may have cleared ingress since our commit.
 		// The publication record still identifies the chosen address. Ensure
 		// will verify current Incus ownership before republishing it.
-		if fb.Candidate.IsValid() && confirmedPublication(p.s, fb.Candidate) && !fb.externalCandidate(p.s) {
-			fb.Retiring, fb.Current, fb.Candidate = fb.Current, fb.Candidate, netip.Addr{}
-			fb.PreexistingIngress = false
+		if confirmedPublication(p.s, fb.Candidate) {
+			fb.promoteCandidate()
 		}
 	}
 	if allowReservation {
