@@ -69,6 +69,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.Reader.Get(ctx, req.NamespacedName, s); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.metrics.listenerIdentity(req.NamespacedName, "")
+			r.metrics.pruneCleanupSlots(req.NamespacedName, "", nil)
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -94,6 +95,9 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		r.warn(s, "InvalidPorts", portErr.Error())
 	}
 	b, err := r.loadBinding(s)
+	if err == nil {
+		r.metrics.pruneCleanupSlots(client.ObjectKeyFromObject(s), string(s.UID), b)
+	}
 	requested, requestErr := RequestedVIPs(s, r.Allowed)
 	if leaving || shutdown {
 		r.metrics.replaceListeners(s, nil)

@@ -100,7 +100,7 @@ func (p *reconcilePass) retire(ctx context.Context, f corev1.IPFamily, addr neti
 	if err := p.store.delete(ctx, addr); err != nil {
 		return errors.Join(errRetirement, p.failure(f, addr, err), p.disableAddress(ctx, f, addr))
 	}
-	p.metrics.released(res)
+	p.metrics.released(p.store.reservation(addr))
 	p.forgetPublication(f, addr)
 	if p.vipReleased != nil {
 		p.vipReleased(ctx, client.ObjectKeyFromObject(p.s), addr)
@@ -207,5 +207,6 @@ func (p *reconcilePass) disableAddress(ctx context.Context, f corev1.IPFamily, a
 	if err != nil {
 		return p.failure(f, addr, err)
 	}
+	p.metrics.observedOwned(p.store.reservation(addr))
 	return nil
 }

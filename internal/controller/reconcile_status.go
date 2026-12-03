@@ -183,7 +183,7 @@ func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result,
 		if p.b != nil {
 			for f, fb := range p.b.Families {
 				if fb.Current.IsValid() && fb.Candidate.IsValid() && records[f] == fb.Candidate {
-					p.metrics.setCleanup(p.store.reservation(fb.Current), bindingCleanup, true)
+					p.metrics.setCleanup(p.store.reservation(fb.Current), slotCleanup, true)
 				}
 			}
 		}

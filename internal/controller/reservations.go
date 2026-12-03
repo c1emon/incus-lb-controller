@@ -15,6 +15,7 @@ import (
 )
 
 func (c *Reconciler) disableUnboundReservations(ctx context.Context, s *corev1.Service) (bool, error) {
+	leaving := !s.DeletionTimestamp.IsZero() || !Managed(s, c.WatchNamespaces)
 	owner := c.serviceOwner(s)
 	if owner.DeploymentUID == "" || owner.Namespace == "" || owner.Name == "" || owner.UID == "" {
 		return false, errors.New("missing reservation scope")
@@ -46,6 +47,9 @@ func (c *Reconciler) disableUnboundReservations(ctx context.Context, s *corev1.S
 	for _, res := range reservations {
 		if res.Owner == owner {
 			targets[res.VIP] = true
+			if leaving && c.allowedAddress(res.VIP) {
+				c.metrics.setCleanup(res, orphanCleanup, true)
+			}
 		}
 	}
 	for addr := range targets {
@@ -57,12 +61,14 @@ func (c *Reconciler) disableUnboundReservations(ctx context.Context, s *corev1.S
 		// The guarded disable verifies the full identity even for status hints.
 		err := c.Store.DisableReservation(ctx, res)
 		if errors.Is(err, incus.ErrConflict) || errors.Is(err, incus.ErrNotFound) {
+			c.metrics.released(res)
 			continue
 		}
 		if err != nil {
 			result = errors.Join(result, fmt.Errorf("disable reservation %s: %w", addr, err))
 		} else {
 			found = true
+			c.metrics.setCleanup(res, orphanCleanup, leaving)
 		}
 	}
 	return found, result
@@ -86,6 +92,7 @@ func (c *Reconciler) collectReservations(ctx context.Context) error {
 			o.UID == "" || !c.allowedAddress(res.VIP) {
 			continue
 		}
+		c.metrics.observedOwned(res)
 		delete(remaining, res)
 		classified, err := c.recoverReservation(ctx, res)
 		known = known && classified
@@ -116,10 +123,10 @@ func (c *Reconciler) collectReservations(ctx context.Context) error {
 func (c *Reconciler) recoverReservation(ctx context.Context, res incus.Reservation) (bool, error) {
 	var s corev1.Service
 	key := client.ObjectKey{Namespace: res.Owner.Namespace, Name: res.Owner.Name}
-	// The cache may postpone recovery. Only an authoritative read can authorize it.
+	// A finalizer defers the cleanup decision to the Service pass. Only its
+	// binding classification can supersede a previously confirmed exit claim.
 	var cached corev1.Service
 	if err := c.Client.Get(ctx, key, &cached); err == nil && string(cached.UID) == res.Owner.UID && slices.Contains(cached.Finalizers, Finalizer) {
-		c.metrics.setCleanup(res, orphanCleanup, false)
 		return true, nil
 	}
 	err := c.Reader.Get(ctx, key, &s)
@@ -132,17 +139,16 @@ func (c *Reconciler) recoverReservation(ctx context.Context, res incus.Reservati
 	if err == nil && string(s.UID) == res.Owner.UID {
 		_, marked := s.Annotations[bindingKey]
 		if marked || slices.Contains(s.Finalizers, Finalizer) {
-			c.metrics.setCleanup(res, orphanCleanup, false)
 			return true, nil
 		}
 		if s.DeletionTimestamp.IsZero() && Managed(&s, c.WatchNamespaces) {
 			if len(s.Spec.LoadBalancerSourceRanges) > 0 || ValidatePorts(&s) != nil {
-				c.metrics.setCleanup(res, orphanCleanup, false)
+				c.metrics.setCleanup(res, slotCleanup, false)
 				return true, c.Store.DisableReservation(ctx, res)
 			}
 			if confirmedPublication(&s, res.VIP) {
 				// The Service pass can reconstruct this lost metadata checkpoint.
-				c.metrics.setCleanup(res, orphanCleanup, false)
+				c.metrics.setCleanup(res, slotCleanup, false)
 				return true, nil
 			}
 		}
