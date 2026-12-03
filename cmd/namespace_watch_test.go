@@ -179,7 +179,7 @@ func TestManagerNamespaceWatch(t *testing.T) {
 		if err := api.Create(ctx, &core.Namespace{ObjectMeta: metav1.ObjectMeta{Name: late}}); err != nil {
 			t.Fatal(err)
 		}
-		d, _ := create(t, late, "192.0.2.23", "node-b")
-		waitBackend(t, d, "10.42.0.12")
+		d, _ := create(t, late, "192.0.2.23", "node-a")
+		waitBackend(t, d, "10.42.0.10")
 	})
 }
