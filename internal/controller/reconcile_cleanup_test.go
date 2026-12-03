@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"slices"
 	"testing"
@@ -132,5 +133,38 @@ func TestFinalizerWriteConflictAfterLastDelete(t *testing.T) {
 	}
 	if got := f.store.lbs[vipA]; got.uid != replacement.uid || len(got.rules.Ports) == 0 {
 		t.Fatal("retry modified the new owner's listener")
+	}
+}
+
+type forbiddenFinalizerUpdate struct{ client.Client }
+
+func (forbiddenFinalizerUpdate) Update(_ context.Context, s client.Object, _ ...client.UpdateOption) error {
+	return apierrors.NewForbidden(corev1.Resource("services"), s.GetName(), errors.New("metadata updates denied"))
+}
+
+func TestBlockedFinalizerDoesNotRewriteStableFailure(t *testing.T) {
+	f := newReconcileFixture(t)
+	f.steps(4)
+	if err := f.k.Delete(f.ctx, f.get()); err != nil {
+		t.Fatal(err)
+	}
+	f.r.Client = forbiddenFinalizerUpdate{f.k}
+	if err := f.step(); !apierrors.IsForbidden(err) {
+		t.Fatalf("expected metadata denial: %v", err)
+	}
+	s := f.get()
+	c := meta.FindStatusCondition(s.Status.Conditions, syncCondition)
+	if c == nil || c.Reason != "CleanupPending" || len(f.store.lbs) != 0 {
+		t.Fatalf("unexpected cleanup state: %+v", c)
+	}
+	for range 3 {
+		if !apierrors.IsForbidden(f.step()) || f.get().ResourceVersion != s.ResourceVersion {
+			t.Fatal("unchanged finalizer failure rewrote status")
+		}
+	}
+	f.r.Client = f.k
+	f.steps(1)
+	if err := f.k.Get(f.ctx, f.req.NamespacedName, new(corev1.Service)); !apierrors.IsNotFound(err) {
+		t.Fatalf("cleanup did not resume: %v", err)
 	}
 }

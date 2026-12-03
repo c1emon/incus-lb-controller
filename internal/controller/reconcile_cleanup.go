@@ -3,12 +3,14 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/netip"
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // Exiting a Service requires proof of ownership, but no choice of a current
@@ -63,12 +65,14 @@ func (p *reconcilePass) cleanupExit(ctx context.Context) error {
 	if cleanupErr != nil {
 		return cleanupErr
 	}
-	if meta.RemoveStatusCondition(&s.Status.Conditions, syncCondition) {
-		if err := p.Client.Status().Update(ctx, s); err != nil {
-			return err
-		}
-	}
 	clear(p.b.Families)
-	_, err := p.saveBinding(ctx)
-	return err
+	if _, err := p.saveBinding(ctx); err != nil {
+		return fmt.Errorf("%w: release Service finalizer: %w", errRetirement, err)
+	}
+	// Keep the failure condition stable until the finalizer update succeeds.
+	// Removing the last finalizer can delete the Service immediately.
+	if s.DeletionTimestamp.IsZero() && meta.RemoveStatusCondition(&s.Status.Conditions, syncCondition) {
+		return client.IgnoreNotFound(p.Client.Status().Update(ctx, s))
+	}
+	return nil
 }
