@@ -20,8 +20,10 @@ import (
 	coord "k8s.io/api/coordination/v1"
 	core "k8s.io/api/core/v1"
 	discovery "k8s.io/api/discovery/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/retry"
@@ -134,13 +136,25 @@ func (r replicaLB) Delete(_ context.Context, uid string, a netip.Addr) error {
 
 func TestReadinessRequiresSyncedCache(t *testing.T) {
 	synced := false
-	probe := cacheReadiness(&informertest.FakeInformers{Synced: &synced})
+	fake := &informertest.FakeInformers{Synced: &synced}
+	r := &cacheReadiness{cache: fake}
 	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
-	if err := probe(req); err == nil {
+	if err := r.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.check(req); err == nil {
 		t.Fatal("reported ready before cache sync")
 	}
+	for _, gvk := range []schema.GroupVersionKind{core.SchemeGroupVersion.WithKind("Service"), core.SchemeGroupVersion.WithKind("Node"), discovery.SchemeGroupVersion.WithKind("EndpointSlice")} {
+		if fake.InformersByGVK[gvk] == nil {
+			t.Fatalf("missing informer for %s", gvk)
+		}
+	}
 	synced = true
-	if err := probe(req); err != nil {
+	if err := r.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.check(req); err != nil {
 		t.Fatalf("cache synced but probe failed: %v", err)
 	}
 }
@@ -240,8 +254,8 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 	must(api.Create(ctx, ep))
 	standbyReady := make(chan struct{})
 	state := &sharedLB{objects: map[netip.Addr]replicaObject{}, creates: map[netip.Addr]int{}}
-	start := func(id int) context.CancelFunc {
-		opts := managerOptions(ns, "incus-lb-system")
+	start := func(id int, watchNamespace string) context.CancelFunc {
+		opts := managerOptions(watchNamespace, "incus-lb-system")
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		must(err)
 		opts.HealthProbeBindAddress = listener.Addr().String()
@@ -258,7 +272,7 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 		}
 		r := controller.Reconciler{
 			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Recorder: mgr.GetEventRecorder(controller.LeaseName),
-			Endpoint: "https://incus.example.net", Project: "p", Network: "n", Namespace: ns,
+			Endpoint: "https://incus.example.net", Project: "p", Network: "n", Namespace: watchNamespace,
 			Allowed:  []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")},
 			Selector: map[string]string{"entry": "yes"}, Store: store,
 		}
@@ -266,7 +280,7 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 			r.DriftInterval = time.Second
 		}
 		must(r.SetupWithManager(mgr))
-		must(mgr.AddReadyzCheck("cache", cacheReadiness(mgr.GetCache())))
+		must(setupCacheReadiness(mgr))
 		mctx, cancel := context.WithCancel(ctx)
 		done := make(chan error, 1)
 		go func() { done <- mgr.Start(mctx) }()
@@ -282,6 +296,19 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 			}
 		})
 		t.Cleanup(stop)
+		expectedStatus := http.StatusOK
+		if watchNamespace != ns {
+			// The standby can read Nodes, but the business namespace Role
+			// does not grant it access here. Verify that denial on the API.
+			err := mgr.GetAPIReader().List(ctx, &core.ServiceList{}, client.InNamespace(watchNamespace))
+			if !apierrors.IsForbidden(err) {
+				t.Fatalf("expected standby Service LIST to be forbidden: %v", err)
+			}
+			nodeInformer, err := mgr.GetCache().GetInformer(ctx, &core.Node{})
+			must(err)
+			eventually("standby Node informer did not sync", nodeInformer.HasSynced)
+			expectedStatus = http.StatusInternalServerError
+		}
 		// Both the active and standby Pod must be ready during a rolling update.
 		// Waiting for leadership here would deadlock the second Pod.
 		probeClient := &http.Client{Timeout: 2 * time.Second}
@@ -291,7 +318,10 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 				return false
 			}
 			defer resp.Body.Close()
-			return resp.StatusCode == http.StatusOK
+			if expectedStatus != http.StatusOK && resp.StatusCode == http.StatusOK {
+				t.Fatal("standby ready despite forbidden Service LIST")
+			}
+			return resp.StatusCode == expectedStatus
 		})
 		return stop
 	}
@@ -309,12 +339,14 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 		bs := state.objects[old].rules.Backends
 		return len(bs) == 1 && bs[0].TargetAddress == ip
 	}
-	stopFirst := start(0)
+	stopFirst := start(0, ns)
 	eventually("existing service was not reconciled", func() bool { return published(old) && backend("10.42.0.10") })
 	if !reassigned {
 		verifyRejectedServiceExit(t, api)
+		stopDeniedStandby := start(1, "default")
+		stopDeniedStandby()
 	}
-	start(1)
+	start(1, ns)
 	ep.Endpoints[0].NodeName = new("worker-b")
 	must(api.Update(ctx, ep))
 	eventually("endpoint migration did not move traffic", func() bool { return backend("10.42.0.11") })

@@ -9,7 +9,7 @@
 1. 准备控制器和业务 namespace。示例分别使用 `incus-lb-system`、`lb-test`，须预先存在。在 [ConfigMap 源文件](config/manager/config.yaml) 填入真实的 HTTPS endpoint、项目、OVN 网络名、业务 namespace、预留的 VIP CIDR 和入口节点标签。节点地址根据 Incus 网络的 IPv4/IPv6 业务子网分别筛选。
 2. 为该部署配置专用的 Incus 客户端身份，限制到目标项目。它需要读取服务器 API 能力和目标网络，列出该网络的 LB，并读取、创建、更新和删除 LB。要识别同址 network forward 占用，还需允许读取目标网络的单个 forward。多个副本共用这一身份。用能够验证 endpoint 主机名的服务端 CA，准备 PEM 格式的 ca.crt、客户端 tls.crt 及匹配的 tls.key。用已有凭据管理流程在控制器 namespace 创建名为 `incus-lb-controller-tls` 的 Secret，键名与三个文件名一致。
 3. [RBAC](config/rbac/access.yaml) 将 Node 读取授予集群范围，Service、状态、EndpointSlice 和业务事件权限授予业务 namespace，Lease 权限授予控制器 namespace。调整 namespace 时同步修改 Deployment、ConfigMap generator、Role、RoleBinding 及绑定的 ServiceAccount 引用。
-4. 运行 `kubectl kustomize config/default` 检查组合清单，再在选定集群部署。Deployment 的 `--config` 指向只读挂载的 ConfigMap，TLS 文件来自独立的只读 Secret 卷。两者在启动时加载，更新后滚动重启。每个副本完成 Incus 认证、API 能力检查及 Kubernetes 缓存启动同步后，`/readyz` 探针才会通过。多副本在 Downward API 提供的 Pod namespace 竞争同一个 `incus-lb-controller` Lease，备用副本也可就绪，获选副本执行调谐。
+4. 运行 `kubectl kustomize config/default` 检查组合清单，再在选定集群部署。Deployment 的 `--config` 指向只读挂载的 ConfigMap，TLS 文件来自独立的只读 Secret 卷。两者在启动时加载，更新后滚动重启。每个副本完成 Incus 认证、API 能力检查和目标 OVN 网络校验，并同步 Service、Node、EndpointSlice 三类缓存后，`/readyz` 探针才会通过。多副本在 Downward API 提供的 Pod namespace 竞争同一个 `incus-lb-controller` Lease，备用副本也可就绪，获选副本执行调谐。
 
 使用 Incus 原生 TLS 授权时，管理员可用下列命令将客户端公钥证书限制到目标项目。若服务器对受限 TLS 身份配置了其他授权后端，需在该后端授予对应权限。[Incus 项目证书配置](https://linuxcontainers.org/incus/docs/main/howto/projects_confine/) · [授权后端](https://linuxcontainers.org/incus/docs/main/authorization/)
 
@@ -25,7 +25,7 @@ incus config trust add-certificate tls.crt --projects "$INCUS_PROJECT" --restric
 
 Kubernetes 事件用于定位地址冲突、端口错误、无可用后端和外部 API 错误。应用状态可查看 `status.loadBalancer.ingress` 及 `incus-lb-controller.io/IPRequestSatisfied`。在 Local 策略下某族失去所有合格后端时，该族地址继续保留，控制器清空该族监听及后端。
 
-恢复旧绑定或删除 Service 时，尚未发布的候选 VIP 可能只存在于 Incus。清理期间请保留控制器读取目标网络 LB 列表的权限。若 finalizer 等待归属确认，先恢复原有范围和读取权限，让控制器按 Service UID 重试。
+恢复旧绑定或删除 Service 时，尚未发布的候选 VIP 可能只存在于 Incus。正常调谐每分钟共享一次目标网络 LB 快照，以发现绑定和状态均已遗漏的入口。发现额外 VIP 后会重新读取归属，再执行清理。请保留控制器列出目标网络 LB 的权限。若 finalizer 等待归属确认，先恢复原有范围和读取权限，让控制器按 Service UID 重试。
 
 回退到 `a5e17f4` 或更早版本前，请用当前版本完成正在进行的换址和恢复。旧版会拒绝含 `preexistingIngress` 或 `inventoryPending` 的绑定。等待这两个临时字段从 Service 的绑定注解消失后再回退。
 
