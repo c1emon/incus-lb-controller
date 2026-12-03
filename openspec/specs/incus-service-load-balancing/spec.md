@@ -1,10 +1,10 @@
-# Service 入口生命周期
+# incus-service-load-balancing Specification
 
 ## Purpose
 
 让 Kubernetes 用户通过 Service 声明指定地址的单栈或双栈入口，使 Incus 网络中的监听、后端和 Kubernetes 公布的地址能随工作负载变化和控制器重启持续收敛。
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: 部署配置与启动校验
 
@@ -109,6 +109,11 @@
 - **WHEN** IPv4 创建成功，IPv6 VIP 已属于其他对象
 - **THEN** 只公布 IPv4，请求条件为 False，发出 IPv6 的 VIPConflict 事件，保留占用者；冲突解除后可补齐 IPv6，无需重建 IPv4。
 
+#### Scenario: 换址已发布但旧入口清理失败
+
+- **WHEN** 新 VIP 已成为当前入口，Incus 暂时无法删除仍属本 Service 的旧 VIP
+- **THEN** 若所有申请地址均已发布，保留 IPRequestSatisfied=True，独立条件 `incus-lb-controller.io/Reconciled` 报告 False 和 CleanupPending，消息包含受影响的地址。恢复并完成清理后报告 True。
+
 ### Requirement: 归属校验与清理
 
 控制器 MUST 在创建前持久化 finalizer 和绑定目标；更新与删除前核实目标项目、网络、VIP、Service UID 和族。删除 Service 或退出受管类型时清理自有对象。仅在确认全部绑定目标（含换址期间的新旧目标）已不存在或归他人后移除自有 finalizer；权限、网络或并发状态不确定时保留 finalizer 并重试。
@@ -127,3 +132,8 @@
 
 - **WHEN** IPv4 已删除，确认 IPv6 归属时 Incus API 超时
 - **THEN** 保留 finalizer，恢复后重新读取 IPv6 对象，再决定是否删除。
+
+#### Scenario: 创建超时后 Service 已退出
+
+- **WHEN** Incus 在 Service 完成清理后才提交先前超时的创建操作
+- **THEN** 新出现的 VIP 起初没有监听端口。获选副本按目标网络、部署身份、业务 namespace 和允许的 VIP 范围识别遗留对象，直接向 Kubernetes 核对 Service 身份，并在回收前重新核对 Incus 归属。其他部署以及缺少可核实部署标记的对象保留。

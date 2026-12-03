@@ -1,0 +1,104 @@
+# incus-lb-controller
+
+Expose a Kubernetes application at a reserved IP address on an Incus OVN network. Set the load balancer class and virtual IP (VIP) on a Kubernetes `LoadBalancer` Service. The controller creates the corresponding Incus load balancer and keeps its listeners and backends in sync.
+
+## Why use it?
+
+With a manually configured Incus load balancer, changing a Service port or moving its last local Pod off a node can leave Incus forwarding to the wrong destination. This controller lets the cluster operator choose the OVN network, permitted VIP ranges and ingress nodes. Application owners can then publish, change or remove an entry point through the Service they already manage.
+
+## How it works
+
+The controller is written in Go and uses Kubernetes controller-runtime to watch one application namespace and the cluster's Nodes. It calls the Incus HTTPS API using a project-scoped client certificate.
+
+```mermaid
+flowchart TB
+    svc["Service<br/>VIP and ports"] --> ctl["Controller"]
+    nodes["Nodes<br/>Addresses and readiness"] --> ctl
+    eps["EndpointSlices<br/>Local endpoints"] --> ctl
+    ctl -->|"Configure listeners and backends"| ovn["Incus OVN load balancer"]
+    ctl -->|"Publish VIP and conditions"| status["Service status"]
+```
+
+Once configured, OVN accepts traffic at the VIP. The cluster's NodePort implementation (Cilium in the tested deployment) forwards each request from an ingress node to a backend Pod.
+
+```mermaid
+flowchart TB
+    client["Client"] -->|"VIP and Service port"| ovn["Incus OVN load balancer"]
+    ovn -->|"Node IP and NodePort"| node["Ingress node"]
+    node -->|"Cluster policy"| anypod["Backend Pod on any node"]
+    node -->|"Local policy"| localpod["Backend Pod on this node"]
+```
+
+For both policies, an ingress node must match the configured labels, be Ready and have a unique InternalIP in the OVN subnet for that address family. With `externalTrafficPolicy: Local`, the controller also checks for a ready local endpoint for that family and port. IPv4 and IPv6 are reconciled independently.
+
+## Quick start
+
+### 1. Prepare the environment
+
+Run these commands from the repository root with `kubectl` pointed at your cluster. The example uses namespaces `incus-lb-system` and `lb-test`. Create them if needed.
+
+- Reserve an IPv4 VIP on a subnet routed to your Incus OVN network. Choose an ingress node whose NodePort is reachable from that network.
+- Edit [the controller configuration](config/manager/config.yaml). Set the Incus HTTPS endpoint, project and OVN network. Set `services.allowedVIPCIDRs` to the reserved range and keep `services.watchNamespace: lb-test` for this example.
+- Prepare a project-scoped Incus client certificate with access to manage load balancers and read the network and its forwards. See the [operations guide](docs/operations.md) for the required permissions and certificate setup.
+
+### 2. Deploy the controller
+
+Build the image for your cluster's node architecture. Load it onto each node that can run the controller, or push it to your registry and set the image reference in the [Deployment](config/manager/deployment.yaml).
+
+```sh
+docker build -t incus-lb-controller:dev .
+```
+
+Set `INGRESS_NODE` to the Kubernetes name of your chosen node. Supply the paths to the Incus server CA, client certificate and matching key.
+
+```sh
+kubectl label node "$INGRESS_NODE" incus-lb-controller.io/ingress=true
+kubectl -n incus-lb-system create secret generic incus-lb-controller-tls \
+  --from-file=ca.crt=/path/to/ca.crt \
+  --from-file=tls.crt=/path/to/tls.crt \
+  --from-file=tls.key=/path/to/tls.key
+kubectl apply -k config/default
+kubectl -n incus-lb-system rollout status deployment/incus-lb-controller
+```
+
+### 3. Expose an application
+
+Start an HTTP backend in the watched namespace. Set `VIP` to the IPv4 address you reserved in step 1.
+
+```sh
+kubectl -n lb-test create deployment web --image=nginx:stable-alpine
+kubectl -n lb-test rollout status deployment/web
+kubectl apply -f - <<EOF_SERVICE
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: lb-test
+  annotations:
+    incus-lb-controller.io/vips: "${VIP:?set VIP to your reserved IPv4 address}"
+spec:
+  type: LoadBalancer
+  loadBalancerClass: incus-lb-controller.io/ovn
+  ipFamilyPolicy: SingleStack
+  ipFamilies: [IPv4]
+  externalTrafficPolicy: Cluster
+  selector:
+    app: web
+  ports:
+    - name: http
+      port: 80
+      targetPort: 80
+EOF_SERVICE
+```
+
+### 4. Verify access
+
+Run `kubectl -n lb-test get service web --watch` and wait for your VIP to appear under `EXTERNAL-IP`. From a client with a route to that VIP, run `curl --fail "http://${VIP}/"`. A successful request returns the nginx welcome page. If either check fails, `kubectl -n lb-test describe service web` shows the controller's conditions and events.
+
+To remove the example, run `kubectl -n lb-test delete service web` while the controller is running so it can release the Incus load balancer. Then run `kubectl -n lb-test delete deployment web`.
+
+## Further reading
+
+- [Service examples and troubleshooting (中文)](docs/services.md) covers dual stack, Local traffic policy, VIP changes and status conditions.
+- [Deployment and operations (中文)](docs/operations.md) covers authentication, RBAC, configuration changes, recovery and downgrade.
+- [Testing and field validation (中文)](docs/validation.md) describes the local test suite and links to results from a dual-stack K3s deployment.

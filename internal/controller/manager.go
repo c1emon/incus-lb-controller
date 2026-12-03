@@ -1,0 +1,130 @@
+package controller
+
+import (
+	"context"
+	"maps"
+	"net/netip"
+
+	core "k8s.io/api/core/v1"
+	discovery "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/util/workqueue"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	runtimecontroller "sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/source"
+)
+
+const LeaseName = "incus-lb-controller"
+const waitingVIPIndex = "incus-lb-controller.io/waiting-vip"
+
+func (r *Reconciler) SetupWithManager(m ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(m).
+		// Serialize reservation collection with Service ownership checkpoints.
+		WithOptions(runtimecontroller.Options{MaxConcurrentReconciles: 1}).
+		For(&core.Service{}).
+		WatchesRawSource(source.Func(func(ctx context.Context, queue workqueue.TypedRateLimitingInterface[ctrl.Request]) error {
+			// Register on the leader before workers start. Service retirements
+			// can then enqueue waiters even if their conflict retry is far off.
+			if err := m.GetFieldIndexer().IndexField(ctx, &core.Service{}, waitingVIPIndex, r.waitingVIPs); err != nil {
+				return err
+			}
+			r.vipReleased = func(ctx context.Context, owner client.ObjectKey, vip netip.Addr) {
+				r.enqueueVIPWaiters(ctx, owner, vip, queue.Add)
+			}
+			queue.Add(ctrl.Request{NamespacedName: client.ObjectKey{Namespace: r.Namespace}})
+			return nil
+		})).
+		Watches(&discovery.EndpointSlice{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []ctrl.Request {
+			name := obj.GetLabels()[discovery.LabelServiceName]
+			if name == "" {
+				return nil
+			}
+			return []ctrl.Request{{NamespacedName: client.ObjectKey{Namespace: obj.GetNamespace(), Name: name}}}
+		})).
+		Watches(&core.Node{}, handler.EnqueueRequestsFromMapFunc(r.servicesForNode),
+			builder.WithPredicates(nodeEvents(r.Selector))).
+		Complete(r)
+}
+
+func (r *Reconciler) waitingVIPs(obj client.Object) []string {
+	s := obj.(*core.Service)
+	if !Managed(s, r.Namespace) || !s.DeletionTimestamp.IsZero() || len(s.Spec.LoadBalancerSourceRanges) > 0 || ValidatePorts(s) != nil {
+		return nil
+	}
+	requested, err := RequestedVIPs(s, r.Allowed)
+	if err != nil {
+		return nil
+	}
+	var waiting []string
+	for _, addr := range requested {
+		if !hasIngress(s, addr) || !confirmedPublication(s, addr) {
+			waiting = append(waiting, addr.String())
+		}
+	}
+	return waiting
+}
+
+func (r *Reconciler) enqueueVIPWaiters(ctx context.Context, owner client.ObjectKey, vip netip.Addr, enqueue func(ctrl.Request)) {
+	var waiting core.ServiceList
+	if err := r.Client.List(ctx, &waiting, client.InNamespace(owner.Namespace), client.MatchingFields{waitingVIPIndex: vip.String()}); err != nil {
+		// The normal conflict retry still runs if this hint cannot be delivered.
+		ctrl.LoggerFrom(ctx).Error(err, "list Services waiting for released VIP", "vip", vip.String())
+		return
+	}
+	for i := range waiting.Items {
+		key := client.ObjectKeyFromObject(&waiting.Items[i])
+		if key != owner {
+			enqueue(ctrl.Request{NamespacedName: key})
+		}
+	}
+}
+
+func nodeEvents(selector map[string]string) predicate.Funcs {
+	match := labels.SelectorFromSet(selector)
+	return predicate.Funcs{
+		CreateFunc: func(e event.CreateEvent) bool { return match.Matches(labels.Set(e.Object.GetLabels())) },
+		DeleteFunc: func(e event.DeleteEvent) bool { return match.Matches(labels.Set(e.Object.GetLabels())) },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			before := e.ObjectOld.(*core.Node)
+			after := e.ObjectNew.(*core.Node)
+			wasSelected := match.Matches(labels.Set(before.Labels))
+			isSelected := match.Matches(labels.Set(after.Labels))
+			return wasSelected != isSelected || isSelected && (readyNode(before) != readyNode(after) ||
+				!maps.Equal(internalIPs(before), internalIPs(after)))
+		},
+	}
+}
+
+func internalIPs(node *core.Node) map[netip.Addr]struct{} {
+	ips := make(map[netip.Addr]struct{})
+	for _, item := range node.Status.Addresses {
+		if item.Type == core.NodeInternalIP {
+			addr, err := netip.ParseAddr(item.Address)
+			if err == nil && !addr.Is4In6() && addr.Zone() == "" {
+				ips[addr] = struct{}{}
+			}
+		}
+	}
+	return ips
+}
+
+func (r *Reconciler) servicesForNode(ctx context.Context, _ client.Object) []ctrl.Request {
+	var list core.ServiceList
+	if err := r.Client.List(ctx, &list, client.InNamespace(r.Namespace)); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "list Services for Node event")
+		return nil
+	}
+	var requests []ctrl.Request
+	for i := range list.Items {
+		s := &list.Items[i]
+		if Managed(s, r.Namespace) {
+			requests = append(requests, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(s)})
+		}
+	}
+	return requests
+}

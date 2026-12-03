@@ -1,0 +1,46 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: incus-lb-controller
+  namespace: incus-lb-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: incus-lb-controller}
+  template:
+    metadata:
+      labels: {app: incus-lb-controller}
+    spec:
+      serviceAccountName: incus-lb-controller
+      securityContext:
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: controller
+          image: incus-lb-controller:dev
+          args: [--config=/etc/incus-lb-controller/config.yaml]
+          readinessProbe:
+            httpGet: {path: /readyz, port: 8081}
+            periodSeconds: 2
+            timeoutSeconds: 2
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef: {fieldPath: metadata.namespace}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: config, mountPath: /etc/incus-lb-controller, readOnly: true}
+            - {name: tls, mountPath: /var/run/incus-lb-controller/tls, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: incus-lb-controller-config}
+        - name: tls
+          secret:
+            secretName: incus-lb-controller-tls
+            items:
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
+              - {key: ca.crt, path: ca.crt}

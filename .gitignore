@@ -1,0 +1,17 @@
+# Local Go builds and test output
+/bin/
+/manager
+/incus-lb-controller
+*.test
+/coverage.out
+/cover.out
+/coverage.html
+
+# Workstation files and local deployment inputs
+.DS_Store
+/.gitnexus/
+.env
+.env.*
+!.env.example
+/.local/
+*.key

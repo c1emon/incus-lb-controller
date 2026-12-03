@@ -1,0 +1,10 @@
+incus:
+  endpoint: https://incus.example.net:8443
+  project: example-project
+  network: example-ovn
+services:
+  watchNamespace: lb-test
+  allowedVIPCIDRs: [192.0.2.40/31, "2001:db8::40/127"]
+nodes:
+  selector:
+    incus-lb-controller.io/ingress: "true"
