@@ -33,7 +33,7 @@ type apiDouble struct {
 	gets                   int
 	untrusted              bool
 	extensions             []string
-	loseCreateResponse     bool
+	loseResponseFor        string
 	proxyMethod            string
 	proxyStatus            int
 	hideNetworkOnVIPRead   bool
@@ -114,7 +114,7 @@ func (f *apiDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.object = &obj
 		f.tag++
-		if f.loseCreateResponse {
+		if f.loseResponseFor == http.MethodPost {
 			panic(http.ErrAbortHandler) // The write took effect before the connection closed.
 		}
 		if f.replaceOnCreate {
@@ -168,10 +168,16 @@ func (f *apiDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			f.puts++
 			f.tag++
+			if f.loseResponseFor == http.MethodPut {
+				panic(http.ErrAbortHandler)
+			}
 			send(200, nil)
 		case "DELETE":
 			f.object = nil
 			f.deletes++
+			if f.loseResponseFor == http.MethodDelete {
+				panic(http.ErrAbortHandler)
+			}
 			send(200, nil)
 		default:
 			send(405, nil)
@@ -448,12 +454,66 @@ func TestAPIReadAfterLostCreateResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	vip := netip.MustParseAddr("192.0.2.17")
-	f.loseCreateResponse = true
+	f.loseResponseFor = http.MethodPost
 	if err = c.Ensure(t.Context(), "owner", vip, Rules{}); err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
 		t.Fatalf("lost response: %v", err)
 	}
 	if err = c.Ensure(t.Context(), "owner", vip, Rules{}); err != nil || f.posts != 1 || f.puts != 0 || f.object.Config[uidKey] != "owner" {
 		t.Fatalf("did not recover the committed create: %v", err)
+	}
+}
+
+func activeLBForRetry(t *testing.T) (*Client, *apiDouble, netip.Addr, Rules) {
+	t.Helper()
+	f, server, cert := testAPI(t)
+	c, err := New(t.Context(), server.URL, "test-project", "ovn-test", cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vip := netip.MustParseAddr("192.0.2.17")
+	rules := Rules{
+		Ports:    []api.NetworkLoadBalancerPort{{Protocol: "tcp", ListenPort: "80", TargetBackend: []string{"web"}}},
+		Backends: []api.NetworkLoadBalancerBackend{{Name: "web", TargetAddress: "10.78.0.2", TargetPort: "30080"}},
+	}
+	if err := c.Ensure(t.Context(), "owner", vip, rules); err != nil {
+		t.Fatal(err)
+	}
+	return c, f, vip, rules
+}
+
+func TestAPIRetryAfterLostDisableResponse(t *testing.T) {
+	c, f, vip, _ := activeLBForRetry(t)
+	f.loseResponseFor = http.MethodPut
+	if err := c.Disable(t.Context(), "owner", vip); err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ambiguous update after losing the acknowledgment, got %v", err)
+	}
+	reads := f.gets
+	if err := c.Disable(t.Context(), "owner", vip); err != nil || f.gets == reads {
+		t.Fatalf("expected retry to confirm the disabled listener, got %v", err)
+	}
+	if f.object == nil || f.object.Config[uidKey] != "owner" || len(f.object.Ports)+len(f.object.Backends) != 0 || f.puts != 1 {
+		t.Fatal("disable retry repeated the write or lost the disabled reservation")
+	}
+}
+
+func TestAPIRetryAfterLostDeleteResponse(t *testing.T) {
+	c, f, vip, rules := activeLBForRetry(t)
+	f.loseResponseFor = http.MethodDelete
+	if err := c.Delete(t.Context(), "owner", vip); err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ambiguous deletion after losing the acknowledgment, got %v", err)
+	}
+	if f.object != nil || f.deletes != 1 {
+		t.Fatal("deletion did not take effect before losing the response")
+	}
+	if err := c.Ensure(t.Context(), "new-owner", vip, rules); err != nil {
+		t.Fatal(err)
+	}
+	reads := f.gets
+	if err := c.Delete(t.Context(), "owner", vip); err != nil || f.gets == reads {
+		t.Fatalf("expected retry to confirm foreign ownership, got %v", err)
+	}
+	if f.object == nil || f.object.Config[uidKey] != "new-owner" || len(f.object.Ports) != 1 || len(f.object.Backends) != 1 || f.deletes != 1 || f.puts != 0 {
+		t.Fatal("cleanup retry changed the reassigned VIP")
 	}
 }
 
