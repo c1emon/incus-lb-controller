@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"slices"
 	"testing"
@@ -335,4 +336,30 @@ func TestHealthyFamilyTracksBackendsDuringOwnershipRecovery(t *testing.T) {
 			t.Fatalf("recovered VIP %s uses stale port %s", addr, got)
 		}
 	}
+}
+
+func TestHealthyFamilyRotatesDuringSiblingRecovery(t *testing.T) {
+	f := staleSingleStackBinding(t)
+	f.r.Store = ownershipReadFailure{f.store, vip6}
+	f.edit(func(s *corev1.Service) { s.Annotations[VIPsAnnotation] = vipB.String() + "," + vip6.String() })
+	before := f.store.lbs[vip6]
+	for range 6 {
+		if err := f.step(); !errors.Is(err, errOwnership) {
+			t.Fatalf("lost sibling ownership diagnosis: %v", err)
+		}
+	}
+	s := f.get()
+	if !hasIngress(s, vipB) || hasIngress(s, vipA) || !hasIngress(s, vip6) || !confirmedPublication(s, vip6) || !confirmedPublication(s, vipB) {
+		t.Fatalf("unexpected publication after IPv4 rotation: %+v", s.Status)
+	}
+	if _, exists := f.store.lbs[vipA]; exists || !apiequality.Semantic.DeepEqual(before.rules, f.store.lbs[vip6].rules) {
+		t.Fatal("old IPv4 listener survived or frozen IPv6 rules changed")
+	}
+	b, err := f.r.loadBinding(s)
+	if err != nil || b.Families[corev1.IPv6Protocol] != nil || b.Families[corev1.IPv4Protocol].Current != vipB {
+		t.Fatalf("unexpected checkpoint: %+v, %v", b, err)
+	}
+	f.r.Store = f.store
+	f.steps(4)
+	f.status(true, vipB, vip6)
 }

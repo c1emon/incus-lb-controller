@@ -27,30 +27,33 @@ func publicationLine(addr netip.Addr) string {
 // Only an exact per-family record from this controller's condition acknowledges
 // a candidate. Legacy status has no record and is reconciled against Incus again.
 func confirmedPublication(s *corev1.Service, addr netip.Addr) bool {
+	return addr.IsValid() && publicationRecords(s)[addressFamily(addr)] == addr
+}
+
+func publicationRecords(s *corev1.Service) map[corev1.IPFamily]netip.Addr {
 	condition := meta.FindStatusCondition(s.Status.Conditions, requestCondition)
 	if condition == nil {
-		return false
+		return nil
 	}
 	header, records, found := strings.Cut(condition.Message, "\n")
 	if !found || !((condition.Status == metav1.ConditionTrue && condition.Reason == "Satisfied" && header == satisfiedMessage) ||
 		(condition.Status == metav1.ConditionFalse && condition.Reason == "RequestPending" && header == pendingMessage)) {
-		return false
+		return nil
 	}
-	var matched, v4, v6 bool
+	result := make(map[corev1.IPFamily]netip.Addr)
 	for line := range strings.SplitSeq(records, "\n") {
 		_, raw, ok := strings.Cut(line, ": ")
 		ip, err := netip.ParseAddr(raw)
 		if !ok || err != nil || ip.Is4In6() || ip.Zone() != "" || line != publicationLine(ip) {
-			return false
+			return nil
 		}
-		if (ip.Is4() && v4) || (ip.Is6() && v6) {
-			return false
+		family := addressFamily(ip)
+		if result[family].IsValid() {
+			return nil
 		}
-		v4 = v4 || ip.Is4()
-		v6 = v6 || ip.Is6()
-		matched = matched || ip == addr
+		result[family] = ip
 	}
-	return matched
+	return result
 }
 
 func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result, error) {
@@ -65,6 +68,16 @@ func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result,
 		}
 	}
 	for _, f := range order {
+		if p.frozen[f] {
+			p.published[f] = publicationRecords(s)[f]
+			for _, old := range before.LoadBalancer.Ingress {
+				if addr := ingressAddr(old); addr.IsValid() && addressFamily(addr) == f {
+					ingress = append(ingress, old)
+					p.tracked[addr] = true
+				}
+			}
+			continue
+		}
 		if addr := p.published[f]; addr.IsValid() {
 			entry := corev1.LoadBalancerIngress{IP: addr.String(), IPMode: &proxy}
 			for _, old := range before.LoadBalancer.Ingress {
@@ -86,7 +99,7 @@ func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result,
 
 	ok := len(p.request) > 0
 	for f, want := range p.request {
-		ok = ok && p.published[f] == want
+		ok = ok && p.published[f] == want && (!p.frozen[f] || hasIngress(s, want))
 	}
 	condition := metav1.Condition{Type: requestCondition, ObservedGeneration: s.Generation, Status: metav1.ConditionFalse, Reason: "RequestPending", Message: pendingMessage}
 	if ok {

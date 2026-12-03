@@ -200,6 +200,9 @@ func (p *reconcilePass) reconcileUnrecorded(ctx context.Context, shutdown bool) 
 	var result error
 	for _, addr := range p.unrecorded {
 		f := addressFamily(addr)
+		if p.frozen[f] {
+			continue
+		}
 		want := p.request[f]
 		// A valid request can adopt an unpublished candidate through the
 		// usual reservation path. Keep it closed until that path succeeds.

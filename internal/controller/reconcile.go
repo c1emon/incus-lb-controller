@@ -98,15 +98,27 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 	restricted := len(s.Spec.LoadBalancerSourceRanges) > 0
 	shutdown := restricted || portErr != nil
 	var recovered bool
-	var confirmedFamily corev1.IPFamily
+	frozen := make(map[corev1.IPFamily]bool)
+	var recoveryErr error
 	if b != nil {
 		for _, f := range []corev1.IPFamily{corev1.IPv4Protocol, corev1.IPv6Protocol} {
+			// Recover into a copy so a failed family cannot checkpoint partial evidence.
+			original := b.Families[f]
+			if original != nil {
+				copy := *original
+				b.Families[f] = &copy
+			}
 			changed, familyErr := r.recoverPublishedFamily(ctx, s, b, f)
-			recovered = recovered || changed
-			err = errors.Join(err, familyErr)
-			fb := b.Families[f]
-			if familyErr == nil && !changed && fb != nil && hasIngress(s, fb.Current) && confirmedPublication(s, fb.Current) {
-				confirmedFamily = f
+			if familyErr != nil {
+				if original == nil {
+					delete(b.Families, f)
+				} else {
+					b.Families[f] = original
+				}
+				frozen[f] = true
+				err = errors.Join(err, familyErr)
+			} else {
+				recovered = recovered || changed
 			}
 		}
 	}
@@ -128,19 +140,27 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 	}
 	if b != nil && (shutdown || recovered || err != nil || b.InventoryPending) {
 		inventoryErr := run.discoverUnrecorded(ctx)
-		if inventoryErr == nil {
+		if inventoryErr == nil && err == nil {
 			b.InventoryPending = len(run.unrecorded) != 0
 		}
-		if err != nil && inventoryErr == nil && !shutdown && confirmedFamily != "" {
-			// Maintain the healthy family's current VIP only. Leave both families'
-			// bindings, ingress and publication records intact during recovery.
+		if err != nil && inventoryErr == nil && !shutdown {
+			// Advance requested healthy families using the regular reservation,
+			// publication and retirement checkpoints, preserving the failed family.
 			requested, _ := RequestedVIPs(s, r.Allowed)
-			if requested == nil || requested[confirmedFamily].IsValid() {
-				stable := *b
-				stable.Families = map[corev1.IPFamily]*familyBinding{
-					confirmedFamily: {Current: b.Families[confirmedFamily].Current},
+			for _, f := range []corev1.IPFamily{corev1.IPv4Protocol, corev1.IPv6Protocol} {
+				if frozen[f] {
+					continue
 				}
-				err = errors.Join(err, newReconcilePass(r, s, &stable).reconcileFamilies(ctx))
+				// Keep the last binding as a finalizer checkpoint while the
+				// sibling's unrecorded ownership is unresolved.
+				if requested[f].IsValid() || b.Families[f] != nil && (requested == nil || len(b.Families) > 1) {
+					run.frozen = frozen
+					break
+				}
+			}
+			if run.frozen != nil {
+				recoveryErr = errors.Join(errOwnership, err)
+				err = nil
 			}
 		}
 		err = errors.Join(err, inventoryErr)
@@ -155,7 +175,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 			return ctrl.Result{}, errors.Join(errOwnership, err)
 		}
 		if recovered {
-			return ctrl.Result{RequeueAfter: time.Millisecond}, nil
+			return ctrl.Result{RequeueAfter: time.Millisecond}, recoveryErr
 		}
 	}
 	run.request, err = RequestedVIPs(s, r.Allowed)
@@ -187,12 +207,12 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 			// candidate-to-current checkpoint or any Service metadata write.
 			err = errors.Join(err, newReconcilePass(r, s, run.b).disable(ctx))
 		}
-		return ctrl.Result{RequeueAfter: time.Millisecond}, errors.Join(err, unrecordedErr)
+		return ctrl.Result{RequeueAfter: time.Millisecond}, errors.Join(err, unrecordedErr, recoveryErr)
 	}
 	if restricted || portErr != nil {
 		return run.finish(ctx, errors.Join(unrecordedErr, run.disable(ctx)))
 	}
-	return run.finish(ctx, errors.Join(unrecordedErr, run.reconcileFamilies(ctx)))
+	return run.finish(ctx, errors.Join(recoveryErr, unrecordedErr, run.reconcileFamilies(ctx)))
 }
 
 type reconcilePass struct {
@@ -204,6 +224,7 @@ type reconcilePass struct {
 	published                 map[corev1.IPFamily]netip.Addr
 	unrecorded                []netip.Addr
 	inputReason, inputMessage string
+	frozen                    map[corev1.IPFamily]bool
 	blockCandidate            map[corev1.IPFamily]bool
 }
 

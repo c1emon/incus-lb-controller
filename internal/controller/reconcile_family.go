@@ -15,7 +15,10 @@ import (
 func (p *reconcilePass) prepareFamilies(allowReservation bool) {
 	// Publication is a durable commit point even if the leader exited before
 	// rotating these slots. Record it before any operation can change ingress.
-	for _, fb := range p.b.Families {
+	for f, fb := range p.b.Families {
+		if p.frozen[f] {
+			continue
+		}
 		// A separate status writer may have cleared ingress since our commit.
 		// The publication record still identifies the chosen address. Ensure
 		// will verify current Incus ownership before republishing it.
@@ -26,6 +29,9 @@ func (p *reconcilePass) prepareFamilies(allowReservation bool) {
 	}
 	if allowReservation {
 		for f, want := range p.request {
+			if p.frozen[f] {
+				continue
+			}
 			fb := p.b.Families[f]
 			if fb == nil {
 				fb = &familyBinding{}
@@ -50,6 +56,9 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context) error {
 	}
 	var result error
 	for f, fb := range p.b.Families {
+		if p.frozen[f] {
+			continue
+		}
 		want := p.request[f]
 		if p.request != nil && !want.IsValid() {
 			result = errors.Join(result, p.removeFamily(ctx, f, fb))
