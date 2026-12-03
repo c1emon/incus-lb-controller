@@ -56,17 +56,76 @@ func publicationRecords(s *corev1.Service) map[corev1.IPFamily]netip.Addr {
 	return result
 }
 
-func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result, error) {
-	s := p.s
-	before := s.Status.DeepCopy()
-	proxy := corev1.LoadBalancerIPModeProxy
-	var ingress []corev1.LoadBalancerIngress
+func publicationOrder(s *corev1.Service) []corev1.IPFamily {
 	order := slices.Clone(s.Spec.IPFamilies)
 	for _, f := range []corev1.IPFamily{corev1.IPv4Protocol, corev1.IPv6Protocol} {
 		if !slices.Contains(order, f) {
 			order = append(order, f)
 		}
 	}
+	return order
+}
+
+func setRequestCondition(s *corev1.Service, order []corev1.IPFamily, records map[corev1.IPFamily]netip.Addr, ok bool) {
+	condition := metav1.Condition{Type: requestCondition, ObservedGeneration: s.Generation, Status: metav1.ConditionFalse, Reason: "RequestPending", Message: pendingMessage}
+	if ok {
+		condition.Status = metav1.ConditionTrue
+		condition.Reason = "Satisfied"
+		condition.Message = satisfiedMessage
+	}
+	for _, f := range order {
+		if addr := records[f]; addr.IsValid() {
+			condition.Message += "\n" + publicationLine(addr)
+		}
+	}
+	meta.SetStatusCondition(&s.Status.Conditions, condition)
+}
+
+// Keep uncertain and third-party status intact during inventory recovery. A
+// definitive point lookup can still withdraw our own publication independently.
+func (p *reconcilePass) withdrawLostPublications(ctx context.Context, recovered bool) error {
+	if len(p.lostPublications) == 0 {
+		return nil
+	}
+	s := p.s
+	records := publicationRecords(s)
+	checkpoint := recovered
+	for _, addr := range p.lostPublications {
+		f := addressFamily(addr)
+		if records[f] == addr {
+			// Preserve the committed switch before removing its status evidence.
+			if fb := p.b.Families[f]; fb != nil && fb.Candidate == addr {
+				fb.Retiring, fb.Current, fb.Candidate = fb.Current, addr, netip.Addr{}
+				fb.PreexistingIngress = false
+				checkpoint = true
+			}
+			delete(records, f)
+		}
+	}
+	if checkpoint {
+		p.b.InventoryPending = true
+		if _, err := p.saveBinding(ctx); err != nil {
+			return err
+		}
+	}
+	s.Status.LoadBalancer.Ingress = slices.DeleteFunc(s.Status.LoadBalancer.Ingress, func(entry corev1.LoadBalancerIngress) bool {
+		return slices.Contains(p.lostPublications, ingressAddr(entry))
+	})
+	requested, _ := RequestedVIPs(s, p.Allowed)
+	ok := len(requested) > 0
+	for f, want := range requested {
+		ok = ok && records[f] == want && hasIngress(s, want)
+	}
+	setRequestCondition(s, publicationOrder(s), records, ok)
+	return p.Client.Status().Update(ctx, s)
+}
+
+func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result, error) {
+	s := p.s
+	before := s.Status.DeepCopy()
+	proxy := corev1.LoadBalancerIPModeProxy
+	var ingress []corev1.LoadBalancerIngress
+	order := publicationOrder(s)
 	for _, f := range order {
 		if p.frozen[f] {
 			p.published[f] = publicationRecords(s)[f]
@@ -101,27 +160,15 @@ func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result,
 	for f, want := range p.request {
 		ok = ok && p.published[f] == want && (!p.frozen[f] || hasIngress(s, want))
 	}
-	condition := metav1.Condition{Type: requestCondition, ObservedGeneration: s.Generation, Status: metav1.ConditionFalse, Reason: "RequestPending", Message: pendingMessage}
-	if ok {
-		condition.Status = metav1.ConditionTrue
-		condition.Reason = "Satisfied"
-		condition.Message = satisfiedMessage
-	}
-	// Record only our selected addresses, excluding preserved foreign ingress.
-	// The status subresource commits these records together with ingress, even
-	// when the next metadata checkpoint conflicts or the leader exits.
+	records := make(map[corev1.IPFamily]netip.Addr)
 	for _, f := range order {
-		addr := p.published[f]
-		if !addr.IsValid() {
+		records[f] = p.published[f]
+		if !records[f].IsValid() {
 			// A status writer can clear ingress while Incus is unavailable.
-			// Keep the last commit for recovery without republishing its IP.
-			addr = p.acknowledged[f]
-		}
-		if addr.IsValid() {
-			condition.Message += "\n" + publicationLine(addr)
+			records[f] = p.acknowledged[f]
 		}
 	}
-	meta.SetStatusCondition(&s.Status.Conditions, condition)
+	setRequestCondition(s, order, records, ok)
 	statusChanged := !apiequality.Semantic.DeepEqual(before, &s.Status)
 	if statusChanged {
 		// ResourceVersion covers the direct Service read, including its request,

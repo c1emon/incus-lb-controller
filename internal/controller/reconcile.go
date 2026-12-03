@@ -179,6 +179,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 			fb := b.Families[f]
 			if !frozen[f] && r.allowedAddress(addr) && (fb == nil || !slices.Contains(fb.addresses(), addr)) {
 				run.tracked[addr] = true
+				run.lostPublications = append(run.lostPublications, addr)
 			}
 		}
 	}
@@ -241,6 +242,9 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 			}
 			err = errors.Join(err, run.reconcileFamilies(ctx, true))
 		}
+		if inventoryErr != nil {
+			err = errors.Join(err, run.withdrawLostPublications(ctx, recovered))
+		}
 		if err != nil {
 			r.warn(s, "BindingRecoveryFailed", err.Error())
 			return ctrl.Result{}, errors.Join(errOwnership, err)
@@ -293,6 +297,7 @@ type reconcilePass struct {
 	published                 map[corev1.IPFamily]netip.Addr
 	acknowledged              map[corev1.IPFamily]netip.Addr
 	unrecorded                []netip.Addr
+	lostPublications          []netip.Addr
 	inputReason, inputMessage string
 	frozen                    map[corev1.IPFamily]bool
 	blockCandidate            map[corev1.IPFamily]bool
@@ -321,6 +326,9 @@ func newReconcilePass(r *Reconciler, s *corev1.Service, b *binding) *reconcilePa
 }
 
 func (p *reconcilePass) forgetPublication(f corev1.IPFamily, addr netip.Addr) {
+	if p.published[f] == addr || confirmedPublication(p.s, addr) {
+		p.lostPublications = append(p.lostPublications, addr)
+	}
 	if p.published[f] == addr {
 		delete(p.published, f)
 	}

@@ -12,6 +12,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestInventoryFailureMaintainsPublishedListeners(t *testing.T) {
@@ -65,7 +67,16 @@ func TestInventoryFailureMaintainsPublishedListeners(t *testing.T) {
 		s.Annotations[VIPsAnnotation] = vipA.String()
 	})
 	delete(f.store.lbs, vipA)
+	// Discovery is unavailable too, so no point lookup has proven the loss.
+	f.store.subnetErr = context.DeadlineExceeded
 	checkPending()
+	f.status(true, vipA, vip6)
+	f.store.subnetErr = nil
+	checkPending()
+	f.status(false, vip6)
+	if confirmedPublication(f.get(), vipA) || !confirmedPublication(f.get(), vip6) {
+		t.Fatal("inventory failure preserved a missing VIP or withdrew an owned VIP")
+	}
 	if lb, ok := f.store.lbs[vip6]; !ok || len(lb.rules.Ports)+len(lb.rules.Backends) != 0 {
 		t.Fatal("removed family's address must stay reserved and closed")
 	}
@@ -78,6 +89,63 @@ func TestInventoryFailureMaintainsPublishedListeners(t *testing.T) {
 	f.status(true, vipA)
 	if len(f.store.lbs) != 1 {
 		t.Fatal("did not finish deferred cleanup")
+	}
+}
+
+func TestInventoryFailureWithdrawsReassignedPublication(t *testing.T) {
+	for _, shutdown := range []bool{false, true} {
+		f := newReconcileFixture(t)
+		f.steps(4)
+		f.request(vipB)
+		f.steps(2) // B is published, but the binding still has Current A.
+		f.edit(func(s *corev1.Service) {
+			b, err := f.r.loadBinding(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.InventoryPending = true
+			raw, err := json.Marshal(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.Annotations[bindingKey] = string(raw)
+			if shutdown {
+				s.Spec.LoadBalancerSourceRanges = []string{"10.0.0.0/8"}
+			}
+		})
+		s := f.get()
+		foreignIngress := corev1.LoadBalancerIngress{IP: vipC.String(), Hostname: "external.example"}
+		s.Status.LoadBalancer.Ingress = append(s.Status.LoadBalancer.Ingress, foreignIngress)
+		foreignCondition := metav1.Condition{Type: "example.com/Ready", Status: metav1.ConditionTrue, Reason: "Ready", Message: "external"}
+		meta.SetStatusCondition(&s.Status.Conditions, foreignCondition)
+		if err := f.k.Status().Update(f.ctx, s); err != nil {
+			t.Fatal(err)
+		}
+		foreign := f.store.lbs[vipB]
+		foreign.uid = "new-owner"
+		f.store.lbs[vipB] = foreign
+		f.r.Store = inventoryReadFailure{f.store}
+		for range 2 {
+			if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("expected inventory error, got %v", err)
+			}
+			s = f.get()
+			if got := s.Status.LoadBalancer.Ingress; len(got) != 1 || got[0].IP != vipC.String() || got[0].Hostname != foreignIngress.Hostname {
+				t.Fatalf("did not withdraw only the reassigned VIP: %+v", got)
+			}
+			c := meta.FindStatusCondition(s.Status.Conditions, requestCondition)
+			if confirmedPublication(s, vipB) || c == nil || c.Status != metav1.ConditionFalse || meta.FindStatusCondition(s.Status.Conditions, foreignCondition.Type) == nil {
+				t.Fatalf("unexpected conditions: %+v", s.Status.Conditions)
+			}
+			b, err := f.r.loadBinding(s)
+			if err != nil || b == nil || b.Families[corev1.IPv4Protocol].Current != vipB || b.Families[corev1.IPv4Protocol].Retiring != vipA || !b.InventoryPending {
+				t.Fatalf("lost committed switch: %+v, %v", b, err)
+			}
+			if len(f.store.lbs[vipA].rules.Ports) > 0 || f.store.lbs[vipB].uid != foreign.uid || len(f.store.lbs[vipB].rules.Ports) == 0 {
+				t.Fatal("reopened the old listener or modified the new owner's LB")
+			}
+			f.restart()
+		}
 	}
 }
 
