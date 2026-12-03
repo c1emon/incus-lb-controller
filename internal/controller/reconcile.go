@@ -249,7 +249,7 @@ func newReconcilePass(r *Reconciler, s *corev1.Service, b *binding) *reconcilePa
 					continue
 				}
 				p.tracked[addr] = true
-				if hasIngress(s, addr) {
+				if addr != fb.Retiring && hasIngress(s, addr) {
 					p.published[f] = addr
 				}
 			}

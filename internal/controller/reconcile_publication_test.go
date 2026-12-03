@@ -53,32 +53,50 @@ func TestExternalReplacementCannotCommitCandidate(t *testing.T) {
 }
 
 func TestUncommittedOwnedCandidateRequiresReadyBackends(t *testing.T) {
-	f := newReconcileFixture(t)
-	f.steps(3)
-	f.request(vipB)
-	f.steps(1)
-	f.store.afterEnsure = func(ip netip.Addr) {
-		if ip == vipB {
-			f.edit(func(s *corev1.Service) { s.Spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyLocal })
-		}
+	for _, tc := range []struct {
+		name            string
+		restored, keepA bool
+	}{
+		{"reserved candidate", false, false},
+		{"restored current only", true, false},
+		{"restored current with overlapping ingress", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReconcileFixture(t)
+			f.steps(3)
+			old := f.get().Annotations[bindingKey]
+			f.request(vipB)
+			f.steps(1)
+			f.store.afterEnsure = func(ip netip.Addr) {
+				if ip == vipB {
+					f.edit(func(s *corev1.Service) { s.Spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyLocal })
+				}
+			}
+			if err := f.step(); !apierrors.IsConflict(err) {
+				t.Fatalf("expected candidate publication conflict, got %v", err)
+			}
+			f.store.afterEnsure = nil
+			s := f.get()
+			s.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{IP: vipB.String()}}
+			if tc.keepA {
+				s.Status.LoadBalancer.Ingress = append(s.Status.LoadBalancer.Ingress, corev1.LoadBalancerIngress{IP: vipA.String()})
+			}
+			if err := f.k.Status().Update(f.ctx, s); err != nil {
+				t.Fatal(err)
+			}
+			if tc.restored {
+				f.edit(func(s *corev1.Service) { s.Annotations[bindingKey] = old })
+			}
+			f.restart()
+			f.steps(4)
+			if f.store.lbs[vipA].uid == "" || !hasIngress(f.get(), vipA) || !hasIngress(f.get(), vipB) || !confirmedPublication(f.get(), vipA) || len(f.store.lbs[vipB].rules.Ports) != 0 {
+				t.Fatal("candidate with no local endpoints replaced A")
+			}
+			f.edit(func(s *corev1.Service) { s.Spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyCluster })
+			f.steps(4)
+			f.status(true, vipB)
+		})
 	}
-	if err := f.step(); !apierrors.IsConflict(err) {
-		t.Fatalf("expected candidate publication conflict, got %v", err)
-	}
-	f.store.afterEnsure = nil
-	s := f.get()
-	s.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{IP: vipB.String()}}
-	if err := f.k.Status().Update(f.ctx, s); err != nil {
-		t.Fatal(err)
-	}
-	f.restart()
-	f.steps(4)
-	if f.store.lbs[vipA].uid == "" || !hasIngress(f.get(), vipA) || confirmedPublication(f.get(), vipB) {
-		t.Fatal("candidate with no local endpoints replaced A")
-	}
-	f.edit(func(s *corev1.Service) { s.Spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyCluster })
-	f.steps(4)
-	f.status(true, vipB)
 }
 
 func TestPartialPublicationSurvivesMetadataConflict(t *testing.T) {
@@ -167,6 +185,50 @@ func TestCommittedCandidateSurvivesClearedIngress(t *testing.T) {
 			f.status(true, vipC)
 			if reassigned && f.store.lbs[vipB].uid != "another-service" {
 				t.Fatal("retired another Service's LB")
+			}
+		})
+	}
+}
+
+func TestCommittedCandidateSurvivesRestoredOldIngress(t *testing.T) {
+	for _, tc := range []struct {
+		name                             string
+		keepB, reassignA, restoreBinding bool
+	}{
+		{"old address only", false, false, false},
+		{"both addresses", true, false, false},
+		{"reassigned old address", true, true, false},
+		{"old binding and old address", false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReconcileFixture(t)
+			f.steps(3)
+			oldBinding := f.get().Annotations[bindingKey]
+			f.request(vipB)
+			f.steps(2)
+			f.status(true, vipB)
+			s := f.get()
+			if !tc.keepB {
+				s.Status.LoadBalancer.Ingress = nil
+			}
+			s.Status.LoadBalancer.Ingress = append(s.Status.LoadBalancer.Ingress, corev1.LoadBalancerIngress{IP: vipA.String()})
+			if err := f.k.Status().Update(f.ctx, s); err != nil {
+				t.Fatal(err)
+			}
+			if tc.reassignA {
+				f.store.lbs[vipA] = storedLB{uid: "another-service"}
+			}
+			if tc.restoreBinding {
+				f.edit(func(s *corev1.Service) { s.Annotations[bindingKey] = oldBinding })
+			}
+			f.restart()
+			f.steps(4)
+			s = f.get()
+			if !confirmedPublication(s, vipB) || !hasIngress(s, vipB) || hasIngress(s, vipA) != tc.reassignA {
+				t.Fatalf("unexpected restored ingress %v", s.Status.LoadBalancer.Ingress)
+			}
+			if old, found := f.store.lbs[vipA]; found != tc.reassignA || found && old.uid != "another-service" {
+				t.Fatal("retirement did not respect current ownership")
 			}
 		})
 	}

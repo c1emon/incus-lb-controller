@@ -49,7 +49,7 @@ func (fb *familyBinding) reserve(s *corev1.Service, addr netip.Addr) {
 func (fb *familyBinding) externalCandidate(s *corev1.Service) bool {
 	// Our status write replaces Current and records the selected VIP in the
 	// same resourceVersion. Other writers can replace the whole ingress list.
-	return hasIngress(s, fb.Candidate) && (hasIngress(s, fb.Current) || !confirmedPublication(s, fb.Candidate))
+	return hasIngress(s, fb.Candidate) && !confirmedPublication(s, fb.Candidate)
 }
 
 func (b familyBinding) addresses() []netip.Addr {
@@ -105,7 +105,7 @@ func (r *Reconciler) loadBinding(s *corev1.Service) (*binding, error) {
 func (r *Reconciler) recoverPublishedFamily(ctx context.Context, s *corev1.Service, b *binding, family corev1.IPFamily) (bool, error) {
 	changed := false
 	if fb := b.Families[family]; fb != nil {
-		if !fb.PreexistingIngress && hasIngress(s, fb.Current) && hasIngress(s, fb.Candidate) {
+		if !fb.PreexistingIngress && hasIngress(s, fb.Current) && fb.externalCandidate(s) {
 			owned, err := r.Store.Owns(ctx, b.UID, fb.Candidate)
 			if err != nil {
 				return false, fmt.Errorf("check ownership of published candidate %s: %w", fb.Candidate, err)
@@ -123,45 +123,65 @@ func (r *Reconciler) recoverPublishedFamily(ctx context.Context, s *corev1.Servi
 			if err != nil {
 				return false, fmt.Errorf("check ownership of published retiring VIP %s: %w", fb.Retiring, err)
 			}
-			if owned {
+			if owned && !confirmedPublication(s, fb.Current) {
 				return false, fmt.Errorf("published VIP %s contradicts its retirement", fb.Retiring)
 			}
-			fb.externalRetiring = true
+			fb.externalRetiring = !owned
 		}
+	}
+	// The condition and ingress were committed in one status write. A later
+	// writer can restore old ingress even when the binding is also stale.
+	published := publicationRecords(s)[family]
+	before := b.Families[family]
+	if r.allowedAddress(published) && (before == nil || !slices.Contains(before.addresses(), published)) {
+		owned, err := r.Store.Owns(ctx, b.UID, published)
+		if err != nil {
+			return changed, fmt.Errorf("check ownership of published %s VIP %s: %w", family, published, err)
+		}
+		if owned {
+			recovered := &familyBinding{Current: published}
+			if before != nil {
+				for _, old := range before.addresses() {
+					owned, err := r.Store.Owns(ctx, b.UID, old)
+					if err != nil {
+						return changed, fmt.Errorf("check ownership of recorded %s VIP %s: %w", family, old, err)
+					}
+					if !owned {
+						continue
+					}
+					if recovered.Retiring.IsValid() {
+						return changed, fmt.Errorf("ambiguous retiring addresses for %s VIP %s", family, published)
+					}
+					recovered.Retiring = old
+				}
+			}
+			b.Families[family] = recovered
+			changed = true
+		}
+	}
+	fb := b.Families[family]
+	if fb == nil || !hasIngress(s, fb.Current) {
+		return changed, nil
 	}
 	for _, entry := range s.Status.LoadBalancer.Ingress {
 		addr := ingressAddr(entry)
-		if addressFamily(addr) != family || !r.allowedAddress(addr) {
-			continue
-		}
-		before := b.Families[family]
-		if before != nil && slices.Contains(before.addresses(), addr) {
+		if addressFamily(addr) != family || !r.allowedAddress(addr) || slices.Contains(fb.addresses(), addr) || addr == published {
 			continue
 		}
 		owned, err := r.Store.Owns(ctx, b.UID, addr)
 		if err != nil {
-			return changed, fmt.Errorf("check ownership of published %s VIP %s: %w", family, addr, err)
+			return changed, fmt.Errorf("check ownership of additional %s ingress %s: %w", family, addr, err)
 		}
 		if !owned {
 			continue
 		}
-		recovered := &familyBinding{Current: addr}
-		if before != nil {
-			for _, old := range before.addresses() {
-				owned, err := r.Store.Owns(ctx, b.UID, old)
-				if err != nil {
-					return changed, fmt.Errorf("check ownership of recorded %s VIP %s: %w", family, old, err)
-				}
-				if !owned {
-					continue
-				}
-				if hasIngress(s, old) || recovered.Retiring.IsValid() {
-					return changed, fmt.Errorf("ambiguous published or retiring addresses for %s VIP %s", family, addr)
-				}
-				recovered.Retiring = old
-			}
+		// The requested address can be an uncommitted candidate after a
+		// status conflict. Reconcile it again before accepting the switch.
+		request, _ := RequestedVIPs(s, r.Allowed)
+		if published != fb.Current || request[family] != addr || fb.Candidate.IsValid() || fb.Retiring.IsValid() {
+			return changed, fmt.Errorf("ambiguous owned ingress %s alongside current %s", addr, fb.Current)
 		}
-		b.Families[family] = recovered
+		fb.reserve(s, addr)
 		changed = true
 	}
 	return changed, nil
