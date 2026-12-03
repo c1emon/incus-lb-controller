@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -19,6 +20,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
+
+func TestMetricsBindAddress(t *testing.T) {
+	for input, want := range map[string]string{
+		"": "127.0.0.1:8080", "0": "0", ":9090": ":9090",
+	} {
+		if got := managerOptions(nil, "default", input).Metrics.BindAddress; got != want {
+			t.Errorf("bind address for %q = %q, want %q", input, got, want)
+		}
+	}
+}
 
 func TestMetricsListenerAndProbes(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
@@ -44,6 +55,7 @@ func TestMetricsListenerAndProbes(t *testing.T) {
 	if err := api.Create(t.Context(), svc); err != nil {
 		t.Fatal(err)
 	}
+	controllerName := "metrics_test_" + string(svc.UID)
 	for _, address := range []string{defaultMetricsAddress, "0"} {
 		t.Run(address, func(t *testing.T) {
 			opts := managerOptions([]string{"default"}, "default", address)
@@ -57,7 +69,7 @@ func TestMetricsListenerAndProbes(t *testing.T) {
 			}
 			if address != "0" {
 				var calls atomic.Int32
-				err = ctrl.NewControllerManagedBy(mgr).Named("metrics_test").For(&core.Service{}).
+				err = ctrl.NewControllerManagedBy(mgr).Named(controllerName).For(&core.Service{}).
 					Complete(reconcile.Func(func(_ context.Context, req ctrl.Request) (ctrl.Result, error) {
 						if req.Name == svc.Name && calls.Add(1) == 1 {
 							return ctrl.Result{}, errors.New("test reconcile failure")
@@ -103,7 +115,7 @@ func TestMetricsListenerAndProbes(t *testing.T) {
 			if address != "0" {
 				waitForText("http://127.0.0.1:8080/metrics",
 					"\nincus_lb_controller_incus_api_errors_total 0\n",
-					"\ncontroller_runtime_reconcile_errors_total{controller=\"metrics_test\"} 1\n")
+					fmt.Sprintf("\ncontroller_runtime_reconcile_errors_total{controller=%q} 1\n", controllerName))
 			} else if conn, err := net.DialTimeout("tcp", defaultMetricsAddress, time.Second); err == nil {
 				conn.Close()
 				t.Fatal("metrics listener still accepts connections with bind address 0")

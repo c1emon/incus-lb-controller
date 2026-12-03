@@ -126,6 +126,10 @@ func (r *cacheReadiness) check(*http.Request) error {
 }
 
 func managerOptions(watchNamespaces config.NamespaceScope, podNamespace, metricsAddress string) ctrl.Options {
+	// controller-runtime treats an empty bind address as a wildcard listener.
+	if metricsAddress == "" {
+		metricsAddress = defaultMetricsAddress
+	}
 	namespaces := make(map[string]cache.Config, len(watchNamespaces))
 	for _, namespace := range watchNamespaces {
 		namespaces[namespace] = cache.Config{}
