@@ -145,134 +145,68 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 	if leaving {
 		return ctrl.Result{}, newReconcilePass(r, s, b).cleanupExit(ctx)
 	}
-	var recovered bool
-	var lostPublications []netip.Addr
-	frozen := make(map[corev1.IPFamily]bool)
-	var recoveryErr error
-	if b != nil {
-		for _, f := range []corev1.IPFamily{corev1.IPv4Protocol, corev1.IPv6Protocol} {
-			// Recover into a copy so a failed family cannot checkpoint partial evidence.
-			original := b.Families[f]
-			if original != nil {
-				copy := *original
-				b.Families[f] = &copy
-			}
-			familyResult, familyErr := r.recoverPublishedFamily(ctx, s, b, f)
-			if familyResult.lostPublication.IsValid() {
-				lostPublications = append(lostPublications, familyResult.lostPublication)
-			}
-			if familyErr != nil {
-				if original == nil {
-					delete(b.Families, f)
-				} else {
-					b.Families[f] = original
-				}
-				frozen[f] = true
-				err = errors.Join(err, familyErr)
-			} else {
-				recovered = recovered || familyResult.changed
-			}
-		}
-	}
+	recovery := r.recoverBinding(ctx, s, b)
 	run := newReconcilePass(r, s, b)
-	for _, addr := range lostPublications {
+	for _, addr := range recovery.lostPublications {
 		run.tracked[addr] = true
 		run.forgetPublication(addressFamily(addr), addr)
 	}
 	requested, requestErr := RequestedVIPs(s, r.Allowed)
-	// A shared snapshot may predate a listener whose publication conflicted.
-	// Account for it before opening any unconfirmed target in that family.
-	needInventory := b != nil && (shutdown || recovered || err != nil || b.InventoryPending)
-	for f, want := range requested {
-		if run.acknowledged[f] != want {
-			needInventory = true
-			break
-		}
-	}
-	if b != nil && !needInventory {
-		observed, scanErr := r.Store.ObservedVIPs(ctx, b.UID)
-		if scanErr != nil {
-			r.warn(s, "InventoryScanFailed", scanErr.Error())
-			if requested != nil {
-				for f := range b.Families {
-					if !requested[f].IsValid() {
-						b.InventoryPending = true
-					}
-				}
-				for _, entry := range s.Status.LoadBalancer.Ingress {
-					addr := ingressAddr(entry)
-					if r.allowedAddress(addr) && !requested[addressFamily(addr)].IsValid() {
-						b.InventoryPending = true
-					}
-				}
-			}
-			if !b.InventoryPending {
-				run.inputReason, run.inputMessage = "OwnershipUnknown", scanErr.Error()
-			}
-		} else {
-			for _, addr := range observed {
-				fb := b.Families[addressFamily(addr)]
-				if r.allowedAddress(addr) && (fb == nil || !slices.Contains(fb.addresses(), addr)) {
-					b.InventoryPending = true
-					break
-				}
-			}
-		}
-	}
-	if b != nil && (needInventory || b.InventoryPending) {
+	var recoveryErr error // Report the failed family after advancing a healthy sibling.
+	if run.needsFreshInventory(ctx, requested, shutdown || recovery.changed || recovery.err != nil) {
 		inventoryErr := run.discoverUnrecorded(ctx)
-		if inventoryErr == nil && err == nil {
+		var blockingErr error
+		if inventoryErr == nil && recovery.err == nil {
 			b.InventoryPending = len(run.unrecorded) != 0
-		}
-		if err != nil || inventoryErr != nil {
+		} else {
+			familyErr := recovery.err
 			advanceHealthy := false
 			for _, f := range []corev1.IPFamily{corev1.IPv4Protocol, corev1.IPv6Protocol} {
 				if requested != nil && !requested[f].IsValid() {
-					// Retirement needs no current/candidate choice. Preserve the
-					// checkpoint until every family's recovery is conclusive.
-					err = errors.Join(err, run.cleanupRemovedFamily(ctx, f, inventoryErr == nil))
+					// A removed family has no switch to reconstruct.
+					familyErr = errors.Join(familyErr, run.cleanupRemovedFamily(ctx, f, inventoryErr == nil))
 					continue
 				}
-				if !frozen[f] && (requested[f].IsValid() || b.Families[f] != nil) {
+				if !recovery.frozen[f] && (requested[f].IsValid() || b.Families[f] != nil) {
 					advanceHealthy = true
 				}
 			}
 			if advanceHealthy && inventoryErr == nil && !shutdown {
-				run.frozen = frozen
-				recoveryErr = errors.Join(errOwnership, err)
-				err = nil
+				run.frozen = recovery.frozen
+				recoveryErr = errors.Join(errOwnership, familyErr)
+			} else {
+				blockingErr = errors.Join(familyErr, inventoryErr)
 			}
 		}
-		err = errors.Join(err, inventoryErr)
 		var checkpointErr error
-		checkpointPending := recovered && err != nil
-		if recovered && !checkpointPending {
+		checkpointPending := recovery.changed && blockingErr != nil
+		if recovery.changed && !checkpointPending {
 			_, checkpointErr = run.saveBinding(ctx)
-			err = errors.Join(err, checkpointErr)
+			blockingErr = errors.Join(blockingErr, checkpointErr)
 		}
-		if (err != nil || recovered) && shutdown {
-			err = errors.Join(err, run.disableForRecovery(ctx))
+		if (blockingErr != nil || recovery.changed) && shutdown {
+			blockingErr = errors.Join(blockingErr, run.disableForRecovery(ctx))
 		} else if inventoryErr != nil {
 			run.request = requested
-			run.frozen = frozen
+			run.frozen = recovery.frozen
 			for _, addr := range run.unrecorded {
 				// An out-of-scope object can invalidate an otherwise readable
 				// inventory. Keep verified in-scope extras reserved and closed.
 				f := addressFamily(addr)
-				if !frozen[f] && !confirmedPublication(s, addr) {
-					err = errors.Join(err, run.disableAddress(ctx, f, addr))
+				if !recovery.frozen[f] && !confirmedPublication(s, addr) {
+					blockingErr = errors.Join(blockingErr, run.disableAddress(ctx, f, addr))
 				}
 			}
-			err = errors.Join(err, run.reconcileFamilies(ctx, true))
+			blockingErr = errors.Join(blockingErr, run.reconcileFamilies(ctx, true))
 		}
 		if checkpointErr == nil {
-			err = errors.Join(err, run.withdrawLostPublications(ctx, checkpointPending, frozen))
+			blockingErr = errors.Join(blockingErr, run.withdrawLostPublications(ctx, checkpointPending, recovery.frozen))
 		}
-		if err != nil {
-			r.warn(s, "BindingRecoveryFailed", err.Error())
-			return ctrl.Result{}, errors.Join(errOwnership, err)
+		if blockingErr != nil {
+			r.warn(s, "BindingRecoveryFailed", blockingErr.Error())
+			return ctrl.Result{}, errors.Join(errOwnership, blockingErr)
 		}
-		if recovered {
+		if recovery.changed {
 			return ctrl.Result{RequeueAfter: time.Millisecond}, recoveryErr
 		}
 	}
