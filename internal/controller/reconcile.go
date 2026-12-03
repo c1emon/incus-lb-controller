@@ -207,11 +207,16 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 				if frozen[f] {
 					continue
 				}
-				// Keep the last binding as a finalizer checkpoint while the
-				// sibling's unrecorded ownership is unresolved.
 				if requested[f].IsValid() || b.Families[f] != nil && (requested == nil || len(b.Families) > 1) {
 					run.frozen = frozen
 					break
+				}
+				if fb := b.Families[f]; fb != nil {
+					// The removed family's slots are the last finalizer checkpoint
+					// for its unresolved sibling. Retire the VIPs independently.
+					for _, addr := range fb.addresses() {
+						err = errors.Join(err, run.retire(ctx, f, addr))
+					}
 				}
 			}
 			if run.frozen != nil {
@@ -311,6 +316,12 @@ func newReconcilePass(r *Reconciler, s *corev1.Service, b *binding) *reconcilePa
 				p.acknowledged[f] = addr
 			}
 			for _, addr := range fb.addresses() {
+				// A shared status writer can add Current again after its
+				// publication was withdrawn. Reclaim that entry only after
+				// a successful reconciliation of the Incus object.
+				if addr == fb.Current && hasIngress(s, addr) && records[f] != addr {
+					continue
+				}
 				if addr == fb.Candidate && fb.externalCandidate(s) || addr == fb.Retiring && fb.externalRetiring {
 					continue
 				}

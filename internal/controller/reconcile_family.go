@@ -146,6 +146,7 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 				result = errors.Join(result, err)
 			} else {
 				p.published[f] = fb.Current
+				p.tracked[fb.Current] = true
 			}
 		}
 		// A replacement for a superseded reservation is persisted by finish

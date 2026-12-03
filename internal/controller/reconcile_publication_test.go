@@ -2,14 +2,74 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"strings"
 	"testing"
 
+	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+type unavailableNodeList struct{ client.Client }
+
+func (c unavailableNodeList) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, nodes := list.(*corev1.NodeList); nodes {
+		return context.DeadlineExceeded
+	}
+	return c.Client.List(ctx, list, opts...)
+}
+
+func TestWithdrawnCurrentPreservesNewSharedIngress(t *testing.T) {
+	f := newReconcileFixture(t)
+	f.steps(4)
+	stale := f.get().Annotations[bindingKey]
+	f.request(vipB)
+	f.steps(2)
+	f.status(true, vipB)
+	f.edit(func(s *corev1.Service) { s.Annotations[bindingKey] = stale })
+	owned := f.store.lbs[vipB]
+	foreign := owned
+	foreign.uid = "new-owner"
+	f.store.lbs[vipB] = foreign
+	f.steps(1)
+	f.status(false)
+
+	s := f.get()
+	shared := corev1.LoadBalancerIngress{IP: vipB.String(), Hostname: "shared.example"}
+	s.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{shared}
+	if err := f.k.Status().Update(f.ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	checkShared := func(wantErr error) {
+		t.Helper()
+		if err := f.step(); !errors.Is(err, wantErr) {
+			t.Fatalf("expected %v, got %v", wantErr, err)
+		}
+		s := f.get()
+		entries := s.Status.LoadBalancer.Ingress
+		if len(entries) != 1 || entries[0].IP != shared.IP || entries[0].Hostname != shared.Hostname || entries[0].IPMode != nil ||
+			confirmedPublication(s, vipB) || meta.IsStatusConditionTrue(s.Status.Conditions, requestCondition) {
+			t.Fatalf("claimed or changed shared ingress: %+v", s.Status)
+		}
+	}
+	f.store.subnetErr = context.DeadlineExceeded
+	checkShared(context.DeadlineExceeded)
+	f.store.subnetErr = nil
+	f.r.Client = unavailableNodeList{f.k}
+	checkShared(context.DeadlineExceeded)
+	f.r.Client = f.k
+	checkShared(incus.ErrConflict)
+	if f.store.lbs[vipB].uid != foreign.uid {
+		t.Fatal("changed the foreign Incus owner")
+	}
+	f.store.lbs[vipB] = owned
+	f.steps(1)
+	f.status(true, vipB)
+}
 
 func TestExternalReplacementCannotCommitCandidate(t *testing.T) {
 	for _, legacy := range []bool{false, true} {
