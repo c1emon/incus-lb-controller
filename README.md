@@ -38,8 +38,13 @@ For both policies, an ingress node must match the configured labels, be Ready an
 Run these commands from the repository root with `kubectl` pointed at your cluster. The example uses namespaces `incus-lb-system` and `lb-test`. Create them if needed.
 
 - Reserve an IPv4 VIP on a subnet routed to your Incus OVN network. Choose an ingress node whose NodePort is reachable from that network.
-- Edit [the controller configuration](config/manager/config.yaml). Set the Incus HTTPS endpoint, project and OVN network. Set `services.allowedVIPCIDRs` to the reserved range and keep `services.watchNamespaces: [lb-test]` for this example.
+- Choose the installation scope below. Set the Incus HTTPS endpoint, project, OVN network, reserved VIP CIDRs and ingress node selector in the configuration file for that scope.
 - Prepare a project-scoped Incus client certificate with access to manage load balancers and read the network and its forwards. See the [operations guide](docs/operations.md) for the required permissions and certificate setup.
+
+| Scope | Configuration | Set in your shell |
+| --- | --- | --- |
+| Selected namespaces | Edit [the restricted configuration](config/manager/config.yaml). Keep `services.watchNamespaces: [lb-test]` for this example. To add namespaces, list them and include a copy of the [application RoleBinding](config/rbac/restricted/binding.yaml) in each one. | `INSTALL_DIR=config/default` |
+| Cluster-wide | Edit [the cluster-wide configuration](config/cluster-wide/config.yaml). An empty or omitted `services.watchNamespaces` includes namespaces created after startup. The install grants cluster-wide application access. | `INSTALL_DIR=config/cluster-wide` |
 
 ### 2. Deploy the controller
 
@@ -57,11 +62,12 @@ kubectl -n incus-lb-system create secret generic incus-lb-controller-tls \
   --from-file=ca.crt=/path/to/ca.crt \
   --from-file=tls.crt=/path/to/tls.crt \
   --from-file=tls.key=/path/to/tls.key
-kubectl apply -k config/default
+kubectl kustomize "${INSTALL_DIR:?choose the installation scope in step 1}"
+kubectl apply -k "$INSTALL_DIR"
 kubectl -n incus-lb-system rollout status deployment/incus-lb-controller
 ```
 
-The default install grants application access in `lb-test`. To share the same OVN network with more namespaces, list them in `services.watchNamespaces` and install the application RoleBinding in each. For cluster-wide access, edit [the cluster-wide configuration](config/cluster-wide/config.yaml) and deploy with `kubectl apply -k config/cluster-wide`. An empty or omitted list includes namespaces created after startup. All watched Services contend for the same VIPs. A waiting Service can take over once the owner releases its VIP.
+All watched Services share the same VIP pool. A waiting Service can take over once the owner releases its VIP. When switching an existing installation between modes, copy its current configuration into the destination mode’s config file before changing the namespace list. Follow the cleanup and RBAC steps in the [operations guide](docs/operations.md#变更范围与故障恢复).
 
 ### 3. Expose an application
 
