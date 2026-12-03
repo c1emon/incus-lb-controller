@@ -30,6 +30,7 @@ type apiDouble struct {
 	staleTag               bool
 	createFailure          int
 	readAfterCreateFailure int
+	deleteFailure          int
 	gets                   int
 	untrusted              bool
 	extensions             []string
@@ -177,6 +178,10 @@ func (f *apiDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			send(200, nil)
 		case "DELETE":
+			if f.deleteFailure != 0 {
+				send(f.deleteFailure, nil)
+				return
+			}
 			f.object = nil
 			f.deletes++
 			if f.loseResponseFor == http.MethodDelete {

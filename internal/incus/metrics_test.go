@@ -64,3 +64,57 @@ func TestRequestErrorCounter(t *testing.T) {
 	}
 	wantDelta(7)
 }
+
+func TestNotFoundCounterUsesOperationOutcome(t *testing.T) {
+	f, server, cert := testAPI(t)
+	ctx := t.Context()
+	c, err := New(ctx, server.URL, "test-project", "ovn-test", cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := Reservation{Owner: testOwner("owner"), VIP: netip.MustParseAddr("192.0.2.17")}
+	before := testutil.ToFloat64(apiErrors)
+	checkDelta := func(want float64) {
+		t.Helper()
+		current := testutil.ToFloat64(apiErrors)
+		if got := current - before; got != want {
+			t.Fatalf("API error counter increased by %v, want %v", got, want)
+		}
+		before = current
+	}
+
+	if owned, err := c.OwnsReservation(ctx, res); owned || err != nil {
+		t.Fatalf("absent reservation: owned=%v err=%v", owned, err)
+	}
+	if err := c.DisableReservation(ctx, res); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("disable absent reservation: %v", err)
+	}
+	if err := c.DeleteReservation(ctx, res); err != nil {
+		t.Fatal(err)
+	}
+	checkDelta(0)
+
+	if err := c.UpdateReservation(ctx, res, Rules{}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("update absent reservation: %v", err)
+	}
+	checkDelta(1)
+
+	f.readAfterCreateFailure = http.StatusNotFound
+	if err := c.EnsureReservation(ctx, res, Rules{}); !errors.Is(err, ErrNotFound) || f.posts != 1 {
+		t.Fatalf("post-create verification: posts=%d err=%v", f.posts, err)
+	}
+	checkDelta(1)
+
+	f.readAfterCreateFailure = 0
+	f.deleteFailure = http.StatusNotFound
+	if err := c.DeleteReservation(ctx, res); err == nil {
+		t.Fatal("expected deletion failure while the owned reservation still exists")
+	}
+	checkDelta(1)
+
+	f.hideNetworkOnVIPRead = true
+	if owned, err := c.OwnsReservation(ctx, res); owned || err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatalf("inaccessible network: owned=%v err=%v", owned, err)
+	}
+	checkDelta(2)
+}
