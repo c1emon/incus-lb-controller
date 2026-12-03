@@ -77,3 +77,15 @@
 额外从 edge-b 自身直连同一测试 Service，IPv4 返回 HTTP 200，IPv6 TCP 握手超时。同步抓包期间，OPNsense 的 vlan0030 收到这次 IPv6 连接的 4 个 SYN，pflog0 对同一四元组记录 4 次入站阻断，命中 PF 的 IPv6 默认拒绝规则。此时 IPv6 VIP 的 /128 路由仍在，worker-02 未收到对应请求，LAN 来源仍能访问 IPv6 VIP。edge-b 的控制面 mTLS 透传在本轮正常工作。验收未调整 OPNsense 放行策略。
 
 清场后 sea-node-net 的 LB 数为 0，三个测试前缀的精确路径数均为 0。两个测试 namespace、集群级 RBAC、节点标签、客户端信任项、本轮镜像、edge-b 临时监听与回程规则均已清理。5 个节点全部 Ready，原有 IPv4、IPv6 API VIP 的 /readyz 均返回 ok。
+
+### 2026-12-03 sea 最终复验（1d950f7）
+
+两台 worker 各运行一个从 `1d950f7` 构建的 linux/amd64 副本，经 edge-b 临时 mTLS 透传访问 Incus。使用上述 A、B 和 IPv6 VIP，从 LAN 新建 TCP 连接验证后端，在 OPNsense 读取精确路由。测试前 5 个节点均 Ready，sea-node-net 无 LB，三个测试前缀均未宣告。
+
+- **损坏绑定时的关停与归属隔离。** 测试 Service 已通过 A、IPv6 转发，另一 Service 通过 B 转发。将测试 Service 的绑定改为无效的 `{}`，同时设置非空来源网段。A 和 IPv6 的自有 LB 均保留，监听与后端清零，两个前缀撤告。Service 保留 finalizer 并报告 `OwnershipUnknown`。另一 Service 的 B 仍有 3 条有效路径，返回 echo-02。恢复原绑定并解除限制后，两族路由与回显恢复。此次验证数据面及归属结果，本地定向测试另核对 Store 调用次数，现场未统计 HTTP 请求数。
+- **按族撤告与主备换址。** 删除 IPv6 EndpointSlice 后，双栈 Proxy ingress 保留，IPv6 /128 从 3 条有效路径降至 0，IPv4 仍返回 echo-01。恢复切片后 IPv6 路由与回显恢复。B 被占用时发起 A→B 换址并删除 leader Pod，原备用副本接管后完成换址，A 撤告，B 发布并返回 echo-01。换址窗口内 88 次 IPv6 新连接全部返回 echo-02。
+- **旧检查点、缩族和跨 Service 接管。** 暂停两副本，构造仅记 candidate=A 的 IPv4 检查点并清除 IPv4 发布证据，确认 Incus 上 B 仍在转发。恢复后 B 退役，A 和 IPv6 均发布且可达。在来源限制生效时缩为单栈，IPv6 LB 被清理，解除限制后 A 恢复。另一 Service 申请 A 时先报告 VIPConflict，同时独立发布 IPv6。删除原持有者后，A 的 Incus UID 与等待方一致，LAN 回显由 echo-01 变为 echo-02，等待方两项 Condition 均为 True。
+
+首轮为占位 Service 开通 B 的监听后，首次 LAN 请求在 3 秒内未收到响应。当时尚未采样 B 的精确路由。随后确认 /32 已有 3 条有效路径，复测返回 echo-02；本次观测无法单独判定首次超时的原因。
+
+清场后 sea-node-net 的 LB 数和三个测试前缀的精确路径数均为 0。两个测试 namespace、集群 RBAC、节点标签、两台 worker 和本机的测试镜像、edge-b 临时监听与回程规则、临时证书及 Incus 信任项均已清理。原有 IPv4 和 IPv6 API VIP 的 /readyz 均返回 ok，5 个节点全部 Ready。本轮只读查询 OPNsense 路由。
