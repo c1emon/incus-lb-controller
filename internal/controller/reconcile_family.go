@@ -44,7 +44,7 @@ func (p *reconcilePass) prepareFamilies(allowReservation bool) {
 	}
 }
 
-func (p *reconcilePass) reconcileFamilies(ctx context.Context) error {
+func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly bool) error {
 	var nodes corev1.NodeList
 	var endpoints discoveryv1.EndpointSliceList
 	subnets, subnetErr := p.Store.Subnets(ctx)
@@ -56,12 +56,34 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context) error {
 		readErr = p.Client.List(ctx, &endpoints, client.InNamespace(p.s.Namespace), client.MatchingLabels{discoveryv1.LabelServiceName: p.s.Name})
 	}
 	var result error
+	records := publicationRecords(p.s)
 	for f, fb := range p.b.Families {
-		if p.frozen[f] {
+		want := p.request[f]
+		removed := p.request != nil && !want.IsValid()
+		if p.frozen[f] && !(publishedOnly && removed) {
 			continue
 		}
-		want := p.request[f]
-		if p.request != nil && !want.IsValid() {
+		if publishedOnly {
+			// Keep the durable slots intact while inventory is incomplete. The
+			// status commit may already have switched to an unrotated candidate.
+			current := fb.Current
+			if published := records[f]; published.IsValid() {
+				current = published
+			}
+			if removed || current != fb.Current && current != fb.Candidate {
+				current = netip.Addr{}
+			}
+			for _, addr := range fb.addresses() {
+				if addr != current {
+					result = errors.Join(result, p.disableAddress(ctx, f, addr))
+				}
+			}
+			if !current.IsValid() {
+				continue
+			}
+			fb = &familyBinding{Current: current}
+		}
+		if removed {
 			result = errors.Join(result, p.removeFamily(ctx, f, fb))
 			continue
 		}
@@ -110,7 +132,7 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context) error {
 			p.warn(p.s, "NodeAddressMismatch", fmt.Sprintf("%s VIP %s: %s", f, address, warning))
 		}
 		if fb.Current.IsValid() {
-			if err := p.ensure(ctx, f, fb.Current, rules); err != nil {
+			if err := p.ensure(ctx, f, fb.Current, rules, !publishedOnly); err != nil {
 				result = errors.Join(result, err)
 			} else {
 				p.published[f] = fb.Current
@@ -119,7 +141,7 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context) error {
 		// A replacement for a superseded reservation is persisted by finish
 		// before the next pass can open it.
 		if !p.blockCandidate[f] && !retired.IsValid() && fb.Candidate.IsValid() && fb.Candidate == want {
-			if err := p.ensure(ctx, f, fb.Candidate, rules); err != nil {
+			if err := p.ensure(ctx, f, fb.Candidate, rules, true); err != nil {
 				result = errors.Join(result, err)
 			} else if !fb.Current.IsValid() || len(rules.Ports) > 0 {
 				p.published[f] = fb.Candidate
@@ -131,9 +153,9 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context) error {
 	return result
 }
 
-func (p *reconcilePass) ensure(ctx context.Context, f corev1.IPFamily, addr netip.Addr, rules incus.Rules) error {
+func (p *reconcilePass) ensure(ctx context.Context, f corev1.IPFamily, addr netip.Addr, rules incus.Rules, allowCreate bool) error {
 	var err error
-	if p.request[f] == addr {
+	if allowCreate && p.request[f] == addr {
 		owner := incus.ServiceOwner{DeploymentUID: p.DeploymentUID, Namespace: p.s.Namespace, Name: p.s.Name, UID: p.b.UID}
 		err = p.Store.Ensure(ctx, owner, addr, rules)
 	} else {

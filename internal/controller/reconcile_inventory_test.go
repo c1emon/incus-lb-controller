@@ -2,14 +2,132 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/netip"
 	"slices"
 	"testing"
 
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
+
+func TestInventoryFailureMaintainsPublishedListeners(t *testing.T) {
+	f := newReconcileFixture(t)
+	f.edit(func(s *corev1.Service) {
+		s.Spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyLocal
+		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
+		s.Annotations[VIPsAnnotation] += "," + vip6.String()
+	})
+	ep := desiredTestSlice(discoveryv1.AddressTypeIPv6, "http", "worker")
+	ep.Name = "web-v6"
+	if err := f.k.Create(f.ctx, &ep); err != nil {
+		t.Fatal(err)
+	}
+	f.steps(4)
+	f.store.lbs[vipC] = f.store.lbs[vipA]
+	f.store.deleteFailure = vipC
+	if f.step() == nil {
+		t.Fatal("expected pending IPv4 cleanup")
+	}
+	checkpoint := f.get().Annotations[bindingKey]
+	if len(f.store.lbs[vip6].rules.Ports) == 0 {
+		t.Fatal("missing initial IPv6 listener")
+	}
+	if err := f.k.Delete(f.ctx, &ep); err != nil {
+		t.Fatal(err)
+	}
+	f.r.Store = inventoryReadFailure{f.store}
+	checkPending := func() {
+		t.Helper()
+		if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected inventory failure, got %v", err)
+		}
+		if s := f.get(); s.Annotations[bindingKey] != checkpoint || !slices.Contains(s.Finalizers, Finalizer) {
+			t.Fatal("lost recovery checkpoint")
+		}
+	}
+	checkPending()
+	if rules := f.store.lbs[vip6].rules; len(rules.Ports)+len(rules.Backends) != 0 {
+		t.Fatal("last IPv6 endpoint disappeared but forwarding continued")
+	}
+	f.edit(func(s *corev1.Service) {
+		s.Spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyCluster
+	})
+	checkPending()
+	if len(f.store.lbs[vip6].rules.Ports) == 0 {
+		t.Fatal("existing listener did not resume after policy change")
+	}
+	f.edit(func(s *corev1.Service) {
+		s.Spec.IPFamilies = s.Spec.IPFamilies[:1]
+		s.Annotations[VIPsAnnotation] = vipA.String()
+	})
+	delete(f.store.lbs, vipA)
+	checkPending()
+	if lb, ok := f.store.lbs[vip6]; !ok || len(lb.rules.Ports)+len(lb.rules.Backends) != 0 {
+		t.Fatal("removed family's address must stay reserved and closed")
+	}
+	if _, ok := f.store.lbs[vipA]; ok {
+		t.Fatal("recreated missing IPv4 listener before inventory recovered")
+	}
+	f.r.Store = f.store
+	f.store.deleteFailure = netip.Addr{}
+	f.steps(4)
+	f.status(true, vipA)
+	if len(f.store.lbs) != 1 {
+		t.Fatal("did not finish deferred cleanup")
+	}
+}
+
+func TestInventoryFailureDuringVIPSwitch(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		steps              int
+		published, standby netip.Addr
+	}{
+		{"unpublished candidate", 1, vipA, vipB},
+		{"published candidate", 2, vipB, vipA},
+		{"retiring old VIP", 3, vipB, vipA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReconcileFixture(t)
+			f.steps(4)
+			f.request(vipB)
+			f.steps(tc.steps)
+			// Restore a pending inventory checkpoint during the switch.
+			f.edit(func(s *corev1.Service) {
+				b, err := f.r.loadBinding(s)
+				if err != nil {
+					t.Fatal(err)
+				}
+				b.InventoryPending = true
+				raw, err := json.Marshal(b)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.Annotations[bindingKey] = string(raw)
+				s.Spec.Ports[0].NodePort = 31123
+			})
+			checkpoint := f.get().Annotations[bindingKey]
+			f.store.lbs[tc.standby] = f.store.lbs[tc.published]
+			f.r.Store = inventoryReadFailure{f.store}
+			if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("expected inventory failure, got %v", err)
+			}
+			if got := f.store.lbs[tc.published].rules.Backends; len(got) != 1 || got[0].TargetPort != "31123" {
+				t.Fatalf("published VIP did not update: %v", got)
+			}
+			if lb, ok := f.store.lbs[tc.standby]; !ok || len(lb.rules.Ports)+len(lb.rules.Backends) != 0 {
+				t.Fatal("other slot did not remain reserved and closed")
+			}
+			if s := f.get(); s.Annotations[bindingKey] != checkpoint || !confirmedPublication(s, tc.published) {
+				t.Fatal("switch checkpoint changed during inventory failure")
+			}
+		})
+	}
+}
 
 func TestRotationConflictStopsListeners(t *testing.T) {
 	f := newReconcileFixture(t)

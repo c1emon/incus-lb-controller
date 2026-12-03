@@ -228,6 +228,18 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		}
 		if (err != nil || recovered) && shutdown {
 			err = errors.Join(err, run.disableForRecovery(ctx))
+		} else if inventoryErr != nil {
+			run.request, _ = RequestedVIPs(s, r.Allowed)
+			run.frozen = frozen
+			for _, addr := range run.unrecorded {
+				// An out-of-scope object can invalidate an otherwise readable
+				// inventory. Keep verified in-scope extras reserved and closed.
+				f := addressFamily(addr)
+				if !frozen[f] && !confirmedPublication(s, addr) {
+					err = errors.Join(err, run.disableAddress(ctx, f, addr))
+				}
+			}
+			err = errors.Join(err, run.reconcileFamilies(ctx, true))
 		}
 		if err != nil {
 			r.warn(s, "BindingRecoveryFailed", err.Error())
@@ -269,7 +281,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 	if restricted || portErr != nil {
 		return run.finish(ctx, errors.Join(unrecordedErr, run.disable(ctx)))
 	}
-	return run.finish(ctx, errors.Join(recoveryErr, unrecordedErr, run.reconcileFamilies(ctx)))
+	return run.finish(ctx, errors.Join(recoveryErr, unrecordedErr, run.reconcileFamilies(ctx, false)))
 }
 
 type reconcilePass struct {
