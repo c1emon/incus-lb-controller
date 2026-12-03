@@ -10,12 +10,15 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 )
 
 const (
 	Finalizer        = "incus-lb-controller.io/cleanup"
 	bindingKey       = "incus-lb-controller.io/binding"
 	requestCondition = "incus-lb-controller.io/IPRequestSatisfied"
+	pendingMessage   = "Requested VIPs are not all published"
+	satisfiedMessage = "All requested VIPs are published"
 )
 
 type binding struct {
@@ -45,9 +48,28 @@ func (fb *familyBinding) reserve(s *corev1.Service, addr netip.Addr) {
 }
 
 func (fb *familyBinding) externalCandidate(s *corev1.Service) bool {
-	// Older bindings did not record preexisting ingress. Our own publication
-	// replaces Current atomically, so the two entries cannot acknowledge a switch.
-	return hasIngress(s, fb.Candidate) && (fb.PreexistingIngress || hasIngress(s, fb.Current))
+	// Our status write replaces Current and records the selected VIP in the
+	// same resourceVersion. Other writers can replace the whole ingress list.
+	return hasIngress(s, fb.Candidate) && (hasIngress(s, fb.Current) || !confirmedPublication(s, fb.Candidate))
+}
+
+func publicationLine(addr netip.Addr) string {
+	return fmt.Sprintf("Published %s VIP: %s", addressFamily(addr), addr)
+}
+
+// Only an exact per-family record from this controller's condition acknowledges
+// a candidate. Legacy status has no record and is reconciled against Incus again.
+func confirmedPublication(s *corev1.Service, addr netip.Addr) bool {
+	condition := meta.FindStatusCondition(s.Status.Conditions, requestCondition)
+	if condition == nil {
+		return false
+	}
+	header, records, found := strings.Cut(condition.Message, "\n")
+	if !found || !((condition.Reason == "Satisfied" && header == satisfiedMessage) ||
+		(condition.Reason == "RequestPending" && header == pendingMessage)) {
+		return false
+	}
+	return slices.Contains(strings.Split(records, "\n"), publicationLine(addr))
 }
 
 func (b familyBinding) addresses() []netip.Addr {
@@ -108,7 +130,7 @@ func (r *Reconciler) recoverPublished(ctx context.Context, s *corev1.Service, b 
 			if err != nil {
 				return false, fmt.Errorf("check ownership of published candidate %s: %w", fb.Candidate, err)
 			}
-			if owned {
+			if owned && !confirmedPublication(s, fb.Current) {
 				return false, fmt.Errorf("ambiguous published candidate %s alongside current %s", fb.Candidate, fb.Current)
 			}
 			// Checkpoint the origin of this overlapping status entry so it

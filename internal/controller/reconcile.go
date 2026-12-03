@@ -458,11 +458,19 @@ func (p *reconcilePass) finish(ctx context.Context, workErr error, leaving bool)
 		for f, want := range p.request {
 			ok = ok && p.published[f] == want
 		}
-		condition := metav1.Condition{Type: requestCondition, ObservedGeneration: s.Generation, Status: metav1.ConditionFalse, Reason: "RequestPending", Message: "Requested VIPs are not all published"}
+		condition := metav1.Condition{Type: requestCondition, ObservedGeneration: s.Generation, Status: metav1.ConditionFalse, Reason: "RequestPending", Message: pendingMessage}
 		if ok {
 			condition.Status = metav1.ConditionTrue
 			condition.Reason = "Satisfied"
-			condition.Message = "All requested VIPs are published"
+			condition.Message = satisfiedMessage
+		}
+		// Record only our selected addresses, excluding preserved foreign ingress.
+		// The status subresource commits these records together with ingress, even
+		// when the next metadata checkpoint conflicts or the leader exits.
+		for _, f := range order {
+			if addr := p.published[f]; addr.IsValid() {
+				condition.Message += "\n" + publicationLine(addr)
+			}
 		}
 		meta.SetStatusCondition(&s.Status.Conditions, condition)
 	}
