@@ -2,13 +2,9 @@
 
 One controller deployment can serve selected application namespaces or the entire Kubernetes cluster on one Incus OVN network. All watched Services share the configured VIP ranges.
 
-## Next milestone
+## Completed milestone — controller image publication
 
-### Publish the controller image
-
-When a maintainer pushes a release tag such as `v1.2.3`, a GitHub Actions workflow should test that revision and, on success, publish a single image with that tag to GitHub Container Registry (GHCR) for `linux/amd64` and `linux/arm64`.
-
-The README quick start should use the published image with the deployment files from the matching repository tag. Show operators how to select `config/default` or `config/cluster-wide`, supply their Incus configuration and TLS Secret, set the published image reference, and apply the selected directory with `kubectl apply -k`. Following these steps on a node that has never cached the image should bring the controller to Ready. Keep local image builds in the development instructions.
+GitHub Actions tested `v0.1.1` and published a single GHCR image tag for `linux/amd64` and `linux/arm64`. On the sea cluster, an amd64 node pulled the image with an empty controller image cache, and the controller reached Ready using the restricted manifests from the same tag. [Release verification](../openspec/changes/archive/2026-12-04-publish-controller-image/tasks.md#workflow-follow-up)
 
 ## When a second OVN network is needed
 

@@ -35,10 +35,11 @@ For both policies, an ingress node must match the configured labels, be Ready an
 
 ### 1. Prepare the environment
 
-Set `RELEASE_TAG` to a published version of the GHCR image (in the form `vMAJOR.MINOR.PATCH`). Clone the matching tag and print the image reference you will use in step 2.
+This example uses the published `v0.1.1` image. To install another published version, change `RELEASE_TAG` below. The commands clone the matching deployment files and print the image reference for step 2.
 
 ```sh
-git clone --branch "${RELEASE_TAG:?set RELEASE_TAG to a published version}" --depth 1 https://github.com/c1emon/incus-lb-controller.git
+RELEASE_TAG=v0.1.1
+git clone --branch "$RELEASE_TAG" --depth 1 https://github.com/c1emon/incus-lb-controller.git
 cd incus-lb-controller
 echo "ghcr.io/c1emon/incus-lb-controller:${RELEASE_TAG}"
 ```
