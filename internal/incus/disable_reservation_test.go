@@ -38,3 +38,37 @@ func TestOwnsReservationNeedsFullIdentity(t *testing.T) {
 		t.Fatalf("incomplete identity: owned=%v err=%v", owned, err)
 	}
 }
+
+func TestRecoveredReservationWritesCheckFullIdentity(t *testing.T) {
+	c, server, vip, rules := activeLBForRetry(t)
+	res := Reservation{Owner: testOwner("owner"), VIP: vip}
+	operations := []struct {
+		name string
+		run  func() error
+	}{
+		{"ensure", func() error { return c.EnsureReservation(t.Context(), res, Rules{}) }},
+		{"update", func() error { return c.UpdateReservation(t.Context(), res, Rules{}) }},
+		{"disable", func() error { return c.DisableReservation(t.Context(), res) }},
+		{"delete", func() error { return c.DeleteReservation(t.Context(), res) }},
+	}
+	for _, marker := range []string{"foreign-deployment", ""} {
+		server.object.Config[deploymentKey] = marker
+		before := server.puts
+		for _, op := range operations {
+			err := op.run()
+			switch {
+			case marker == "" && (err == nil || errors.Is(err, ErrConflict)):
+				t.Errorf("%s treated incomplete identity as resolved: %v", op.name, err)
+			case marker != "" && op.name != "delete" && !errors.Is(err, ErrConflict):
+				t.Errorf("%s did not reject another deployment: %v", op.name, err)
+			}
+			if server.puts != before || server.deletes != 0 {
+				t.Fatalf("%s modified reservation with marker %q", op.name, marker)
+			}
+		}
+	}
+	server.object = nil
+	if err := c.EnsureReservation(t.Context(), res, rules); err != nil || server.object == nil || reservationOwner(server.object) != res.Owner || len(server.object.Ports) == 0 {
+		t.Fatalf("create strictly owned reservation: %v", err)
+	}
+}

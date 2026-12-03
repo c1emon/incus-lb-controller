@@ -51,6 +51,12 @@ func (m *testLBStore) Reservations(context.Context, string, string) ([]incus.Res
 func (m *testLBStore) OwnsReservation(context.Context, incus.Reservation) (bool, error) {
 	return false, errors.New("unexpected scoped ownership lookup")
 }
+func (m *testLBStore) EnsureReservation(context.Context, incus.Reservation, incus.Rules) error {
+	return errors.New("unexpected reservation ensure")
+}
+func (m *testLBStore) UpdateReservation(context.Context, incus.Reservation, incus.Rules) error {
+	return errors.New("unexpected reservation update")
+}
 func (m *testLBStore) DisableReservation(context.Context, incus.Reservation) error {
 	return errors.New("unexpected reservation disable")
 }

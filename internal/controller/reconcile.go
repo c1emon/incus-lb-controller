@@ -21,6 +21,8 @@ type LBStore interface {
 	reservationStore
 	Owns(context.Context, string, netip.Addr) (bool, error)
 	OwnsReservation(context.Context, incus.Reservation) (bool, error)
+	EnsureReservation(context.Context, incus.Reservation, incus.Rules) error
+	UpdateReservation(context.Context, incus.Reservation, incus.Rules) error
 	OwnedVIPs(context.Context, string) ([]netip.Addr, error)
 	ObservedVIPs(context.Context, string) ([]netip.Addr, error)
 	Subnets(context.Context) (map[bool]netip.Prefix, error)
@@ -89,6 +91,11 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		r.warn(s, "InvalidPorts", portErr.Error())
 	}
 	b, err := r.loadBinding(s)
+	if b != nil && b.RequireReservationIdentity {
+		scoped := *r
+		scoped.Store = reservationIdentityStore{LBStore: r.Store, owner: r.serviceOwner(s), cleanup: leaving}
+		r = &scoped
+	}
 	if b == nil && shutdown && (err != nil || !leaving) {
 		// A damaged checkpoint cannot authorize writes. Only current-target
 		// reservations with the complete deployment and Service identity can.

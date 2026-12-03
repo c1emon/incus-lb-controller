@@ -721,7 +721,10 @@ func TestClosedReservationAndScopedCleanup(t *testing.T) {
 	for _, key := range []string{deploymentKey, namespaceKey, nameKey, uidKey} {
 		previous := f.object.Config[key]
 		f.object.Config[key] = ""
-		if err := c.DeleteReservation(t.Context(), reservations[0]); err != nil || f.deletes != 0 {
+		// Without our UID this is a foreign object. A matching UID with
+		// incomplete reservation markers must retain a strict cleanup checkpoint.
+		wantError := key != uidKey
+		if err := c.DeleteReservation(t.Context(), reservations[0]); (err != nil) != wantError || f.deletes != 0 {
 			t.Fatalf("marker change %s: %v", key, err)
 		}
 		f.object.Config[key] = previous

@@ -22,7 +22,41 @@ func (m *unboundReservationStore) Reservations(context.Context, string, string) 
 }
 
 func (m *unboundReservationStore) DisableReservation(ctx context.Context, res incus.Reservation) error {
+	if !slices.Contains(m.listed, res) {
+		return incus.ErrConflict
+	}
 	return m.Disable(ctx, res.Owner.UID, res.VIP)
+}
+
+func (m *unboundReservationStore) EnsureReservation(ctx context.Context, res incus.Reservation, rules incus.Rules) error {
+	if _, exists := m.lbs[res.VIP]; exists && !slices.Contains(m.listed, res) {
+		return incus.ErrConflict
+	}
+	if err := m.Ensure(ctx, res.Owner, res.VIP, rules); err != nil {
+		return err
+	}
+	if !slices.Contains(m.listed, res) {
+		m.listed = append(m.listed, res)
+	}
+	return nil
+}
+
+func (m *unboundReservationStore) UpdateReservation(ctx context.Context, res incus.Reservation, rules incus.Rules) error {
+	if !slices.Contains(m.listed, res) {
+		return incus.ErrConflict
+	}
+	return m.UpdateOwned(ctx, res.Owner.UID, res.VIP, rules)
+}
+
+func (m *unboundReservationStore) DeleteReservation(ctx context.Context, res incus.Reservation) error {
+	if !slices.Contains(m.listed, res) {
+		return nil
+	}
+	if err := m.Delete(ctx, res.Owner.UID, res.VIP); err != nil {
+		return err
+	}
+	m.listed = slices.DeleteFunc(m.listed, func(r incus.Reservation) bool { return r == res })
+	return nil
 }
 
 func TestUnsafeServiceWithoutBinding(t *testing.T) {

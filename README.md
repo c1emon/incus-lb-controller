@@ -29,6 +29,8 @@ Kubernetes 事件用于定位地址冲突、端口错误、无可用后端和外
 
 如果绑定注解或 finalizer 丢失，而 Service 设置了来源网段限制或端口无效，控制器会按当前目标网络、允许的 CIDR、部署身份和 Service 身份重新核实预留，关闭匹配对象的监听。若报告 `OwnershipUnknown`，应检查 GitOps 或恢复流程是否覆盖了控制器维护的元数据。旧版本创建且缺少部署标记的 LB 需要根据原绑定核对归属。
 
+双标记丢失后重建的绑定带有 `requireReservationIdentity`。后续读写持续核对 Incus 上的完整部署和 Service 标记。回退到不认识该字段的版本前，须在当前版本完成该 Service 的清理并确认 finalizer 已释放，再按原声明重建。
+
 回退到 `a5e17f4` 或更早版本前，请用当前版本完成正在进行的换址和恢复。旧版会拒绝含 `preexistingIngress` 或 `inventoryPending` 的绑定。等待这两个临时字段从 Service 的绑定注解消失后再回退。
 
 ## 本地验证与现场验收

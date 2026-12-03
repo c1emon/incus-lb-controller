@@ -21,12 +21,13 @@ const (
 )
 
 type binding struct {
-	UID              string                             `json:"uid"`
-	Endpoint         string                             `json:"endpoint"`
-	Project          string                             `json:"project"`
-	Network          string                             `json:"network"`
-	Families         map[corev1.IPFamily]*familyBinding `json:"families"`
-	InventoryPending bool                               `json:"inventoryPending,omitempty"`
+	UID                        string                             `json:"uid"`
+	Endpoint                   string                             `json:"endpoint"`
+	Project                    string                             `json:"project"`
+	Network                    string                             `json:"network"`
+	Families                   map[corev1.IPFamily]*familyBinding `json:"families"`
+	RequireReservationIdentity bool                               `json:"requireReservationIdentity,omitempty"`
+	InventoryPending           bool                               `json:"inventoryPending,omitempty"`
 }
 
 // Candidate becomes Current only after Kubernetes has published it. Until Retiring
