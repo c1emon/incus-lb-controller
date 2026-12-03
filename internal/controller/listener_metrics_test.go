@@ -1,11 +1,18 @@
 package controller
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -93,5 +100,43 @@ func TestListenerMetricsClearPreviousServiceIdentity(t *testing.T) {
 		if len(m.listeners)+len(m.listenerWaiting)+len(m.cleanupWaiting) != 0 {
 			t.Fatal("previous Service still contributes after direct read")
 		}
+	}
+}
+
+func TestMissingListenerEventsSurviveAggregation(t *testing.T) {
+	f := newReconcileFixture(t)
+	f.steps(4)
+	f.edit(func(s *corev1.Service) {
+		s.Spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyLocal
+		s.Spec.Ports = append(s.Spec.Ports, corev1.ServicePort{Name: "https", Protocol: corev1.ProtocolTCP, Port: 443, NodePort: 31443})
+	})
+
+	api := fake.NewClientset().EventsV1()
+	broadcaster := events.NewBroadcaster(&events.EventSinkImpl{Interface: api})
+	t.Cleanup(broadcaster.Shutdown)
+	if err := broadcaster.StartRecordingToSinkWithContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.r.Recorder = broadcaster.NewRecorder(scheme.Scheme, LeaseName)
+	f.steps(1) // Both listener warnings use the same Service resourceVersion.
+
+	missing := map[string]bool{
+		"IPv4 TCP/80 has no eligible backends":  true,
+		"IPv4 TCP/443 has no eligible backends": true,
+	}
+	err := wait.PollUntilContextTimeout(t.Context(), 10*time.Millisecond, 3*time.Second, true, func(ctx context.Context) (bool, error) {
+		list, err := api.Events(f.req.Namespace).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return false, err
+		}
+		for _, e := range list.Items {
+			if e.Regarding.Name == f.req.Name && e.Type == corev1.EventTypeWarning && e.Reason == "NoEligibleBackends" {
+				delete(missing, e.Note)
+			}
+		}
+		return len(missing) == 0, nil
+	})
+	if err != nil {
+		t.Fatalf("missing listener events %v: %v", missing, err)
 	}
 }

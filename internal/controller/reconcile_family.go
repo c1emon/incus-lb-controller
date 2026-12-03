@@ -67,8 +67,13 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 					p.warn(p.s, "NodeAddressMismatch", fmt.Sprintf("%s VIP %s: %s", f, vip, warning))
 				}
 			}
-			for _, listener := range missing {
-				p.warn(p.s, "NoEligibleBackends", fmt.Sprintf("%s %s/%d has no eligible backends", f, listener.protocol, listener.port))
+			if p.Recorder != nil {
+				for _, listener := range missing {
+					// The events.k8s.io broadcaster groups by action and ignores the note.
+					action := fmt.Sprintf("ReconcileListener-%s-%s-%d", f, listener.protocol, listener.port)
+					p.Recorder.Eventf(p.s, nil, corev1.EventTypeWarning, "NoEligibleBackends", action,
+						"%s %s/%d has no eligible backends", f, listener.protocol, listener.port)
+				}
 			}
 			if len(missing) > 0 {
 				missingByFamily[f] = missing
