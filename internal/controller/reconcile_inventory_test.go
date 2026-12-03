@@ -460,7 +460,8 @@ func (observationReadFailure) ObservedReservations(context.Context, incus.Servic
 	return nil, context.DeadlineExceeded
 }
 
-func TestFailedObservationRequiresFreshInventoryBeforeNextSwitch(t *testing.T) {
+func fixtureWithUnrecordedCandidate(t *testing.T) (*reconcileFixture, string) {
+	t.Helper()
 	f := newReconcileFixture(t)
 	f.steps(4)
 	checkpoint := f.get().Annotations[bindingKey]
@@ -479,6 +480,11 @@ func TestFailedObservationRequiresFreshInventoryBeforeNextSwitch(t *testing.T) {
 		t.Fatalf("expected conflict publishing B, got %v", err)
 	}
 	f.store.afterEnsure = nil
+	return f, checkpoint
+}
+
+func TestFailedObservationRequiresFreshInventoryBeforeNextSwitch(t *testing.T) {
+	f, checkpoint := fixtureWithUnrecordedCandidate(t)
 	f.restart()
 	f.r.Store = inventoryReadFailure{f.store}
 	for range 2 {
@@ -503,6 +509,49 @@ func TestFailedObservationRequiresFreshInventoryBeforeNextSwitch(t *testing.T) {
 	f.steps(6)
 	if _, exists := f.store.lbs[vipB]; exists || !confirmedPublication(f.get(), vipC) {
 		t.Fatal("fresh inventory did not retire B and finish the switch to C")
+	}
+}
+
+type previousObservation struct {
+	*testLBStore
+	freshReads int
+	observed   netip.Addr
+}
+
+func (m *previousObservation) ObservedReservations(context.Context, incus.ServiceOwner) ([]netip.Addr, error) {
+	return []netip.Addr{m.observed}, nil
+}
+
+func (m *previousObservation) Reservations(ctx context.Context, deploymentUID, namespace string) ([]incus.Reservation, error) {
+	m.freshReads++
+	return m.testLBStore.Reservations(ctx, deploymentUID, namespace)
+}
+
+func TestStaleObservationCannotSkipPreviousCandidateCleanup(t *testing.T) {
+	f, _ := fixtureWithUnrecordedCandidate(t)
+	// The successful snapshot predates the conflicted publication of B.
+	store := &previousObservation{testLBStore: f.store, observed: vipA}
+	f.r.Store = store
+	f.store.deleteFailure = vipB
+	if err := f.step(); !errors.Is(err, errRetirement) {
+		t.Fatalf("expected cleanup of the unrecorded candidate, got %v", err)
+	}
+	if f.store.created[vipC] != 0 || len(f.store.lbs[vipB].rules.Ports) != 0 {
+		t.Fatal("stale observation allowed overlapping switches")
+	}
+	f.store.deleteFailure = netip.Addr{}
+	f.steps(6)
+	if _, exists := f.store.lbs[vipB]; exists || !confirmedPublication(f.get(), vipC) {
+		t.Fatal("did not retire B and publish C")
+	}
+	// When observation catches up, stable backend updates need no fresh list.
+	store.observed = vipC
+	reads := store.freshReads
+	f.edit(func(s *corev1.Service) { s.Spec.Ports[0].NodePort = 31222 })
+	f.steps(1)
+	backends := f.store.lbs[vipC].rules.Backends
+	if store.freshReads != reads || len(backends) != 1 || backends[0].TargetPort != "31222" {
+		t.Fatal("steady backend update required an authoritative list or failed to update C")
 	}
 }
 

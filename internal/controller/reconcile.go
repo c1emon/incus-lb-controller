@@ -180,6 +180,16 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		run.forgetPublication(addressFamily(addr), addr)
 	}
 	requested, requestErr := RequestedVIPs(s, r.Allowed)
+	if b != nil {
+		// A shared snapshot may predate an open candidate whose status write
+		// conflicted. Account for it before advancing a same-family switch.
+		for f, want := range requested {
+			if fb := b.Families[f]; fb != nil && fb.Current.IsValid() && fb.Current != want {
+				b.InventoryPending = true
+				break
+			}
+		}
+	}
 	if b != nil && !shutdown && !recovered && err == nil && !b.InventoryPending {
 		observed, scanErr := r.Store.ObservedVIPs(ctx, b.UID)
 		if scanErr != nil {
