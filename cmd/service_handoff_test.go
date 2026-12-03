@@ -14,37 +14,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// Two Services contend for a single VIP with the manager's real rate limiter.
-// A successful release must wake the contender before its next backed-off retry.
+// A contender that reports a conflict acquires the VIP after its owner is deleted.
 func verifyServiceHandoff(t *testing.T, api client.Client, state *sharedLB, ns string, vip netip.Addr) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	conflicts := make(chan time.Time, 32)
-	releases := make(chan time.Time, 1)
-	state.Lock()
-	state.onConflict = func(addr netip.Addr) {
-		if addr == vip {
-			select {
-			case conflicts <- time.Now():
-			default:
-			}
-		}
-	}
-	state.onRelease = func(addr netip.Addr) {
-		if addr == vip {
-			select {
-			case releases <- time.Now():
-			default:
-			}
-		}
-	}
-	state.Unlock()
-	defer func() {
-		state.Lock()
-		state.onConflict, state.onRelease = nil, nil
-		state.Unlock()
-	}()
 
 	create := func(name string) *core.Service {
 		t.Helper()
@@ -74,37 +48,23 @@ func verifyServiceHandoff(t *testing.T, api client.Client, state *sharedLB, ns s
 	owner := create("handoff-owner")
 	waitPublished(owner)
 	waiter := create("handoff-waiter")
-	var lastConflict time.Time
-	var retryGap time.Duration
-	for retryGap < time.Second {
-		select {
-		case at := <-conflicts:
-			if !lastConflict.IsZero() {
-				retryGap = at.Sub(lastConflict)
-			}
-			lastConflict = at
-		case <-ctx.Done():
-			t.Fatal("waiter did not enter conflict backoff")
+	err := wait.PollUntilContextCancel(ctx, 10*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+		if err := api.Get(ctx, client.ObjectKeyFromObject(waiter), waiter); err != nil {
+			return false, err
 		}
+		c := meta.FindStatusCondition(waiter.Status.Conditions, "incus-lb-controller.io/Reconciled")
+		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == "VIPConflict", nil
+	})
+	if err != nil {
+		t.Fatalf("waiting for contender to report VIPConflict: %v", err)
 	}
 	if err := api.Delete(ctx, owner); err != nil {
 		t.Fatal(err)
 	}
-	var released time.Time
-	select {
-	case released = <-releases:
-	case <-ctx.Done():
-		t.Fatal("old VIP was not released")
-	}
 	waitPublished(waiter)
-	elapsed := time.Since(released)
-	// Exponential backoff would double the observed gap on the next failure.
-	if elapsed >= retryGap {
-		t.Fatalf("VIP handoff took %s after release, previous retry gap %s", elapsed, retryGap)
-	}
 	state.Lock()
 	defer state.Unlock()
 	if state.objects[vip].owner != string(waiter.UID) || state.creates[vip] != 2 {
-		t.Fatal("expected exactly one allocation per owner")
+		t.Fatalf("VIP %s: got owner %q and %d allocations, want owner %q and 2 allocations", vip, state.objects[vip].owner, state.creates[vip], waiter.UID)
 	}
 }

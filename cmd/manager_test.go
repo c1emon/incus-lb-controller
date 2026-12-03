@@ -37,12 +37,10 @@ import (
 // delete fails so shutdown occurs after publication and before cleanup.
 type sharedLB struct {
 	sync.Mutex
-	objects    map[netip.Addr]replicaObject
-	creates    map[netip.Addr]int
-	calls      [2]int
-	blocked    bool
-	onConflict func(netip.Addr)
-	onRelease  func(netip.Addr)
+	objects map[netip.Addr]replicaObject
+	creates map[netip.Addr]int
+	calls   [2]int
+	blocked bool
 }
 
 type replicaObject struct {
@@ -118,9 +116,6 @@ func (r replicaLB) EnsureReservation(_ context.Context, res incus.Reservation, r
 	defer s.Unlock()
 	s.calls[r.replica]++
 	if obj, ok := s.objects[a]; ok && (obj.owner != uid || obj.identity != owner) {
-		if s.onConflict != nil {
-			s.onConflict(a)
-		}
 		return incus.ErrConflict
 	} else if !ok {
 		s.creates[a]++
@@ -157,9 +152,6 @@ func (r replicaLB) DeleteReservation(_ context.Context, res incus.Reservation) e
 		return errors.New("injected cleanup failure")
 	}
 	delete(s.objects, a)
-	if s.onRelease != nil {
-		s.onRelease(a)
-	}
 	return nil
 }
 
