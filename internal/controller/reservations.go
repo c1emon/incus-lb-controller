@@ -54,16 +54,8 @@ func (c *Reconciler) disableUnboundReservations(ctx context.Context, s *corev1.S
 			continue
 		}
 		res := incus.Reservation{Owner: owner, VIP: addr}
-		owned, err := c.Store.OwnsReservation(ctx, res)
-		if err != nil {
-			result = errors.Join(result, fmt.Errorf("check reservation %s: %w", addr, err))
-			continue
-		}
-		if !owned {
-			continue
-		}
-		// DisableReservation rechecks the full identity before its guarded update.
-		err = c.Store.DisableReservation(ctx, res)
+		// The guarded disable verifies the full identity even for status hints.
+		err := c.Store.DisableReservation(ctx, res)
 		if errors.Is(err, incus.ErrConflict) || errors.Is(err, incus.ErrNotFound) {
 			continue
 		}

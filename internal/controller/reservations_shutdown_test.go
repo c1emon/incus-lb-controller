@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
 	"testing"
 
 	"github.com/c1emon/incus-lb-controller/internal/incus"
@@ -13,6 +14,63 @@ import (
 type partialReservationList struct {
 	*unboundReservationStore
 	listErr error
+}
+
+type shutdownProbe struct {
+	*testLBStore
+	ownsCalls  int
+	attempts   []incus.Reservation
+	disableErr error
+}
+
+func (p *shutdownProbe) OwnsReservation(ctx context.Context, res incus.Reservation) (bool, error) {
+	p.ownsCalls++
+	return p.testLBStore.OwnsReservation(ctx, res)
+}
+
+func (p *shutdownProbe) DisableReservation(_ context.Context, res incus.Reservation) error {
+	p.attempts = append(p.attempts, res)
+	return p.disableErr
+}
+
+func TestUnboundShutdownGuardedDisable(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		hint       bool
+		disableErr error
+		wantFound  bool
+		wantErr    error
+	}{
+		{name: "request alone"},
+		{name: "owned", hint: true, wantFound: true},
+		{name: "missing", hint: true, disableErr: incus.ErrNotFound},
+		{name: "foreign", hint: true, disableErr: incus.ErrConflict},
+		{name: "unknown", hint: true, disableErr: context.DeadlineExceeded, wantErr: context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReconcileFixture(t)
+			s := f.get()
+			if tc.hint {
+				s.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{IP: vipA.String()}}
+			}
+			store := &shutdownProbe{testLBStore: f.store, disableErr: tc.disableErr}
+			f.r.Store = store
+			found, err := f.r.disableUnboundReservations(f.ctx, s)
+			if found != tc.wantFound || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("got found=%v err=%v", found, err)
+			}
+			if store.ownsCalls != 0 {
+				t.Fatalf("performed %d redundant ownership checks", store.ownsCalls)
+			}
+			var want []incus.Reservation
+			if tc.hint {
+				want = []incus.Reservation{{Owner: f.r.serviceOwner(s), VIP: vipA}}
+			}
+			if !slices.Equal(store.attempts, want) {
+				t.Fatalf("disable attempts %v, want %v", store.attempts, want)
+			}
+		})
+	}
 }
 
 func (m partialReservationList) Reservations(context.Context, string, string) ([]incus.Reservation, error) {
