@@ -211,12 +211,10 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 					run.frozen = frozen
 					break
 				}
-				if fb := b.Families[f]; fb != nil {
-					// The removed family's slots are the last finalizer checkpoint
-					// for its unresolved sibling. Retire the VIPs independently.
-					for _, addr := range fb.addresses() {
-						err = errors.Join(err, run.retire(ctx, f, addr))
-					}
+				if requested != nil {
+					// Preserve the last finalizer checkpoint for the unresolved
+					// sibling, but retire all evidence for the removed family.
+					err = errors.Join(err, run.retireRemovedFamily(ctx, f))
 				}
 			}
 			if run.frozen != nil {
@@ -413,6 +411,28 @@ func (p *reconcilePass) removeFamily(ctx context.Context, f corev1.IPFamily, fb 
 	}
 	if result == nil {
 		delete(p.b.Families, f)
+	}
+	return result
+}
+
+func (p *reconcilePass) retireRemovedFamily(ctx context.Context, f corev1.IPFamily) error {
+	targets := make(map[netip.Addr]bool)
+	if fb := p.b.Families[f]; fb != nil {
+		for _, addr := range fb.addresses() {
+			targets[addr] = true
+		}
+	}
+	for _, addr := range p.unrecorded {
+		if addressFamily(addr) == f {
+			targets[addr] = true
+		}
+	}
+	if published := publicationRecords(p.s)[f]; p.allowedAddress(published) {
+		targets[published] = true
+	}
+	var result error
+	for addr := range targets {
+		result = errors.Join(result, p.retire(ctx, f, addr))
 	}
 	return result
 }

@@ -34,6 +34,20 @@ func TestRemovedSecondaryFamilyRetiresDuringPrimaryRecovery(t *testing.T) {
 		s.Annotations[VIPsAnnotation] = vipA.String()
 	})
 	checkpoint := f.get().Annotations[bindingKey]
+	// A restored checkpoint can omit a candidate that Incus already opened.
+	extra := vip6.Next()
+	foreign := extra.Next()
+	f.store.lbs[extra] = f.store.lbs[vip6]
+	other := f.store.lbs[vip6]
+	other.uid = "another-service"
+	f.store.lbs[foreign] = other
+	s := f.get()
+	foreignEntry := s.Status.LoadBalancer.Ingress[1]
+	foreignEntry.IP = foreign.String()
+	s.Status.LoadBalancer.Ingress = append(s.Status.LoadBalancer.Ingress, foreignEntry)
+	if err := f.k.Status().Update(f.ctx, s); err != nil {
+		t.Fatal(err)
+	}
 	f.r.Store = ownershipReadFailure{f.store, vipA}
 	f.store.deleteFailure = vip6
 	if err := f.step(); !errors.Is(err, errRetirement) {
@@ -41,6 +55,12 @@ func TestRemovedSecondaryFamilyRetiresDuringPrimaryRecovery(t *testing.T) {
 	}
 	if lb, ok := f.store.lbs[vip6]; !ok || len(lb.rules.Ports)+len(lb.rules.Backends) != 0 {
 		t.Fatal("removed IPv6 listener still active after delete timeout")
+	}
+	if _, ok := f.store.lbs[extra]; ok {
+		t.Fatal("inventory-only IPv6 candidate survived independent retirement")
+	}
+	if lb := f.store.lbs[foreign]; lb.uid != other.uid || len(lb.rules.Ports) == 0 || !hasIngress(f.get(), foreign) {
+		t.Fatal("retirement changed a third-party IPv6 listener or ingress")
 	}
 	f.store.deleteFailure = netip.Addr{}
 	for range 2 {
@@ -59,7 +79,7 @@ func TestRemovedSecondaryFamilyRetiresDuringPrimaryRecovery(t *testing.T) {
 	f.r.Store = f.store
 	f.restart()
 	f.steps(4)
-	f.status(true, vipA)
+	f.status(true, vipA, foreign)
 	b, err := f.r.loadBinding(f.get())
 	if err != nil || b == nil || b.Families[corev1.IPv4Protocol] == nil || b.Families[corev1.IPv6Protocol] != nil {
 		t.Fatalf("unexpected recovered binding: %+v, %v", b, err)
