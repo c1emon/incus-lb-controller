@@ -88,8 +88,17 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 	restricted := len(s.Spec.LoadBalancerSourceRanges) > 0
 	shutdown := restricted || portErr != nil
 	var recovered bool
+	var confirmedFamily corev1.IPFamily
 	if b != nil {
-		recovered, err = r.recoverPublished(ctx, s, b)
+		for _, f := range []corev1.IPFamily{corev1.IPv4Protocol, corev1.IPv6Protocol} {
+			changed, familyErr := r.recoverPublishedFamily(ctx, s, b, f)
+			recovered = recovered || changed
+			err = errors.Join(err, familyErr)
+			fb := b.Families[f]
+			if familyErr == nil && !changed && fb != nil && hasIngress(s, fb.Current) && confirmedPublication(s, fb.Current) {
+				confirmedFamily = f
+			}
+		}
 	}
 	run := newReconcilePass(r, s, b)
 	if b != nil && !shutdown && !recovered && err == nil && !b.InventoryPending {
@@ -111,6 +120,18 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		inventoryErr := run.discoverUnrecorded(ctx)
 		if inventoryErr == nil {
 			b.InventoryPending = len(run.unrecorded) != 0
+		}
+		if err != nil && inventoryErr == nil && !shutdown && confirmedFamily != "" {
+			// Maintain the healthy family's current VIP only. Leave both families'
+			// bindings, ingress and publication records intact during recovery.
+			requested, _ := RequestedVIPs(s, r.Allowed)
+			if requested == nil || requested[confirmedFamily].IsValid() {
+				stable := *b
+				stable.Families = map[corev1.IPFamily]*familyBinding{
+					confirmedFamily: {Current: b.Families[confirmedFamily].Current},
+				}
+				err = errors.Join(err, newReconcilePass(r, s, &stable).reconcileFamilies(ctx))
+			}
 		}
 		err = errors.Join(err, inventoryErr)
 		if err == nil && recovered {

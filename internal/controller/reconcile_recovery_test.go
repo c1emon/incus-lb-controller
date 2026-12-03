@@ -7,7 +7,10 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -277,5 +280,59 @@ func TestRecoveryCheckpointConflictStopsListeners(t *testing.T) {
 				t.Fatal("cleanup did not complete after conflict cleared")
 			}
 		})
+	}
+}
+
+func TestHealthyFamilyTracksBackendsDuringOwnershipRecovery(t *testing.T) {
+	f := staleSingleStackBinding(t)
+	f.r.Store = ownershipReadFailure{f.store, vip6}
+	before := f.get()
+	f.edit(func(s *corev1.Service) { s.Spec.Ports[0].NodePort = 31222 })
+	for range 2 {
+		if err := f.step(); err == nil {
+			t.Fatal("missing IPv6 ownership failure")
+		}
+		after := f.get()
+		if after.Annotations[bindingKey] != before.Annotations[bindingKey] ||
+			!apiequality.Semantic.DeepEqual(before.Status.LoadBalancer, after.Status.LoadBalancer) ||
+			!apiequality.Semantic.DeepEqual(meta.FindStatusCondition(before.Status.Conditions, requestCondition), meta.FindStatusCondition(after.Status.Conditions, requestCondition)) {
+			t.Fatal("pending recovery changed bindings, ingress, or publication records")
+		}
+		if c := meta.FindStatusCondition(after.Status.Conditions, syncCondition); c == nil || c.Status != metav1.ConditionFalse || c.Reason != "OwnershipUnknown" {
+			t.Fatalf("missing recovery condition: %+v", c)
+		}
+		if got := f.store.lbs[vipA].rules.Backends[0].TargetPort; got != "31222" {
+			t.Fatalf("healthy IPv4 backend still uses %s", got)
+		}
+		if got := f.store.lbs[vip6].rules.Backends[0].TargetPort; got != "31080" {
+			t.Fatalf("unconfirmed IPv6 backend changed to %s", got)
+		}
+	}
+	// With Local policy and no EndpointSlices, only the confirmed family's
+	// backend set may be updated until a shutdown applies to both families.
+	f.edit(func(s *corev1.Service) { s.Spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyLocal })
+	if err := f.step(); err == nil || len(f.store.lbs[vipA].rules.Ports) != 0 || len(f.store.lbs[vip6].rules.Ports) == 0 {
+		t.Fatal("healthy IPv4 listener did not follow Local endpoint selection independently")
+	}
+	f.edit(func(s *corev1.Service) { s.Spec.LoadBalancerSourceRanges = []string{"198.51.100.0/24"} })
+	if err := f.step(); err == nil {
+		t.Fatal("expected recovery error during restricted shutdown")
+	}
+	for _, addr := range []netip.Addr{vipA, vip6} {
+		if len(f.store.lbs[addr].rules.Ports) != 0 {
+			t.Fatalf("restricted VIP %s still forwarding", addr)
+		}
+	}
+	f.r.Store = f.store
+	f.edit(func(s *corev1.Service) {
+		s.Spec.LoadBalancerSourceRanges = nil
+		s.Spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyCluster
+	})
+	f.steps(4)
+	f.status(true, vipA, vip6)
+	for _, addr := range []netip.Addr{vipA, vip6} {
+		if got := f.store.lbs[addr].rules.Backends[0].TargetPort; got != "31222" {
+			t.Fatalf("recovered VIP %s uses stale port %s", addr, got)
+		}
 	}
 }

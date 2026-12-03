@@ -102,9 +102,9 @@ func (r *Reconciler) loadBinding(s *corev1.Service) (*binding, error) {
 // A Service may be restored with an older copy of its binding annotation.
 // Reconstruct missing published addresses only when Incus confirms this UID owns
 // them. A status entry alone is never permission to update or delete an LB.
-func (r *Reconciler) recoverPublished(ctx context.Context, s *corev1.Service, b *binding) (bool, error) {
+func (r *Reconciler) recoverPublishedFamily(ctx context.Context, s *corev1.Service, b *binding, family corev1.IPFamily) (bool, error) {
 	changed := false
-	for _, fb := range b.Families {
+	if fb := b.Families[family]; fb != nil {
 		if !fb.PreexistingIngress && hasIngress(s, fb.Current) && hasIngress(s, fb.Candidate) {
 			owned, err := r.Store.Owns(ctx, b.UID, fb.Candidate)
 			if err != nil {
@@ -118,26 +118,21 @@ func (r *Reconciler) recoverPublished(ctx context.Context, s *corev1.Service, b 
 			fb.PreexistingIngress = true
 			changed = true
 		}
-		if !hasIngress(s, fb.Retiring) {
-			continue
+		if hasIngress(s, fb.Retiring) {
+			owned, err := r.Store.Owns(ctx, b.UID, fb.Retiring)
+			if err != nil {
+				return false, fmt.Errorf("check ownership of published retiring VIP %s: %w", fb.Retiring, err)
+			}
+			if owned {
+				return false, fmt.Errorf("published VIP %s contradicts its retirement", fb.Retiring)
+			}
+			fb.externalRetiring = true
 		}
-		owned, err := r.Store.Owns(ctx, b.UID, fb.Retiring)
-		if err != nil {
-			return false, fmt.Errorf("check ownership of published retiring VIP %s: %w", fb.Retiring, err)
-		}
-		if owned {
-			return false, fmt.Errorf("published VIP %s contradicts its retirement", fb.Retiring)
-		}
-		fb.externalRetiring = true
 	}
 	for _, entry := range s.Status.LoadBalancer.Ingress {
 		addr := ingressAddr(entry)
-		if !r.allowedAddress(addr) {
+		if addressFamily(addr) != family || !r.allowedAddress(addr) {
 			continue
-		}
-		family := corev1.IPv6Protocol
-		if addr.Is4() {
-			family = corev1.IPv4Protocol
 		}
 		before := b.Families[family]
 		if before != nil && slices.Contains(before.addresses(), addr) {
