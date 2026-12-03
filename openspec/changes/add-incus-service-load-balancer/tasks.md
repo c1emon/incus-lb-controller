@@ -18,7 +18,7 @@
 - [x] 3.2 接入三类资源事件、启动同步、定期重查和 leader election；用本地控制器集成测试验证启动前已有 Service 与端点迁移都能触发重新调谐。以两个 manager 共用一个 Lease 和 Incus 替身，验证仅主副本写入，以及换址发布后退出时备用副本接管清理。
 - [x] 3.3 记录收窄范围前清理及误改后恢复原配置的流程，用收窄 CIDR 后恢复配置并删除的用例验证 finalizer 可完成。提供最小运行配置、所需 RBAC 及专用 Incus 身份的配置说明；核对 ConfigMap、Secret、--config、Downward API 与 Lease RBAC 的路径及 namespace 一致，运行 go test ./... 和 go build ./...，记录本地验证范围。
 
-## 4. 现场验收（窗口待定）
+## 4. 现场验收
 
 - [x] 4.1 在另行确认的 sea 窗口使用无 selector 的 Service 和两份独立 EndpointSlice，只清空并恢复 IPv6 端点，按设计中的 Local 场景核对精确前缀撤告与恢复、VIP 归属、Service 状态及两族 LAN 流量。以现场观测判定，保留结果和收敛时间。
 

@@ -8,17 +8,13 @@ import (
 	"net/netip"
 	"slices"
 
+	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// Exiting a Service requires proof of ownership, but no choice of a current
-// VIP. Even two published, owned IPs of the same family can be retired.
-func (p *reconcilePass) cleanupExit(ctx context.Context) error {
-	if err := p.discoverUnrecorded(ctx); err != nil {
-		return errors.Join(errOwnership, err, p.disableForRecovery(ctx))
-	}
+func (p *reconcilePass) boundAndDiscoveredVIPs() map[netip.Addr]bool {
 	targets := make(map[netip.Addr]bool)
 	for _, fb := range p.b.Families {
 		for _, addr := range fb.addresses() {
@@ -28,6 +24,16 @@ func (p *reconcilePass) cleanupExit(ctx context.Context) error {
 	for _, addr := range p.unrecorded {
 		targets[addr] = true
 	}
+	return targets
+}
+
+// Exiting a Service requires proof of ownership, but no choice of a current
+// VIP. Even two published, owned IPs of the same family can be retired.
+func (p *reconcilePass) cleanupExit(ctx context.Context) error {
+	if err := p.discoverUnrecorded(ctx); err != nil {
+		return errors.Join(errOwnership, err, p.disableForRecovery(ctx))
+	}
+	targets := p.boundAndDiscoveredVIPs()
 
 	// Withdraw our ingress before deleting an unrecorded LB. If the status
 	// write conflicts, the LB still supplies ownership evidence after restart.
@@ -73,6 +79,121 @@ func (p *reconcilePass) cleanupExit(ctx context.Context) error {
 	// Removing the last finalizer can delete the Service immediately.
 	if s.DeletionTimestamp.IsZero() && meta.RemoveStatusCondition(&s.Status.Conditions, syncCondition) {
 		return client.IgnoreNotFound(p.Client.Status().Update(ctx, s))
+	}
+	return nil
+}
+
+// Retired addresses must stop forwarding even if deletion fails. Both
+// operations independently re-read ownership, including after an ambiguous
+// delete response. Keep the binding and retry until deletion is confirmed.
+func (p *reconcilePass) retire(ctx context.Context, f corev1.IPFamily, addr netip.Addr) error {
+	if err := p.Store.Delete(ctx, p.b.UID, addr); err != nil {
+		return errors.Join(errRetirement, p.failure(f, addr, err), p.disableAddress(ctx, f, addr))
+	}
+	p.forgetPublication(f, addr)
+	if p.vipReleased != nil {
+		p.vipReleased(ctx, client.ObjectKeyFromObject(p.s), addr)
+	}
+	return nil
+}
+
+func (p *reconcilePass) removeFamily(ctx context.Context, f corev1.IPFamily, fb *familyBinding) error {
+	var result error
+	for _, addr := range fb.addresses() {
+		if err := p.retire(ctx, f, addr); err != nil {
+			result = errors.Join(result, err)
+		}
+	}
+	if result == nil {
+		delete(p.b.Families, f)
+	}
+	return result
+}
+
+func (p *reconcilePass) cleanupRemovedFamily(ctx context.Context, f corev1.IPFamily, retire bool) error {
+	targets := p.boundAndDiscoveredVIPs()
+	if published := publicationRecords(p.s)[f]; p.allowedAddress(published) {
+		targets[published] = true
+	}
+	if !retire {
+		// Status supplies point-lookup hints when inventory is unavailable.
+		for _, entry := range p.s.Status.LoadBalancer.Ingress {
+			if addr := ingressAddr(entry); addressFamily(addr) == f && p.allowedAddress(addr) {
+				targets[addr] = true
+			}
+		}
+	}
+	var result error
+	for addr := range targets {
+		if addressFamily(addr) != f {
+			continue
+		}
+		if retire {
+			result = errors.Join(result, p.retire(ctx, f, addr))
+		} else {
+			result = errors.Join(result, p.disableAddress(ctx, f, addr))
+		}
+	}
+	return result
+}
+
+func (p *reconcilePass) disable(ctx context.Context) error {
+	var result error
+	for f, fb := range p.b.Families {
+		if p.request != nil && !p.request[f].IsValid() {
+			result = errors.Join(result, p.removeFamily(ctx, f, fb))
+			continue
+		}
+		for _, addr := range fb.addresses() {
+			result = errors.Join(result, p.disableAddress(ctx, f, addr))
+		}
+	}
+	return result
+}
+
+// When the recorded and published addresses cannot be reconciled, both
+// sources still identify potential listeners. Disable rechecks ownership for
+// each address; keep the annotation, status, and finalizer intact for recovery.
+func (p *reconcilePass) disableForRecovery(ctx context.Context) error {
+	result := p.disable(ctx)
+	// The shared ingress and the binding can both lag the publication record.
+	// Point-check every in-scope hint even when the network inventory fails.
+	targets := make(map[netip.Addr]bool)
+	for _, addr := range p.unrecorded {
+		targets[addr] = true
+	}
+	for _, addr := range publicationRecords(p.s) {
+		targets[addr] = true
+	}
+	for _, entry := range p.s.Status.LoadBalancer.Ingress {
+		targets[ingressAddr(entry)] = true
+	}
+	for addr := range targets {
+		if !p.allowedAddress(addr) {
+			continue
+		}
+		f := addressFamily(addr)
+		if fb := p.b.Families[f]; fb != nil && slices.Contains(fb.addresses(), addr) {
+			continue
+		}
+		result = errors.Join(result, p.disableAddress(ctx, f, addr))
+	}
+	return result
+}
+
+// Disable only verified, owned objects. An absent or foreign address already
+// satisfies the shutdown request. Keep its binding for subsequent recovery.
+func (p *reconcilePass) disableAddress(ctx context.Context, f corev1.IPFamily, addr netip.Addr) error {
+	err := p.Store.Disable(ctx, p.b.UID, addr)
+	if errors.Is(err, incus.ErrNotFound) || errors.Is(err, incus.ErrConflict) {
+		p.forgetPublication(f, addr)
+		if errors.Is(err, incus.ErrConflict) {
+			p.failure(f, addr, err)
+		}
+		return nil
+	}
+	if err != nil {
+		return p.failure(f, addr, err)
 	}
 	return nil
 }
