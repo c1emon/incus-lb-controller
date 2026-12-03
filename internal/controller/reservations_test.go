@@ -73,20 +73,28 @@ func TestDelayedReservationRecoveredAfterRestart(t *testing.T) {
 			}
 			store.commit()
 			f.restart()
-			collector := reservationCollector{f.r}
-			if !collector.NeedLeaderElection() {
-				t.Fatal("collector must run only on leader")
+			var notified bool
+			f.r.vipReleased = func(_ context.Context, exclude client.ObjectKey, addr netip.Addr) {
+				notified = exclude == (client.ObjectKey{Namespace: f.req.Namespace}) && addr == vipA
 			}
-			if err := collector.collect(f.ctx); err != nil {
+			if kind == "type exit" {
+				s := f.get()
+				s.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{IP: vipA.String()}}
+				if err := f.k.Status().Update(f.ctx, s); err != nil {
+					t.Fatal(err)
+				}
+				store.lbs[vipB] = storedLB{uid: store.pending.Owner.UID}
+			}
+			if err := f.r.collectReservations(f.ctx); err != nil {
 				t.Fatal(err)
 			}
 			if kind == "type exit" {
-				if !slices.Contains(f.get().Finalizers, Finalizer) || len(store.lbs) != 1 {
-					t.Fatal("expected serialized cleanup through Service finalizer")
+				s := f.get()
+				if slices.Contains(s.Finalizers, Finalizer) || !hasIngress(s, vipA) || store.lbs[vipB].uid != store.pending.Owner.UID {
+					t.Fatal("collector changed the surviving Service or its unlisted VIP")
 				}
-				f.steps(1)
 			}
-			if len(store.lbs) != 0 {
+			if _, exists := store.lbs[vipA]; exists || !notified {
 				t.Fatal("orphan reservation survived recovery")
 			}
 		})
@@ -116,15 +124,15 @@ func TestReservationScopeAndUncertainRead(t *testing.T) {
 		store.listed = append(store.listed, res)
 		store.lbs[res.VIP] = storedLB{uid: owner.UID}
 	}
-	c := reservationCollector{f.r}
-	if err := c.collect(f.ctx); err != nil || len(store.lbs) != len(store.listed) {
+	c := f.r
+	if err := c.collectReservations(f.ctx); err != nil || len(store.lbs) != len(store.listed) {
 		t.Fatalf("out-of-scope cleanup: %v", err)
 	}
 	res := incus.Reservation{Owner: owner, VIP: vipA}
 	store.listed = append(store.listed, res)
 	store.lbs[vipA] = storedLB{uid: owner.UID}
 	f.r.Reader = failedOwnerReader{f.k}
-	if err := c.collect(f.ctx); !errors.Is(err, context.DeadlineExceeded) || store.lbs[vipA].uid != owner.UID {
+	if err := c.collectReservations(f.ctx); !errors.Is(err, context.DeadlineExceeded) || store.lbs[vipA].uid != owner.UID {
 		t.Fatalf("uncertain owner read: %v", err)
 	}
 }

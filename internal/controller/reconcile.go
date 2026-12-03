@@ -53,6 +53,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if req.Namespace != r.Namespace {
 		return ctrl.Result{}, nil
 	}
+	// A namespace-only key schedules orphan collection on the leader's
+	// Service queue, including when the watched namespace has no Services.
+	if req.Name == "" {
+		if err := r.collectReservations(ctx); err != nil && ctx.Err() == nil {
+			ctrl.LoggerFrom(ctx).Error(err, "recover Service reservations")
+		}
+		return ctrl.Result{RequeueAfter: time.Minute}, nil
+	}
 	s := new(corev1.Service)
 	if err := r.Reader.Get(ctx, req.NamespacedName, s); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)

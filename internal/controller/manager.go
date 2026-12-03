@@ -12,6 +12,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	runtimecontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -22,10 +23,9 @@ const LeaseName = "incus-lb-controller"
 const waitingVIPIndex = "incus-lb-controller.io/waiting-vip"
 
 func (r *Reconciler) SetupWithManager(m ctrl.Manager) error {
-	if err := m.Add(&reservationCollector{r}); err != nil {
-		return err
-	}
 	return ctrl.NewControllerManagedBy(m).
+		// Serialize reservation collection with Service ownership checkpoints.
+		WithOptions(runtimecontroller.Options{MaxConcurrentReconciles: 1}).
 		For(&core.Service{}).
 		WatchesRawSource(source.Func(func(ctx context.Context, queue workqueue.TypedRateLimitingInterface[ctrl.Request]) error {
 			// Register on the leader before workers start. Service retirements
@@ -36,6 +36,7 @@ func (r *Reconciler) SetupWithManager(m ctrl.Manager) error {
 			r.vipReleased = func(ctx context.Context, owner client.ObjectKey, vip netip.Addr) {
 				r.enqueueVIPWaiters(ctx, owner, vip, queue.Add)
 			}
+			queue.Add(ctrl.Request{NamespacedName: client.ObjectKey{Namespace: r.Namespace}})
 			return nil
 		})).
 		Watches(&discovery.EndpointSlice{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []ctrl.Request {
