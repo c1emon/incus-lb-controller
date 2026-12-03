@@ -6,8 +6,19 @@
 
 1. 准备控制器和业务 namespace。示例分别使用 `incus-lb-system`、`lb-test`，须预先存在。在 [ConfigMap 源文件](../config/manager/config.yaml) 填入真实的 HTTPS endpoint、项目、OVN 网络名、业务 namespace、预留的 VIP CIDR 和入口节点标签。节点地址根据 Incus 网络的 IPv4/IPv6 业务子网分别筛选。
 2. 为该部署配置专用的 Incus 客户端身份，限制到目标项目。它需要读取服务器 API 能力和目标网络，列出该网络的 LB，并读取、创建、更新和删除 LB。要识别同址 network forward 占用，还需允许读取目标网络的单个 forward。多个副本共用这一身份。用能够验证 endpoint 主机名的服务端 CA，准备 PEM 格式的 ca.crt、客户端 tls.crt 及匹配的 tls.key。用已有凭据管理流程在控制器 namespace 创建名为 `incus-lb-controller-tls` 的 Secret，键名与三个文件名一致。
-3. [RBAC](../config/rbac/access.yaml) 允许按名称读取控制器 namespace 的 UID，将 Node 读取授予集群范围，Service、状态、EndpointSlice 和业务事件权限授予业务 namespace，Lease 权限授予控制器 namespace。调整 namespace 时同步修改 Deployment、ConfigMap generator、Role、RoleBinding、ClusterRole 中的 namespace resourceNames 及绑定的 ServiceAccount 引用。
+3. [RBAC](../config/rbac/common/access.yaml) 允许按名称读取控制器 namespace 的 UID，将 Node 读取授予集群范围，通过公共 ClusterRole 定义 Service、状态、EndpointSlice 和业务事件权限，Lease 权限授予控制器 namespace。调整 namespace 时同步修改 Deployment、ConfigMap generator、Role、RoleBinding、ClusterRole 中的 namespace resourceNames 及绑定的 ServiceAccount 引用。
 4. 运行 `kubectl kustomize config/default` 检查组合清单，再在选定集群部署。Deployment 的 `--config` 指向只读挂载的 ConfigMap，TLS 文件来自独立的只读 Secret 卷。两者在启动时加载，更新后滚动重启。每个副本完成 Incus 认证、API 能力检查和目标 OVN 网络校验，并同步 Service、Node、EndpointSlice 三类缓存后，`/readyz` 探针才会通过。多副本在 Downward API 提供的 Pod namespace 竞争同一个 `incus-lb-controller` Lease，备用副本也可就绪，获选副本执行调谐。
+
+### 选择观察范围
+
+| 模式 | 配置与授权 | 安装清单 |
+| --- | --- | --- |
+| 指定 namespace | 在 `config/manager/config.yaml` 设置 `services.watchNamespaces: [lb-test, team-b]`。每个入选 namespace 各需一个绑定到 `incus-lb-controller-services` 的 RoleBinding。 | `kubectl kustomize config/default` 默认包含 [lb-test 绑定](../config/rbac/restricted/binding.yaml)。复制此绑定并修改 `metadata.namespace`，将副本加入安装清单。 |
+| 全集群 | 在 [全集群配置](../config/cluster-wide/config.yaml) 省略 `services.watchNamespaces` 或设置为 `[]`。ClusterRoleBinding 将应用权限授予所有现有和后续新建的 namespace。 | `kubectl kustomize config/cluster-wide` 渲染检查后，执行 `kubectl apply -k config/cluster-wide`。 |
+
+旧字段 `services.watchNamespace` 会使新版启动失败。升级单 namespace 部署时先将其改为单元素列表，应用新版 RBAC 并滚动升级控制器。确认新版就绪后，可移除旧业务 namespace 中名为 `incus-lb-controller` 的 RoleBinding 和 Role。两种模式均使用一个控制器部署、一个 Lease、同一个 Incus 项目、网络和 VIP 地址范围。扩展范围时先授予新范围权限，再更新配置并滚动重启。
+
+### Incus 客户端证书
 
 使用 Incus 原生 TLS 授权时，管理员可用下列命令将客户端公钥证书限制到目标项目。若服务器对受限 TLS 身份配置了其他授权后端，需在该后端授予对应权限。[Incus 项目证书配置](https://linuxcontainers.org/incus/docs/main/howto/projects_confine/) · [授权后端](https://linuxcontainers.org/incus/docs/main/authorization/)
 
@@ -19,7 +30,7 @@ incus config trust add-certificate tls.crt --projects "$INCUS_PROJECT" --restric
 
 ## 变更范围与故障恢复
 
-收窄业务 namespace、VIP CIDR，或切换 Incus 项目、网络、服务器前，先在旧配置和权限下删除受影响的 Service，等其 finalizer 完成，确认新旧 VIP 的自有 LB 已清理，再调整配置。若已经误改，先恢复原配置、身份及权限并滚动重启，再继续清理。撤除部署时也应先清理 Service。管理员应在清理完成后再重新分配地址，Incus 删除调用与先前的归属读取之间存在并发窗口。
+收窄业务 namespace、VIP CIDR，或切换 Incus 项目、网络、服务器前，先在旧配置和权限下删除受影响的 Service，等其 finalizer 完成，确认新旧 VIP 的自有 LB 已清理，再调整配置并滚动重启。确认新配置就绪后，移除已退出 namespace 的应用 RoleBinding。由全集群切换到列表时先为保留的 namespace 建立 RoleBinding，再移除旧的应用 ClusterRoleBinding。仅执行 kubectl apply 不会删除旧授权。若已经误改，先恢复原配置、身份及权限并滚动重启，再继续清理。撤除部署时也应先清理 Service。管理员应在清理完成后再重新分配地址，Incus 删除调用与先前的归属读取之间存在并发窗口。
 
 Kubernetes 事件用于定位地址冲突、端口错误、无可用后端和外部 API 错误。应用状态可查看 `status.loadBalancer.ingress` 及 `incus-lb-controller.io/IPRequestSatisfied`。在 Local 策略下某族失去所有合格后端时，该族地址继续保留，控制器清空该族监听及后端。
 
@@ -29,6 +40,8 @@ Kubernetes 事件用于定位地址冲突、端口错误、无可用后端和外
 
 新建和恢复的绑定带有 `requireReservationIdentity`。旧格式绑定升级时，`legacyVIPs` 只记录升级前绑定中的地址。这些地址的 LB 在三个部署和 Service 名称标记均缺失时，可凭原有 UID 和地址族继续维护。完整标记指向他人的对象会保留，标记不完整时等待核实。地址退役后即失去这项兼容资格。若清理遇到同 UID、无完整标记且未记入旧绑定的 LB，管理员须在原目标网络核实归属。
 
+回退到只支持单 namespace 的版本前，先按上述步骤收窄至一个业务 namespace，并在旧版本的配置中恢复单值字段 `services.watchNamespace`。
+
 回退到无法读取当前绑定格式的版本（包括 `a5e17f4` 及更早版本）时，旧版会拒绝含未知字段的绑定。即使换址已经完成，绑定仍可含有持久字段 `requireReservationIdentity` 和 `legacyVIPs`。请保留受影响 Service 的声明，在当前版本删除这些 Service，确认 finalizer 已释放且其 Incus LB 已清理，再降级并按原声明重建。
 
-新建 VIP 时，控制器先在 Incus 创建无监听端口的对象，随后核对归属并配置转发。如果创建请求超时，且 Incus 在 Service 清理完成后才创建对象，获选副本会定期扫描目标网络。它只回收带有本部署标记、属于业务 namespace 且位于允许 CIDR 内的遗留对象，并从 Kubernetes API 直接核对 Service 的身份。部署标记使用控制器 namespace 的 UID，跨副本和滚动升级保持稳定。删除并重建该 namespace 前，应先确认遗留对象已清理。升级前缺少部署标记的对象仍由对应的 Service 按原绑定管理；其 Service 已消失时需要管理员核对归属。
+新建 VIP 时，控制器先在 Incus 创建无监听端口的对象，随后核对归属并配置转发。如果创建请求超时，且 Incus 在 Service 清理完成后才创建对象，获选副本会定期扫描目标网络。它只回收带有本部署标记、具有完整 Service 身份、属于当前观察范围且位于允许 CIDR 内的遗留对象，并从 Kubernetes API 直接核对 Service 的身份。部署标记使用控制器 namespace 的 UID，跨副本和滚动升级保持稳定。删除并重建该 namespace 前，应先确认遗留对象已清理。升级前缺少部署标记的对象仍由对应的 Service 按原绑定管理；其 Service 已消失时需要管理员核对归属。

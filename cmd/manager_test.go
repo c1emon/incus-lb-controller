@@ -155,6 +155,45 @@ func (r replicaLB) DeleteReservation(_ context.Context, res incus.Reservation) e
 	return nil
 }
 
+// overrideNamespace installs another copy of the restricted RoleBinding.
+func installRBAC(t *testing.T, api client.Client, path, overrideNamespace string) {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	decoder := yaml.NewYAMLOrJSONDecoder(f, 4096)
+	for {
+		var obj unstructured.Unstructured
+		err := decoder.Decode(&obj)
+		if errors.Is(err, io.EOF) {
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if overrideNamespace != "" {
+			if obj.GetKind() != "RoleBinding" {
+				t.Fatalf("expected RoleBinding in %s, got %s", path, obj.GetKind())
+			}
+			obj.SetNamespace(overrideNamespace)
+		}
+		if err := api.Create(t.Context(), &obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func controllerCredentials(kube *rest.Config) *rest.Config {
+	cfg := rest.CopyConfig(kube)
+	cfg.Impersonate = rest.ImpersonationConfig{
+		UserName: "system:serviceaccount:incus-lb-system:incus-lb-controller",
+		Groups:   []string{"system:authenticated", "system:serviceaccounts", "system:serviceaccounts:incus-lb-system"},
+	}
+	return cfg
+}
+
 func TestReadinessRequiresSyncedCache(t *testing.T) {
 	synced := false
 	fake := &informertest.FakeInformers{Synced: &synced}
@@ -226,24 +265,9 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 		must(api.Create(ctx, &core.Namespace{ObjectMeta: metav1.ObjectMeta{Name: n}}))
 	}
 	// Exercise the deployment roles with the same namespace split as the example.
-	rbac, err := os.Open("../config/rbac/access.yaml")
-	must(err)
-	defer rbac.Close()
-	decoder := yaml.NewYAMLOrJSONDecoder(rbac, 4096)
-	for {
-		var obj unstructured.Unstructured
-		err := decoder.Decode(&obj)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		must(err)
-		must(api.Create(ctx, &obj))
-	}
-	replicaConfig := rest.CopyConfig(kube)
-	replicaConfig.Impersonate = rest.ImpersonationConfig{
-		UserName: "system:serviceaccount:incus-lb-system:incus-lb-controller",
-		Groups:   []string{"system:authenticated", "system:serviceaccounts", "system:serviceaccounts:incus-lb-system"},
-	}
+	installRBAC(t, api, "../config/rbac/common/access.yaml", "")
+	installRBAC(t, api, "../config/rbac/restricted/binding.yaml", "")
+	replicaConfig := controllerCredentials(kube)
 	for name, address := range map[string]string{"worker-a": "10.42.0.10", "worker-b": "10.42.0.11"} {
 		n := &core.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"entry": "yes"}}}
 		must(api.Create(ctx, n))
@@ -438,7 +462,7 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 	}
 	if !reassigned {
 		verifyTimedDriftRepair(t, api, svc, state, next, eventually)
-		verifyServiceHandoff(t, api, state, svc.Namespace, next.Next())
+		verifyServiceHandoff(t, api, state, svc.Namespace, svc.Namespace, next.Next())
 	}
 }
 

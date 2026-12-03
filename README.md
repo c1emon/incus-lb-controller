@@ -8,7 +8,7 @@ With a manually configured Incus load balancer, changing a Service port or movin
 
 ## How it works
 
-The controller is written in Go and uses Kubernetes controller-runtime to watch one application namespace and the cluster's Nodes. It calls the Incus HTTPS API using a project-scoped client certificate.
+The controller is written in Go and uses Kubernetes controller-runtime to watch Services and EndpointSlices in selected namespaces (or across the cluster), along with the cluster's Nodes. It calls the Incus HTTPS API using a project-scoped client certificate.
 
 ```mermaid
 flowchart TB
@@ -38,7 +38,7 @@ For both policies, an ingress node must match the configured labels, be Ready an
 Run these commands from the repository root with `kubectl` pointed at your cluster. The example uses namespaces `incus-lb-system` and `lb-test`. Create them if needed.
 
 - Reserve an IPv4 VIP on a subnet routed to your Incus OVN network. Choose an ingress node whose NodePort is reachable from that network.
-- Edit [the controller configuration](config/manager/config.yaml). Set the Incus HTTPS endpoint, project and OVN network. Set `services.allowedVIPCIDRs` to the reserved range and keep `services.watchNamespace: lb-test` for this example.
+- Edit [the controller configuration](config/manager/config.yaml). Set the Incus HTTPS endpoint, project and OVN network. Set `services.allowedVIPCIDRs` to the reserved range and keep `services.watchNamespaces: [lb-test]` for this example.
 - Prepare a project-scoped Incus client certificate with access to manage load balancers and read the network and its forwards. See the [operations guide](docs/operations.md) for the required permissions and certificate setup.
 
 ### 2. Deploy the controller
@@ -60,6 +60,8 @@ kubectl -n incus-lb-system create secret generic incus-lb-controller-tls \
 kubectl apply -k config/default
 kubectl -n incus-lb-system rollout status deployment/incus-lb-controller
 ```
+
+The default install grants application access in `lb-test`. To share the same OVN network with more namespaces, list them in `services.watchNamespaces` and install the application RoleBinding in each. For cluster-wide access, edit [the cluster-wide configuration](config/cluster-wide/config.yaml) and deploy with `kubectl apply -k config/cluster-wide`. An empty or omitted list includes namespaces created after startup. All watched Services contend for the same VIPs. A waiting Service can take over once the owner releases its VIP.
 
 ### 3. Expose an application
 
@@ -99,7 +101,7 @@ To remove the example, run `kubectl -n lb-test delete service web` while the con
 
 ## Further reading
 
-- [Roadmap](docs/roadmap.md) sets priorities for shared deployments, controller metrics and multi-network support.
+- [Roadmap](docs/roadmap.md) covers controller metrics, release distribution and multi-network support.
 - [Service examples and troubleshooting (中文)](docs/services.md) covers dual stack, Local traffic policy, VIP changes and status conditions.
 - [Deployment and operations (中文)](docs/operations.md) covers authentication, RBAC, configuration changes, recovery and downgrade.
 - [Testing and field validation (中文)](docs/validation.md) describes the local test suite and links to results from a dual-stack K3s deployment.

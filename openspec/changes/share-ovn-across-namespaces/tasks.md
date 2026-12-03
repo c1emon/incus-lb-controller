@@ -12,5 +12,5 @@
 
 ## 3. 部署与验收
 
-- [ ] 3.1 更新两种模式的 RBAC、示例配置、README、收窄范围操作说明和路线图。
-- [ ] 3.2 通过 envtest 验证受限及全集群 watch、后来创建的 namespace 和事件路由；运行 hack/test-envtest.sh，渲染并检查两种 RBAC 清单。
+- [x] 3.1 更新两种模式的 RBAC、示例配置、README、收窄范围操作说明和路线图。
+- [x] 3.2 通过 envtest 验证受限及全集群 watch、后来创建的 namespace 和事件路由；运行 hack/test-envtest.sh，渲染并检查两种 RBAC 清单。
