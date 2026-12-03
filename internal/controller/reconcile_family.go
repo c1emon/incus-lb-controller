@@ -60,7 +60,8 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 	for f, fb := range p.b.Families {
 		want := p.request[f]
 		removed := p.request != nil && !want.IsValid()
-		if p.frozen[f] && !(publishedOnly && removed) {
+		// Recovery has already stopped removed families using every available hint.
+		if p.frozen[f] || publishedOnly && removed {
 			continue
 		}
 		if publishedOnly {
@@ -70,7 +71,7 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 			if published := records[f]; published.IsValid() {
 				current = published
 			}
-			if removed || current != fb.Current && current != fb.Candidate {
+			if current != fb.Current && current != fb.Candidate {
 				current = netip.Addr{}
 			}
 			for _, addr := range fb.addresses() {

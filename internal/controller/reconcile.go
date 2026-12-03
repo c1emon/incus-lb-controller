@@ -179,11 +179,18 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		run.tracked[addr] = true
 		run.forgetPublication(addressFamily(addr), addr)
 	}
+	requested, requestErr := RequestedVIPs(s, r.Allowed)
 	if b != nil && !shutdown && !recovered && err == nil && !b.InventoryPending {
 		observed, scanErr := r.Store.ObservedVIPs(ctx, b.UID)
 		if scanErr != nil {
 			run.inputReason, run.inputMessage = "OwnershipUnknown", scanErr.Error()
 			r.warn(s, "InventoryScanFailed", scanErr.Error())
+			for f := range b.Families {
+				if requested != nil && !requested[f].IsValid() {
+					b.InventoryPending = true
+					break
+				}
+			}
 		} else {
 			for _, addr := range observed {
 				fb := b.Families[addressFamily(addr)]
@@ -199,32 +206,21 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		if inventoryErr == nil && err == nil {
 			b.InventoryPending = len(run.unrecorded) != 0
 		}
-		requested, _ := RequestedVIPs(s, r.Allowed)
-		for f := range frozen {
-			if requested != nil && !requested[f].IsValid() {
-				// A removed family has no switch to reconstruct. Keep its slots
-				// until recovery completes, but stop verified listeners now.
-				err = errors.Join(err, run.cleanupRemovedFamily(ctx, f, inventoryErr == nil))
-			}
-		}
-		if err != nil && inventoryErr == nil && !shutdown {
-			// Advance requested healthy families using the regular reservation,
-			// publication and retirement checkpoints, preserving the failed family.
+		if err != nil || inventoryErr != nil {
+			advanceHealthy := false
 			for _, f := range []corev1.IPFamily{corev1.IPv4Protocol, corev1.IPv6Protocol} {
-				if frozen[f] {
+				if requested != nil && !requested[f].IsValid() {
+					// Retirement needs no current/candidate choice. Preserve the
+					// checkpoint until every family's recovery is conclusive.
+					err = errors.Join(err, run.cleanupRemovedFamily(ctx, f, inventoryErr == nil))
 					continue
 				}
-				if requested[f].IsValid() || b.Families[f] != nil && (requested == nil || len(b.Families) > 1) {
-					run.frozen = frozen
-					break
-				}
-				if requested != nil {
-					// Preserve the last finalizer checkpoint for the unresolved
-					// sibling, but retire all evidence for the removed family.
-					err = errors.Join(err, run.cleanupRemovedFamily(ctx, f, true))
+				if !frozen[f] && (requested[f].IsValid() || b.Families[f] != nil) {
+					advanceHealthy = true
 				}
 			}
-			if run.frozen != nil {
+			if advanceHealthy && inventoryErr == nil && !shutdown {
+				run.frozen = frozen
 				recoveryErr = errors.Join(errOwnership, err)
 				err = nil
 			}
@@ -239,7 +235,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		if (err != nil || recovered) && shutdown {
 			err = errors.Join(err, run.disableForRecovery(ctx))
 		} else if inventoryErr != nil {
-			run.request, _ = RequestedVIPs(s, r.Allowed)
+			run.request = requested
 			run.frozen = frozen
 			for _, addr := range run.unrecorded {
 				// An out-of-scope object can invalidate an otherwise readable
@@ -262,11 +258,10 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 			return ctrl.Result{RequeueAfter: time.Millisecond}, recoveryErr
 		}
 	}
-	run.request, err = RequestedVIPs(s, r.Allowed)
-	if err != nil {
-		run.inputReason, run.inputMessage = "InvalidVIPRequest", err.Error()
-		r.warn(s, "InvalidVIPRequest", err.Error())
-		run.request = nil
+	run.request = requested
+	if requestErr != nil {
+		run.inputReason, run.inputMessage = "InvalidVIPRequest", requestErr.Error()
+		r.warn(s, "InvalidVIPRequest", requestErr.Error())
 	}
 	if restricted {
 		run.inputReason, run.inputMessage = sourceRangesReason, sourceRangesMessage

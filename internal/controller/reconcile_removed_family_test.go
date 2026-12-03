@@ -79,6 +79,12 @@ func TestRemovedFamilyWithAmbiguousIngressStopsForwarding(t *testing.T) {
 }
 
 func TestRemovedSecondaryFamilyRetiresDuringPrimaryRecovery(t *testing.T) {
+	for _, policy := range []string{"unrestricted", "source ranges", "invalid port"} {
+		t.Run(policy, func(t *testing.T) { verifyRemovedFamilyDuringRecovery(t, policy) })
+	}
+}
+
+func verifyRemovedFamilyDuringRecovery(t *testing.T, policy string) {
 	f := newReconcileFixture(t)
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
@@ -99,6 +105,12 @@ func TestRemovedSecondaryFamilyRetiresDuringPrimaryRecovery(t *testing.T) {
 		s.Annotations[bindingKey] = string(raw)
 		s.Spec.IPFamilies = []corev1.IPFamily{corev1.IPv4Protocol}
 		s.Annotations[VIPsAnnotation] = vipA.String()
+		switch policy {
+		case "source ranges":
+			s.Spec.LoadBalancerSourceRanges = []string{"198.51.100.0/24"}
+		case "invalid port":
+			s.Spec.Ports[0].NodePort = 0
+		}
 	})
 	checkpoint := f.get().Annotations[bindingKey]
 	// A restored checkpoint can omit a candidate that Incus already opened.
@@ -143,6 +155,9 @@ func TestRemovedSecondaryFamilyRetiresDuringPrimaryRecovery(t *testing.T) {
 			t.Fatal("lost checkpoint or IPv4 publication during recovery")
 		}
 	}
+	if rules := f.store.lbs[vipA].rules; policy != "unrestricted" && len(rules.Ports)+len(rules.Backends) != 0 {
+		t.Fatal("restricted IPv4 reservation is still forwarding")
+	}
 	f.r.Store = f.store
 	f.restart()
 	f.steps(4)
@@ -150,5 +165,50 @@ func TestRemovedSecondaryFamilyRetiresDuringPrimaryRecovery(t *testing.T) {
 	b, err := f.r.loadBinding(f.get())
 	if err != nil || b == nil || b.Families[corev1.IPv4Protocol] == nil || b.Families[corev1.IPv6Protocol] != nil {
 		t.Fatalf("unexpected recovered binding: %+v, %v", b, err)
+	}
+}
+
+func TestRemovedFamilyClosesStatusHintsDuringInventoryFailure(t *testing.T) {
+	f := newReconcileFixture(t)
+	f.edit(func(s *corev1.Service) {
+		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
+		s.Annotations[VIPsAnnotation] += "," + vip6.String()
+	})
+	f.steps(4)
+	extra := vip6.Next()
+	f.store.lbs[extra] = f.store.lbs[vip6]
+	s := f.get()
+	// A shared status writer replaces the published address with an
+	// unrecorded reservation. Only the publication condition still names vip6.
+	for i := range s.Status.LoadBalancer.Ingress {
+		if ingressAddr(s.Status.LoadBalancer.Ingress[i]) == vip6 {
+			s.Status.LoadBalancer.Ingress[i] = corev1.LoadBalancerIngress{IP: extra.String()}
+		}
+	}
+	if err := f.k.Status().Update(f.ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	f.edit(func(s *corev1.Service) {
+		s.Spec.IPFamilies = s.Spec.IPFamilies[:1]
+		s.Annotations[VIPsAnnotation] = vipA.String()
+	})
+	f.r.Store = inventoryReadFailure{f.store}
+	if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected inventory failure, got %v", err)
+	}
+	for _, addr := range []netip.Addr{vip6, extra} {
+		if lb, ok := f.store.lbs[addr]; !ok || len(lb.rules.Ports)+len(lb.rules.Backends) != 0 {
+			t.Fatalf("expected a closed allocation at %s", addr)
+		}
+	}
+	f.r.Store = f.store
+	f.steps(4)
+	for _, addr := range []netip.Addr{vip6, extra} {
+		if _, ok := f.store.lbs[addr]; ok {
+			t.Fatalf("allocation %s survived inventory recovery", addr)
+		}
+	}
+	if !hasIngress(f.get(), extra) || confirmedPublication(f.get(), vip6) {
+		t.Fatal("unexpected removed-family publication or shared ingress")
 	}
 }
