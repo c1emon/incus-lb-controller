@@ -96,7 +96,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		scoped.Store = reservationIdentityStore{LBStore: r.Store, owner: r.serviceOwner(s), cleanup: leaving}
 		r = &scoped
 	}
-	if b == nil && shutdown && (err != nil || !leaving) {
+	if b == nil && (shutdown || leaving) && (err != nil || !leaving) {
 		// A damaged checkpoint cannot authorize writes. Only current-target
 		// reservations with the complete deployment and Service identity can.
 		err = errors.Join(err, r.disableUnboundReservations(ctx, s))

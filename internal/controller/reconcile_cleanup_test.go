@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -166,5 +167,24 @@ func TestBlockedFinalizerDoesNotRewriteStableFailure(t *testing.T) {
 	f.steps(1)
 	if err := f.k.Get(f.ctx, f.req.NamespacedName, new(corev1.Service)); !apierrors.IsNotFound(err) {
 		t.Fatalf("cleanup did not resume: %v", err)
+	}
+}
+
+func TestDeletingServiceWithDamagedBindingClosesVerifiedListeners(t *testing.T) {
+	f := newReconcileFixture(t)
+	f.steps(4)
+	s := f.get()
+	owner := f.r.serviceOwner(s)
+	f.r.Store = &unboundReservationStore{f.store, []incus.Reservation{{Owner: owner, VIP: vipA}}}
+	f.edit(func(s *corev1.Service) { delete(s.Annotations, bindingKey) })
+	if err := f.k.Delete(f.ctx, f.get()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.step(); !errors.Is(err, errOwnership) {
+		t.Fatalf("missing checkpoint diagnosis: %v", err)
+	}
+	lb, found := f.store.lbs[vipA]
+	if !found || len(lb.rules.Ports)+len(lb.rules.Backends) != 0 || !slices.Contains(f.get().Finalizers, Finalizer) {
+		t.Fatal("deleting Service lost ownership evidence or continued forwarding")
 	}
 }
