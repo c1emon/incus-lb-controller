@@ -95,3 +95,85 @@ func TestUnsafeServiceWithoutBinding(t *testing.T) {
 		})
 	}
 }
+
+func (m *unboundReservationStore) OwnsReservation(_ context.Context, res incus.Reservation) (bool, error) {
+	return slices.Contains(m.listed, res), nil
+}
+
+func TestRecoverConfirmedPublicationWithoutMetadata(t *testing.T) {
+	for _, scenario := range []string{"invalid request", "replacement", "lost ownership", "uncertain ownership", "type exit", "outside scope"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newReconcileFixture(t)
+			f.steps(3)
+			s := f.get()
+			s.Status.LoadBalancer.Ingress = append(s.Status.LoadBalancer.Ingress, corev1.LoadBalancerIngress{Hostname: "external.example"})
+			if err := f.k.Status().Update(f.ctx, s); err != nil {
+				t.Fatal(err)
+			}
+			f.edit(func(s *corev1.Service) {
+				s.Finalizers = nil
+				delete(s.Annotations, bindingKey)
+				delete(s.Annotations, VIPsAnnotation)
+				if scenario == "replacement" {
+					s.Annotations[VIPsAnnotation] = vipB.String()
+				}
+				if scenario == "type exit" {
+					s.Spec.Type = corev1.ServiceTypeClusterIP
+					s.Spec.LoadBalancerClass = nil
+				}
+			})
+			owner := incus.ServiceOwner{DeploymentUID: f.r.DeploymentUID, Namespace: s.Namespace, Name: s.Name, UID: string(s.UID)}
+			scoped := &unboundReservationStore{f.store, []incus.Reservation{{Owner: owner, VIP: vipA}}}
+			f.r.Store = scoped
+			switch scenario {
+			case "uncertain ownership", "outside scope":
+				if scenario == "outside scope" {
+					f.r.Allowed = nil
+				} else {
+					f.r.Store = f.store // returns an ownership lookup error
+				}
+				if err := f.step(); !errors.Is(err, errOwnership) {
+					t.Fatalf("expected ownership uncertainty, got %v", err)
+				}
+				s := f.get()
+				if !confirmedPublication(s, vipA) || !hasIngress(s, vipA) || len(s.Finalizers) != 0 {
+					t.Fatal("uncertain recovery lost evidence or manufactured a checkpoint")
+				}
+				return
+			case "lost ownership":
+				scoped.listed[0].Owner.Name = "other-service"
+				f.steps(2)
+			case "type exit":
+				f.steps(1)
+			default:
+				if err := f.r.collectReservations(f.ctx); err != nil {
+					t.Fatal(err)
+				}
+				f.steps(1)
+				b, err := f.r.loadBinding(f.get())
+				if err != nil || b == nil || b.Families[corev1.IPv4Protocol].Current != vipA || len(f.store.lbs) != 1 {
+					t.Fatalf("failed to checkpoint old publication before external work: %+v, %v", b, err)
+				}
+				f.steps(5)
+			}
+			after := f.get()
+			if !slices.ContainsFunc(after.Status.LoadBalancer.Ingress, func(e corev1.LoadBalancerIngress) bool { return e.Hostname == "external.example" }) {
+				t.Fatal("removed another writer's ingress")
+			}
+			switch scenario {
+			case "type exit", "lost ownership":
+				if hasIngress(after, vipA) || confirmedPublication(after, vipA) || f.store.created[vipA] != 1 || len(f.store.lbs[vipA].rules.Ports) == 0 {
+					t.Fatal("stale publication survived or a load balancer was modified")
+				}
+			case "replacement":
+				if _, old := f.store.lbs[vipA]; old || hasIngress(after, vipA) || !confirmedPublication(after, vipB) || !hasIngress(after, vipB) {
+					t.Fatal("replacement failed to retire old address or publish new one")
+				}
+			case "invalid request":
+				if !confirmedPublication(after, vipA) || !hasIngress(after, vipA) || len(f.store.lbs[vipA].rules.Ports) == 0 || f.store.created[vipA] != 1 {
+					t.Fatal("invalid declaration lost the working publication")
+				}
+			}
+		})
+	}
+}

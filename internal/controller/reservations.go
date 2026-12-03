@@ -88,10 +88,14 @@ func (c *Reconciler) recoverReservation(ctx context.Context, res incus.Reservati
 		if marked || slices.Contains(s.Finalizers, Finalizer) {
 			return nil
 		}
-		if s.DeletionTimestamp.IsZero() && Managed(&s, c.Namespace) &&
-			(len(s.Spec.LoadBalancerSourceRanges) > 0 || ValidatePorts(&s) != nil) {
-			// Both checkpoints may have been lost while the Service was active.
-			return c.Store.DisableReservation(ctx, res)
+		if s.DeletionTimestamp.IsZero() && Managed(&s, c.Namespace) {
+			if len(s.Spec.LoadBalancerSourceRanges) > 0 || ValidatePorts(&s) != nil {
+				return c.Store.DisableReservation(ctx, res)
+			}
+			if confirmedPublication(&s, res.VIP) {
+				// The Service pass can reconstruct this lost metadata checkpoint.
+				return nil
+			}
 		}
 	}
 	// The Service has no checkpoint for this reservation. Recover only the

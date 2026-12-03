@@ -252,15 +252,33 @@ func (c *Client) readOwned(server sdk.InstanceServer, uid string, vip netip.Addr
 
 // Owns reports whether the configured network contains this Service's VIP.
 func (c *Client) Owns(ctx context.Context, uid string, vip netip.Addr) (bool, error) {
+	return c.owns(ctx, uid, vip, nil)
+}
+
+func (c *Client) OwnsReservation(ctx context.Context, res Reservation) (bool, error) {
+	if res.Owner.DeploymentUID == "" || res.Owner.Namespace == "" || res.Owner.Name == "" {
+		return false, errors.New("missing reservation scope")
+	}
+	return c.owns(ctx, res.Owner.UID, res.VIP, &res.Owner)
+}
+
+func (c *Client) owns(ctx context.Context, uid string, vip netip.Addr, owner *ServiceOwner) (bool, error) {
 	server := c.server.WithContext(ctx)
 	if _, err := c.target(server); err != nil {
 		return false, err
 	}
-	_, _, err := c.readOwned(server, uid, vip)
+	lb, _, err := c.readOwned(server, uid, vip)
 	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
 		return false, nil
 	}
-	return err == nil, err
+	if err != nil || owner == nil {
+		return err == nil, err
+	}
+	current := reservationOwner(lb)
+	if current.DeploymentUID == "" || current.Namespace == "" || current.Name == "" {
+		return false, errors.New("incomplete Service reservation identity")
+	}
+	return current == *owner, nil
 }
 
 // OwnedVIPs returns a complete inventory for this UID on the configured network.

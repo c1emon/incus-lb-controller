@@ -48,6 +48,9 @@ func (m *testLBStore) Subnets(context.Context) (map[bool]netip.Prefix, error) {
 func (m *testLBStore) Reservations(context.Context, string, string) ([]incus.Reservation, error) {
 	return nil, nil
 }
+func (m *testLBStore) OwnsReservation(context.Context, incus.Reservation) (bool, error) {
+	return false, errors.New("unexpected scoped ownership lookup")
+}
 func (m *testLBStore) DisableReservation(context.Context, incus.Reservation) error {
 	return errors.New("unexpected reservation disable")
 }

@@ -93,6 +93,9 @@ func (r replicaLB) OwnedVIPs(_ context.Context, uid string) ([]netip.Addr, error
 func (r replicaLB) Reservations(context.Context, string, string) ([]incus.Reservation, error) {
 	return nil, nil
 }
+func (r replicaLB) OwnsReservation(context.Context, incus.Reservation) (bool, error) {
+	return false, errors.New("unexpected scoped ownership lookup")
+}
 func (r replicaLB) DisableReservation(context.Context, incus.Reservation) error {
 	return errors.New("unexpected reservation disable")
 }

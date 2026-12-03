@@ -70,6 +70,10 @@ func (r *Reconciler) allowedAddress(addr netip.Addr) bool {
 	return addr.IsValid() && addr.Zone() == "" && !addr.Is4In6() && slices.ContainsFunc(r.Allowed, func(p netip.Prefix) bool { return p.Contains(addr) })
 }
 
+func (r *Reconciler) newBinding(s *corev1.Service) *binding {
+	return &binding{UID: string(s.UID), Endpoint: r.Endpoint, Project: r.Project, Network: r.Network, Families: make(map[corev1.IPFamily]*familyBinding)}
+}
+
 func (r *Reconciler) loadBinding(s *corev1.Service) (*binding, error) {
 	raw, marked := s.Annotations[bindingKey]
 	finalized := slices.Contains(s.Finalizers, Finalizer)

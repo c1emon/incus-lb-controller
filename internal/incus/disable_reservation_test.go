@@ -22,3 +22,19 @@ func TestDisableReservationRechecksIdentity(t *testing.T) {
 		t.Fatalf("disable current owner's reservation: %v", err)
 	}
 }
+
+func TestOwnsReservationNeedsFullIdentity(t *testing.T) {
+	c, server, vip, _ := activeLBForRetry(t)
+	res := Reservation{Owner: testOwner("owner"), VIP: vip}
+	if owned, err := c.OwnsReservation(t.Context(), res); !owned || err != nil {
+		t.Fatalf("current reservation: owned=%v err=%v", owned, err)
+	}
+	server.object.Config[deploymentKey] = "another"
+	if owned, err := c.OwnsReservation(t.Context(), res); owned || err != nil {
+		t.Fatalf("foreign deployment: owned=%v err=%v", owned, err)
+	}
+	delete(server.object.Config, deploymentKey)
+	if owned, err := c.OwnsReservation(t.Context(), res); owned || err == nil {
+		t.Fatalf("incomplete identity: owned=%v err=%v", owned, err)
+	}
+}

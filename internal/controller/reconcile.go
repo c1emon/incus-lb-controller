@@ -20,6 +20,7 @@ import (
 type LBStore interface {
 	reservationStore
 	Owns(context.Context, string, netip.Addr) (bool, error)
+	OwnsReservation(context.Context, incus.Reservation) (bool, error)
 	OwnedVIPs(context.Context, string) ([]netip.Addr, error)
 	ObservedVIPs(context.Context, string) ([]netip.Addr, error)
 	Subnets(context.Context) (map[bool]netip.Prefix, error)
@@ -97,9 +98,24 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		r.warn(s, "InvalidBinding", err.Error())
 		return ctrl.Result{}, errors.Join(errOwnership, err)
 	}
+	if b == nil {
+		records := publicationRecords(s)
+		for _, addr := range records {
+			if !r.allowedAddress(addr) {
+				return ctrl.Result{}, fmt.Errorf("%w: published VIP %s outside allowedVIPCIDRs", errOwnership, addr)
+			}
+		}
+		if len(records) > 0 {
+			if !leaving {
+				return r.restoreUnboundPublications(ctx, s, records)
+			}
+			s.Status.LoadBalancer.Ingress = slices.DeleteFunc(s.Status.LoadBalancer.Ingress, func(entry corev1.LoadBalancerIngress) bool {
+				addr := ingressAddr(entry)
+				return addr.IsValid() && records[addressFamily(addr)] == addr
+			})
+		}
+	}
 	if leaving && b == nil {
-		// A rejected declaration can have a Condition without ever having
-		// reserved an address. On exit only remove the Condition we own.
 		removed := meta.RemoveStatusCondition(&s.Status.Conditions, requestCondition)
 		if meta.RemoveStatusCondition(&s.Status.Conditions, syncCondition) || removed {
 			return ctrl.Result{}, r.Client.Status().Update(ctx, s)
@@ -220,7 +236,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		return run.finish(ctx, nil)
 	}
 	if b == nil {
-		run.b = &binding{UID: string(s.UID), Endpoint: r.Endpoint, Project: r.Project, Network: r.Network, Families: make(map[corev1.IPFamily]*familyBinding)}
+		run.b = r.newBinding(s)
 	}
 	unrecordedErr := run.reconcileUnrecorded(ctx, shutdown)
 	run.prepareFamilies(!shutdown)
