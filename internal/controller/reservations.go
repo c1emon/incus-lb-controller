@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 
 	"github.com/c1emon/incus-lb-controller/internal/incus"
@@ -24,24 +25,56 @@ func (c *Reconciler) disableUnboundReservations(ctx context.Context, s *corev1.S
 		return errors.New("missing reservation scope")
 	}
 	reservations, err := c.Store.Reservations(ctx, owner.DeploymentUID, owner.Namespace)
-	if err != nil {
-		return fmt.Errorf("list Service reservations: %w", err)
-	}
 	var result error
+	if err != nil {
+		result = fmt.Errorf("list Service reservations: %w", err)
+	}
+	// Status and the current request supply lookup addresses, never ownership.
+	// An inventory failure must not leave a known, verifiable listener open.
+	targets := make(map[netip.Addr]bool)
+	for _, addr := range publicationRecords(s) {
+		targets[addr] = true
+	}
+	for _, entry := range s.Status.LoadBalancer.Ingress {
+		if addr := ingressAddr(entry); c.allowedAddress(addr) {
+			targets[addr] = true
+		}
+	}
+	_, marked := s.Annotations[bindingKey]
+	if err != nil || len(targets) > 0 || marked || slices.Contains(s.Finalizers, Finalizer) {
+		requested, _ := RequestedVIPs(s, c.Allowed)
+		for _, addr := range requested {
+			targets[addr] = true
+		}
+	}
 	for _, res := range reservations {
-		if res.Owner != owner {
+		if res.Owner == owner {
+			targets[res.VIP] = true
+		}
+	}
+	for addr := range targets {
+		if !c.allowedAddress(addr) {
+			result = errors.Join(result, fmt.Errorf("VIP %s outside allowedVIPCIDRs", addr))
 			continue
 		}
-		// Even a successfully closed listener still lacks a valid checkpoint.
-		if result == nil {
+		res := incus.Reservation{Owner: owner, VIP: addr}
+		owned, err := c.Store.OwnsReservation(ctx, res)
+		if err != nil {
+			result = errors.Join(result, fmt.Errorf("check reservation %s: %w", addr, err))
+			continue
+		}
+		if !owned {
+			continue
+		}
+		// DisableReservation rechecks the full identity before its guarded update.
+		err = c.Store.DisableReservation(ctx, res)
+		if errors.Is(err, incus.ErrConflict) || errors.Is(err, incus.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			result = errors.Join(result, fmt.Errorf("disable reservation %s: %w", addr, err))
+		} else if result == nil {
 			result = errors.New("Service reservation without a valid binding")
-		}
-		if !c.allowedAddress(res.VIP) {
-			result = errors.Join(result, fmt.Errorf("owned VIP %s outside allowedVIPCIDRs", res.VIP))
-			continue
-		}
-		if err := c.Store.DisableReservation(ctx, res); err != nil {
-			result = errors.Join(result, fmt.Errorf("disable reservation %s: %w", res.VIP, err))
 		}
 	}
 	return result
