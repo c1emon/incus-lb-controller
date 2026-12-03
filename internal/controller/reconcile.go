@@ -146,6 +146,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		return ctrl.Result{}, newReconcilePass(r, s, b).cleanupExit(ctx)
 	}
 	var recovered bool
+	var lostPublications []netip.Addr
 	frozen := make(map[corev1.IPFamily]bool)
 	var recoveryErr error
 	if b != nil {
@@ -156,7 +157,10 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 				copy := *original
 				b.Families[f] = &copy
 			}
-			changed, familyErr := r.recoverPublishedFamily(ctx, s, b, f)
+			familyResult, familyErr := r.recoverPublishedFamily(ctx, s, b, f)
+			if familyResult.lostPublication.IsValid() {
+				lostPublications = append(lostPublications, familyResult.lostPublication)
+			}
 			if familyErr != nil {
 				if original == nil {
 					delete(b.Families, f)
@@ -166,22 +170,14 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 				frozen[f] = true
 				err = errors.Join(err, familyErr)
 			} else {
-				recovered = recovered || changed
+				recovered = recovered || familyResult.changed
 			}
 		}
 	}
 	run := newReconcilePass(r, s, b)
-	if b != nil {
-		for f, addr := range publicationRecords(s) {
-			// Recovery restores an owned publication to the binding. A confirmed
-			// publication still missing after a successful lookup has lost its
-			// Incus owner, but we remain responsible for withdrawing its ingress.
-			fb := b.Families[f]
-			if !frozen[f] && r.allowedAddress(addr) && (fb == nil || !slices.Contains(fb.addresses(), addr)) {
-				run.tracked[addr] = true
-				run.lostPublications = append(run.lostPublications, addr)
-			}
-		}
+	for _, addr := range lostPublications {
+		run.tracked[addr] = true
+		run.forgetPublication(addressFamily(addr), addr)
 	}
 	if b != nil && !shutdown && !recovered && err == nil && !b.InventoryPending {
 		observed, scanErr := r.Store.ObservedVIPs(ctx, b.UID)
@@ -224,8 +220,11 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 			}
 		}
 		err = errors.Join(err, inventoryErr)
-		if err == nil && recovered {
-			_, err = run.saveBinding(ctx)
+		var checkpointErr error
+		checkpointPending := recovered && err != nil
+		if recovered && !checkpointPending {
+			_, checkpointErr = run.saveBinding(ctx)
+			err = errors.Join(err, checkpointErr)
 		}
 		if (err != nil || recovered) && shutdown {
 			err = errors.Join(err, run.disableForRecovery(ctx))
@@ -242,8 +241,8 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 			}
 			err = errors.Join(err, run.reconcileFamilies(ctx, true))
 		}
-		if inventoryErr != nil {
-			err = errors.Join(err, run.withdrawLostPublications(ctx, recovered))
+		if checkpointErr == nil {
+			err = errors.Join(err, run.withdrawLostPublications(ctx, checkpointPending, frozen))
 		}
 		if err != nil {
 			r.warn(s, "BindingRecoveryFailed", err.Error())

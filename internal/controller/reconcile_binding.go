@@ -123,32 +123,37 @@ func (r *Reconciler) loadBinding(s *corev1.Service) (*binding, error) {
 	return b, nil
 }
 
+type familyRecovery struct {
+	changed         bool
+	lostPublication netip.Addr
+}
+
 // A Service may be restored with an older copy of its binding annotation.
 // Reconstruct missing published addresses only when Incus confirms this UID owns
 // them. A status entry alone is never permission to update or delete an LB.
-func (r *Reconciler) recoverPublishedFamily(ctx context.Context, s *corev1.Service, b *binding, family corev1.IPFamily) (bool, error) {
-	changed := false
+func (r *Reconciler) recoverPublishedFamily(ctx context.Context, s *corev1.Service, b *binding, family corev1.IPFamily) (familyRecovery, error) {
+	var result familyRecovery
 	if fb := b.Families[family]; fb != nil {
 		if !fb.PreexistingIngress && hasIngress(s, fb.Current) && fb.externalCandidate(s) {
 			owned, err := r.Store.Owns(ctx, b.UID, fb.Candidate)
 			if err != nil {
-				return false, fmt.Errorf("check ownership of published candidate %s: %w", fb.Candidate, err)
+				return result, fmt.Errorf("check ownership of published candidate %s: %w", fb.Candidate, err)
 			}
 			if owned && !confirmedPublication(s, fb.Current) {
-				return false, fmt.Errorf("ambiguous published candidate %s alongside current %s", fb.Candidate, fb.Current)
+				return result, fmt.Errorf("ambiguous published candidate %s alongside current %s", fb.Candidate, fb.Current)
 			}
 			// Checkpoint the origin of this overlapping status entry so it
 			// cannot acknowledge a switch after the old ingress disappears.
 			fb.PreexistingIngress = true
-			changed = true
+			result.changed = true
 		}
 		if hasIngress(s, fb.Retiring) {
 			owned, err := r.Store.Owns(ctx, b.UID, fb.Retiring)
 			if err != nil {
-				return false, fmt.Errorf("check ownership of published retiring VIP %s: %w", fb.Retiring, err)
+				return result, fmt.Errorf("check ownership of published retiring VIP %s: %w", fb.Retiring, err)
 			}
 			if owned && !confirmedPublication(s, fb.Current) {
-				return false, fmt.Errorf("published VIP %s contradicts its retirement", fb.Retiring)
+				return result, fmt.Errorf("published VIP %s contradicts its retirement", fb.Retiring)
 			}
 			fb.externalRetiring = !owned
 		}
@@ -160,36 +165,39 @@ func (r *Reconciler) recoverPublishedFamily(ctx context.Context, s *corev1.Servi
 	if r.allowedAddress(published) && (before == nil || !slices.Contains(before.addresses(), published)) {
 		owned, err := r.Store.Owns(ctx, b.UID, published)
 		if err != nil {
-			return changed, fmt.Errorf("check ownership of published %s VIP %s: %w", family, published, err)
+			return result, fmt.Errorf("check ownership of published %s VIP %s: %w", family, published, err)
 		}
 		// A newer publication supersedes an older checkpoint even if its
 		// listener was reassigned. Only a currently requested VIP can be
 		// created; the old listener is maintained through UpdateOwned.
-		if !owned && before == nil {
-			return changed, nil
+		if !owned {
+			result.lostPublication = published
+			if before == nil {
+				return result, nil
+			}
 		}
 		recovered := &familyBinding{Current: published}
 		if before != nil {
 			for _, old := range before.addresses() {
 				owned, err := r.Store.Owns(ctx, b.UID, old)
 				if err != nil {
-					return changed, fmt.Errorf("check ownership of recorded %s VIP %s: %w", family, old, err)
+					return result, fmt.Errorf("check ownership of recorded %s VIP %s: %w", family, old, err)
 				}
 				if !owned {
 					continue
 				}
 				if recovered.Retiring.IsValid() {
-					return changed, fmt.Errorf("ambiguous retiring addresses for %s VIP %s", family, published)
+					return result, fmt.Errorf("ambiguous retiring addresses for %s VIP %s", family, published)
 				}
 				recovered.Retiring = old
 			}
 		}
 		b.Families[family] = recovered
-		changed = true
+		result.changed = true
 	}
 	fb := b.Families[family]
 	if fb == nil || !hasIngress(s, fb.Current) {
-		return changed, nil
+		return result, nil
 	}
 	for _, entry := range s.Status.LoadBalancer.Ingress {
 		addr := ingressAddr(entry)
@@ -198,7 +206,7 @@ func (r *Reconciler) recoverPublishedFamily(ctx context.Context, s *corev1.Servi
 		}
 		owned, err := r.Store.Owns(ctx, b.UID, addr)
 		if err != nil {
-			return changed, fmt.Errorf("check ownership of additional %s ingress %s: %w", family, addr, err)
+			return result, fmt.Errorf("check ownership of additional %s ingress %s: %w", family, addr, err)
 		}
 		if !owned {
 			continue
@@ -207,12 +215,12 @@ func (r *Reconciler) recoverPublishedFamily(ctx context.Context, s *corev1.Servi
 		// status conflict. Reconcile it again before accepting the switch.
 		request, _ := RequestedVIPs(s, r.Allowed)
 		if published != fb.Current || request[family] != addr || fb.Candidate.IsValid() || fb.Retiring.IsValid() {
-			return changed, fmt.Errorf("ambiguous owned ingress %s alongside current %s", addr, fb.Current)
+			return result, fmt.Errorf("ambiguous owned ingress %s alongside current %s", addr, fb.Current)
 		}
 		fb.reserve(s, addr)
-		changed = true
+		result.changed = true
 	}
-	return changed, nil
+	return result, nil
 }
 
 func addressFamily(addr netip.Addr) corev1.IPFamily {

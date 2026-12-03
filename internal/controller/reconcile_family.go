@@ -124,6 +124,16 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 			continue
 		}
 		if readErr != nil {
+			// A leader may have saved a recovered Current and then lost its
+			// status write. Verify that publication even while discovery is down.
+			if current := fb.Current; current.IsValid() && p.acknowledged[f] == current {
+				owned, err := p.Store.Owns(ctx, p.b.UID, current)
+				if err != nil {
+					result = errors.Join(result, p.failure(f, current, err))
+				} else if !owned {
+					p.forgetPublication(f, current)
+				}
+			}
 			result = errors.Join(result, p.failure(f, address, readErr))
 			continue
 		}

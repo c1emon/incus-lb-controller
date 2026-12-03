@@ -67,10 +67,12 @@ func TestInventoryFailureMaintainsPublishedListeners(t *testing.T) {
 		s.Annotations[VIPsAnnotation] = vipA.String()
 	})
 	delete(f.store.lbs, vipA)
-	// Discovery is unavailable too, so no point lookup has proven the loss.
+	// An unavailable point read leaves the last publication intact.
+	f.r.Store = inventoryAndPointFailure{inventoryReadFailure{f.store}, vipA}
 	f.store.subnetErr = context.DeadlineExceeded
 	checkPending()
 	f.status(true, vipA, vip6)
+	f.r.Store = inventoryReadFailure{f.store}
 	f.store.subnetErr = nil
 	checkPending()
 	f.status(false, vip6)
@@ -89,6 +91,85 @@ func TestInventoryFailureMaintainsPublishedListeners(t *testing.T) {
 	f.status(true, vipA)
 	if len(f.store.lbs) != 1 {
 		t.Fatal("did not finish deferred cleanup")
+	}
+}
+
+type inventoryAndPointFailure struct {
+	inventoryReadFailure
+	address netip.Addr
+}
+
+func (s inventoryAndPointFailure) OwnsReservation(ctx context.Context, res incus.Reservation) (bool, error) {
+	if res.VIP == s.address {
+		return false, context.DeadlineExceeded
+	}
+	return s.testLBStore.OwnsReservation(ctx, res)
+}
+
+func TestStaleBindingWithdrawsReassignedPublicationWithoutDiscovery(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		inventoryFails bool
+		statusConflict bool
+		oldLookupFails bool
+	}{
+		{name: "inventory available"},
+		{name: "inventory unavailable", inventoryFails: true},
+		{name: "retry after status conflict", inventoryFails: true, statusConflict: true},
+		{name: "old slot initially unreadable", oldLookupFails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReconcileFixture(t)
+			f.steps(4)
+			stale := f.get().Annotations[bindingKey]
+			f.request(vipB)
+			f.steps(2)
+			f.status(true, vipB)
+			f.edit(func(s *corev1.Service) { s.Annotations[bindingKey] = stale })
+			foreign := f.store.lbs[vipB]
+			foreign.uid = "new-owner"
+			f.store.lbs[vipB] = foreign
+			f.store.subnetErr = context.DeadlineExceeded
+			if tc.oldLookupFails {
+				f.r.Store = ownershipReadFailure{f.store, vipA}
+				for range 2 {
+					if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
+						t.Fatalf("expected old slot lookup failure, got %v", err)
+					}
+					f.status(false)
+					s := f.get()
+					if !confirmedPublication(s, vipB) || s.Annotations[bindingKey] != stale {
+						t.Fatal("lost the switch evidence before the old slot could be recovered")
+					}
+					f.restart()
+				}
+				f.r.Store = f.store
+			}
+			if tc.inventoryFails {
+				f.r.Store = inventoryReadFailure{f.store}
+			}
+			if tc.statusConflict {
+				f.r.Client = cleanupStatusConflict{f.k}
+				if err := f.step(); !apierrors.IsConflict(err) {
+					t.Fatalf("expected status conflict, got %v", err)
+				}
+				f.status(true, vipB)
+				f.r.Client = f.k
+				f.restart()
+			}
+			err := f.step()
+			if tc.inventoryFails && !errors.Is(err, context.DeadlineExceeded) || !tc.inventoryFails && err != nil {
+				t.Fatalf("unexpected recovery error: %v", err)
+			}
+			f.status(false)
+			b, err := f.r.loadBinding(f.get())
+			if err != nil || b == nil || b.Families[corev1.IPv4Protocol].Current != vipB || b.Families[corev1.IPv4Protocol].Retiring != vipA {
+				t.Fatalf("lost switch checkpoint: %+v, %v", b, err)
+			}
+			if confirmedPublication(f.get(), vipB) || f.store.lbs[vipB].uid != foreign.uid || len(f.store.lbs[vipB].rules.Ports) == 0 {
+				t.Fatal("retained a lost publication or modified its new owner's LB")
+			}
+		})
 	}
 }
 

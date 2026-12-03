@@ -83,16 +83,16 @@ func setRequestCondition(s *corev1.Service, order []corev1.IPFamily, records map
 
 // Keep uncertain and third-party status intact during inventory recovery. A
 // definitive point lookup can still withdraw our own publication independently.
-func (p *reconcilePass) withdrawLostPublications(ctx context.Context, recovered bool) error {
+func (p *reconcilePass) withdrawLostPublications(ctx context.Context, checkpoint bool, frozen map[corev1.IPFamily]bool) error {
 	if len(p.lostPublications) == 0 {
 		return nil
 	}
 	s := p.s
 	records := publicationRecords(s)
-	checkpoint := recovered
 	for _, addr := range p.lostPublications {
 		f := addressFamily(addr)
-		if records[f] == addr {
+		// A frozen family still needs its last switch record to recover its slots.
+		if !frozen[f] && records[f] == addr {
 			// Preserve the committed switch before removing its status evidence.
 			if fb := p.b.Families[f]; fb != nil && fb.Candidate == addr {
 				fb.Retiring, fb.Current, fb.Candidate = fb.Current, addr, netip.Addr{}
@@ -108,6 +108,7 @@ func (p *reconcilePass) withdrawLostPublications(ctx context.Context, recovered 
 			return err
 		}
 	}
+	before := s.Status.DeepCopy()
 	s.Status.LoadBalancer.Ingress = slices.DeleteFunc(s.Status.LoadBalancer.Ingress, func(entry corev1.LoadBalancerIngress) bool {
 		return slices.Contains(p.lostPublications, ingressAddr(entry))
 	})
@@ -117,6 +118,9 @@ func (p *reconcilePass) withdrawLostPublications(ctx context.Context, recovered 
 		ok = ok && records[f] == want && hasIngress(s, want)
 	}
 	setRequestCondition(s, publicationOrder(s), records, ok)
+	if apiequality.Semantic.DeepEqual(before, &s.Status) {
+		return nil
+	}
 	return p.Client.Status().Update(ctx, s)
 }
 
