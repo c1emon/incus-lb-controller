@@ -519,6 +519,9 @@ type previousObservation struct {
 }
 
 func (m *previousObservation) ObservedReservations(context.Context, incus.ServiceOwner) ([]netip.Addr, error) {
+	if !m.observed.IsValid() {
+		return nil, nil
+	}
 	return []netip.Addr{m.observed}, nil
 }
 
@@ -552,6 +555,75 @@ func TestStaleObservationCannotSkipPreviousCandidateCleanup(t *testing.T) {
 	backends := f.store.lbs[vipC].rules.Backends
 	if store.freshReads != reads || len(backends) != 1 || backends[0].TargetPort != "31222" {
 		t.Fatal("steady backend update required an authoritative list or failed to update C")
+	}
+}
+
+func TestUnpublishedFamilyRequiresFreshInventory(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		name := "candidate-only checkpoint"
+		if missing {
+			name = "missing IPv4 slot"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newReconcileFixture(t)
+			if missing {
+				f.edit(func(s *corev1.Service) {
+					s.Spec.IPFamilies = []corev1.IPFamily{corev1.IPv6Protocol}
+					s.Annotations[VIPsAnnotation] = vip6.String()
+				})
+				f.steps(4)
+			} else {
+				f.steps(1)
+			}
+			checkpoint := f.get().Annotations[bindingKey]
+			request := func(s *corev1.Service, v4 netip.Addr) {
+				s.Annotations[VIPsAnnotation] = v4.String()
+				if missing {
+					s.Spec.IPFamilies = []corev1.IPFamily{corev1.IPv6Protocol, corev1.IPv4Protocol}
+					s.Annotations[VIPsAnnotation] += "," + vip6.String()
+				}
+			}
+			f.edit(func(s *corev1.Service) { request(s, vipB) })
+			f.steps(1)
+			f.store.afterEnsure = func(addr netip.Addr) {
+				if addr == vipB {
+					f.edit(func(s *corev1.Service) {
+						s.Annotations[bindingKey] = checkpoint
+						request(s, vipC)
+						s.Spec.Ports[0].NodePort = 31123
+					})
+				}
+			}
+			if err := f.step(); !apierrors.IsConflict(err) {
+				t.Fatalf("expected conflict publishing B, got %v", err)
+			}
+			f.store.afterEnsure = nil
+			store := &previousObservation{testLBStore: f.store}
+			if missing {
+				store.observed = vip6
+			}
+			f.r.Store = store
+			f.store.deleteFailure = vipB
+			for range 3 {
+				if err := f.step(); !errors.Is(err, errRetirement) {
+					t.Fatalf("expected pending cleanup of B, got %v", err)
+				}
+			}
+			if f.store.created[vipC] != 0 || len(f.store.lbs[vipB].rules.Ports) != 0 {
+				t.Fatal("opened C or kept B forwarding during pending cleanup")
+			}
+			if missing {
+				backends := f.store.lbs[vip6].rules.Backends
+				if len(backends) != 1 || backends[0].TargetPort != "31123" {
+					t.Fatal("IPv4 cleanup blocked the IPv6 backend update")
+				}
+			}
+			f.store.deleteFailure = netip.Addr{}
+			f.steps(6)
+			if _, exists := f.store.lbs[vipB]; exists || !confirmedPublication(f.get(), vipC) {
+				t.Fatal("did not retire B and publish C")
+			}
+		})
 	}
 }
 

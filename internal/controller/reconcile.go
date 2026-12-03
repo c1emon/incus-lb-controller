@@ -180,27 +180,19 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		run.forgetPublication(addressFamily(addr), addr)
 	}
 	requested, requestErr := RequestedVIPs(s, r.Allowed)
-	if b != nil {
-		// A shared snapshot may predate an open candidate whose status write
-		// conflicted. Account for it before advancing a same-family switch.
-		for f, want := range requested {
-			if fb := b.Families[f]; fb != nil && fb.Current.IsValid() && fb.Current != want {
-				b.InventoryPending = true
-				break
-			}
+	// A shared snapshot may predate a listener whose publication conflicted.
+	// Account for it before opening any unconfirmed target in that family.
+	needInventory := b != nil && (shutdown || recovered || err != nil || b.InventoryPending)
+	for f, want := range requested {
+		if run.acknowledged[f] != want {
+			needInventory = true
+			break
 		}
 	}
-	if b != nil && !shutdown && !recovered && err == nil && !b.InventoryPending {
+	if b != nil && !needInventory {
 		observed, scanErr := r.Store.ObservedVIPs(ctx, b.UID)
 		if scanErr != nil {
 			r.warn(s, "InventoryScanFailed", scanErr.Error())
-			for f, want := range requested {
-				// A restored binding can omit an active, superseded candidate.
-				// Obtain a fresh inventory before starting another switch.
-				if fb := b.Families[f]; fb == nil || fb.Current != want {
-					b.InventoryPending = true
-				}
-			}
 			if requested != nil {
 				for f := range b.Families {
 					if !requested[f].IsValid() {
@@ -227,7 +219,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 			}
 		}
 	}
-	if b != nil && (shutdown || recovered || err != nil || b.InventoryPending) {
+	if b != nil && (needInventory || b.InventoryPending) {
 		inventoryErr := run.discoverUnrecorded(ctx)
 		if inventoryErr == nil && err == nil {
 			b.InventoryPending = len(run.unrecorded) != 0
