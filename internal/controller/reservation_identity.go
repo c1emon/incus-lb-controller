@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 )
@@ -13,15 +14,16 @@ import (
 // established it, including when a later pass discovers another VIP.
 type reservationIdentityStore struct {
 	LBStore
-	owner   incus.ServiceOwner
-	cleanup bool
+	owner      incus.ServiceOwner
+	cleanup    bool
+	legacyVIPs []netip.Addr
 }
 
 func (s reservationIdentityStore) reservation(uid string, vip netip.Addr) (incus.Reservation, error) {
 	if uid == "" || uid != s.owner.UID {
 		return incus.Reservation{}, errors.New("unexpected Service UID for recovered binding")
 	}
-	return incus.Reservation{VIP: vip, Owner: s.owner}, nil
+	return incus.Reservation{VIP: vip, Owner: s.owner, AllowUnmarked: slices.Contains(s.legacyVIPs, vip)}, nil
 }
 
 func (s reservationIdentityStore) Owns(ctx context.Context, uid string, vip netip.Addr) (bool, error) {
@@ -79,7 +81,11 @@ func (s reservationIdentityStore) Ensure(ctx context.Context, owner incus.Servic
 	if owner != s.owner {
 		return errors.New("unexpected Service owner for recovered binding")
 	}
-	return s.EnsureReservation(ctx, incus.Reservation{Owner: owner, VIP: vip}, rules)
+	res, err := s.reservation(owner.UID, vip)
+	if err != nil {
+		return err
+	}
+	return s.EnsureReservation(ctx, res, rules)
 }
 
 func (s reservationIdentityStore) UpdateOwned(ctx context.Context, uid string, vip netip.Addr, rules incus.Rules) error {

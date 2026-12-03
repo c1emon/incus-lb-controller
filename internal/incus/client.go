@@ -43,6 +43,8 @@ type ServiceOwner struct {
 type Reservation struct {
 	Owner ServiceOwner
 	VIP   netip.Addr
+	// AllowUnmarked applies only to addresses recorded by a pre-scope Service binding.
+	AllowUnmarked bool
 }
 
 type Rules struct {
@@ -253,16 +255,24 @@ func (c *Client) readOwned(server sdk.InstanceServer, uid string, vip netip.Addr
 
 // readIdentity verifies the optional reservation markers on the same read that
 // provides the object and ETag for the following operation.
-func (c *Client) readIdentity(server sdk.InstanceServer, uid string, vip netip.Addr, owner *ServiceOwner) (*api.NetworkLoadBalancer, string, error) {
+func (c *Client) readIdentity(server sdk.InstanceServer, uid string, vip netip.Addr, expected *Reservation) (*api.NetworkLoadBalancer, string, error) {
 	lb, etag, err := c.readOwned(server, uid, vip)
-	if err != nil || owner == nil {
+	if err != nil || expected == nil {
 		return lb, etag, err
 	}
 	current := reservationOwner(lb)
+	if expected.AllowUnmarked {
+		_, deployment := lb.Config[deploymentKey]
+		_, namespace := lb.Config[namespaceKey]
+		_, name := lb.Config[nameKey]
+		if !deployment && !namespace && !name {
+			return lb, etag, nil
+		}
+	}
 	if current.DeploymentUID == "" || current.Namespace == "" || current.Name == "" {
 		return nil, "", errors.New("incomplete Service reservation identity")
 	}
-	if current != *owner {
+	if current != expected.Owner {
 		return nil, "", ErrConflict
 	}
 	return lb, etag, nil
@@ -277,15 +287,15 @@ func (c *Client) OwnsReservation(ctx context.Context, res Reservation) (bool, er
 	if res.Owner.DeploymentUID == "" || res.Owner.Namespace == "" || res.Owner.Name == "" {
 		return false, errors.New("missing reservation scope")
 	}
-	return c.owns(ctx, res.Owner.UID, res.VIP, &res.Owner)
+	return c.owns(ctx, res.Owner.UID, res.VIP, &res)
 }
 
-func (c *Client) owns(ctx context.Context, uid string, vip netip.Addr, owner *ServiceOwner) (bool, error) {
+func (c *Client) owns(ctx context.Context, uid string, vip netip.Addr, expected *Reservation) (bool, error) {
 	server := c.server.WithContext(ctx)
 	if _, err := c.target(server); err != nil {
 		return false, err
 	}
-	_, _, err := c.readIdentity(server, uid, vip, owner)
+	_, _, err := c.readIdentity(server, uid, vip, expected)
 	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
 		return false, nil
 	}
@@ -401,10 +411,10 @@ func (c *Client) Ensure(ctx context.Context, owner ServiceOwner, vip netip.Addr,
 }
 
 func (c *Client) EnsureReservation(ctx context.Context, res Reservation, rules Rules) error {
-	return c.ensure(ctx, res.Owner, res.VIP, rules, &res.Owner)
+	return c.ensure(ctx, res.Owner, res.VIP, rules, &res)
 }
 
-func (c *Client) ensure(ctx context.Context, owner ServiceOwner, vip netip.Addr, rules Rules, expected *ServiceOwner) error {
+func (c *Client) ensure(ctx context.Context, owner ServiceOwner, vip netip.Addr, rules Rules, expected *Reservation) error {
 	if owner.DeploymentUID == "" || owner.Namespace == "" || owner.Name == "" {
 		return errors.New("missing Service ownership scope")
 	}
@@ -418,6 +428,11 @@ func (c *Client) ensure(ctx context.Context, owner ServiceOwner, vip netip.Addr,
 		post := api.NetworkLoadBalancersPost{ListenAddress: vip.String(), NetworkLoadBalancerPut: api.NetworkLoadBalancerPut{
 			Config: api.ConfigMap{uidKey: uid, familyKey: family(vip), deploymentKey: owner.DeploymentUID, namespaceKey: owner.Namespace, nameKey: owner.Name},
 		}}
+		// This POST creates a fully marked reservation. Neither success nor a
+		// rejected create authorizes a newly appeared markerless object.
+		if expected != nil {
+			expected = &Reservation{Owner: owner, VIP: vip}
+		}
 		err = server.CreateNetworkLoadBalancer(c.network, post)
 		if err == nil {
 			// A delayed reservation can survive a cancelled request. Begin forwarding only after a fresh ownership read.
@@ -474,7 +489,7 @@ func (c *Client) UpdateReservation(ctx context.Context, res Reservation, rules R
 	if res.Owner.DeploymentUID == "" || res.Owner.Namespace == "" || res.Owner.Name == "" {
 		return errors.New("missing reservation scope")
 	}
-	return c.updateOwned(ctx, res.Owner.UID, res.VIP, &res.Owner, rules)
+	return c.updateOwned(ctx, res.Owner.UID, res.VIP, &res, rules)
 }
 
 func (c *Client) Disable(ctx context.Context, uid string, vip netip.Addr) error {
@@ -486,12 +501,12 @@ func (c *Client) UpdateOwned(ctx context.Context, uid string, vip netip.Addr, ru
 	return c.updateOwned(ctx, uid, vip, nil, rules)
 }
 
-func (c *Client) updateOwned(ctx context.Context, uid string, vip netip.Addr, owner *ServiceOwner, rules Rules) error {
+func (c *Client) updateOwned(ctx context.Context, uid string, vip netip.Addr, expected *Reservation, rules Rules) error {
 	server := c.server.WithContext(ctx)
 	if _, err := c.target(server); err != nil {
 		return err
 	}
-	lb, etag, err := c.readIdentity(server, uid, vip, owner)
+	lb, etag, err := c.readIdentity(server, uid, vip, expected)
 	if err != nil {
 		return err
 	}
@@ -548,19 +563,19 @@ func (c *Client) DeleteReservation(ctx context.Context, res Reservation) error {
 	if res.Owner.DeploymentUID == "" || res.Owner.Name == "" || res.Owner.Namespace == "" {
 		return errors.New("missing reservation scope")
 	}
-	return c.delete(ctx, res.Owner.UID, res.VIP, &res.Owner)
+	return c.delete(ctx, res.Owner.UID, res.VIP, &res)
 }
 
 func (c *Client) Delete(ctx context.Context, uid string, vip netip.Addr) error {
 	return c.delete(ctx, uid, vip, nil)
 }
 
-func (c *Client) delete(ctx context.Context, uid string, vip netip.Addr, owner *ServiceOwner) error {
+func (c *Client) delete(ctx context.Context, uid string, vip netip.Addr, expected *Reservation) error {
 	server := c.server.WithContext(ctx)
 	if _, err := c.target(server); err != nil {
 		return err
 	}
-	_, _, err := c.readIdentity(server, uid, vip, owner)
+	_, _, err := c.readIdentity(server, uid, vip, expected)
 	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
 		return nil
 	}
@@ -570,7 +585,7 @@ func (c *Client) delete(ctx context.Context, uid string, vip netip.Addr, owner *
 	if err = server.DeleteNetworkLoadBalancer(c.network, vip.String()); err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) {
 		return requestError("delete load balancer", err)
 	}
-	_, _, err = c.readIdentity(server, uid, vip, owner)
+	_, _, err = c.readIdentity(server, uid, vip, expected)
 	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
 		return nil
 	}

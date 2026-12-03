@@ -92,9 +92,9 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		r.warn(s, "InvalidPorts", portErr.Error())
 	}
 	b, err := r.loadBinding(s)
-	if b != nil && b.RequireReservationIdentity {
+	if b != nil {
 		scoped := *r
-		scoped.Store = reservationIdentityStore{LBStore: r.Store, owner: r.serviceOwner(s), cleanup: leaving}
+		scoped.Store = reservationIdentityStore{LBStore: r.Store, owner: r.serviceOwner(s), legacyVIPs: b.LegacyVIPs, cleanup: leaving}
 		r = &scoped
 	}
 	if b == nil && (shutdown || leaving) && (err != nil || !leaving) {
@@ -317,6 +317,12 @@ func (p *reconcilePass) saveBinding(ctx context.Context) (bool, error) {
 		delete(s.Annotations, bindingKey)
 		s.Finalizers = slices.DeleteFunc(s.Finalizers, func(f string) bool { return f == Finalizer })
 	} else {
+		// Once retired, a legacy address must meet the full identity check if
+		// requested again. Preserve the store's snapshot for this pass.
+		p.b.LegacyVIPs = slices.DeleteFunc(slices.Clone(p.b.LegacyVIPs), func(addr netip.Addr) bool {
+			fb := p.b.Families[addressFamily(addr)]
+			return fb == nil || !slices.Contains(fb.addresses(), addr)
+		})
 		blob, err := json.Marshal(p.b)
 		if err != nil {
 			return false, err

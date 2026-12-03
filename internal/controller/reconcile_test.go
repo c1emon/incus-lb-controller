@@ -77,6 +77,9 @@ func (m *testLBStore) checkReservation(res incus.Reservation) error {
 	if obj.uid != res.Owner.UID {
 		return incus.ErrConflict
 	}
+	if res.AllowUnmarked && obj.name == "" && obj.namespace == "" && obj.deploymentUID == "" {
+		return nil
+	}
 	if obj.name == "" || obj.namespace == "" || obj.deploymentUID == "" {
 		return errors.New("incomplete reservation identity")
 	}

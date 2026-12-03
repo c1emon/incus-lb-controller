@@ -293,3 +293,63 @@ func TestLegacyBindingMaintainsListenerWithoutReservationMarkers(t *testing.T) {
 		t.Fatal("old binding failed to update its UID-owned listener")
 	}
 }
+
+func TestLegacyBindingScopeAcrossRotationAndExit(t *testing.T) {
+	f := newReconcileFixture(t)
+	f.steps(4)
+	b, err := f.r.loadBinding(f.get())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.RequireReservationIdentity = false
+	raw, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := f.store.lbs[vipA]
+	markerless := original
+	markerless.deploymentUID, markerless.namespace, markerless.name = "", "", ""
+	foreign := original
+	foreign.deploymentUID = "another-deployment"
+	f.store.lbs[vipA], f.store.lbs[vipB], f.store.lbs[vipC] = markerless, markerless, foreign
+	f.edit(func(s *corev1.Service) {
+		s.Annotations[bindingKey] = string(raw)
+		s.Spec.LoadBalancerSourceRanges = []string{"198.51.100.0/24"}
+	})
+	f.steps(1)
+	if len(f.store.lbs[vipA].rules.Ports) != 0 || len(f.store.lbs[vipB].rules.Ports) == 0 || len(f.store.lbs[vipC].rules.Ports) == 0 {
+		t.Fatal("legacy migration failed to close only the recorded listener")
+	}
+	f.edit(func(s *corev1.Service) {
+		s.Spec.LoadBalancerSourceRanges = nil
+		s.Annotations[VIPsAnnotation] = vipB.String()
+		s.Spec.Ports[0].NodePort = 31234
+	})
+	f.steps(1)
+	f.restart()
+	if err := f.step(); err == nil || f.store.lbs[vipB].rules.Backends[0].TargetPort != "31080" {
+		t.Fatal("new candidate accepted an unmarked object")
+	}
+	f.status(false, vipA)
+	delete(f.store.lbs, vipB)
+	f.steps(5)
+	f.status(true, vipB)
+	if _, ok := f.store.lbs[vipA]; ok || f.store.lbs[vipB].owner() != original.owner() {
+		t.Fatal("failed to retire old listener or create fully marked replacement")
+	}
+	f.store.lbs[vipA] = markerless
+	f.request(vipA)
+	f.steps(1)
+	if err := f.step(); err == nil || f.store.lbs[vipA].rules.Backends[0].TargetPort != "31080" {
+		t.Fatal("retired VIP retained markerless compatibility")
+	}
+	delete(f.store.lbs, vipA)
+	f.edit(func(s *corev1.Service) { s.Spec.Type = corev1.ServiceTypeClusterIP })
+	f.steps(2)
+	if got := f.store.lbs[vipC]; got.owner() != foreign.owner() || len(got.rules.Ports) != 1 || got.rules.Backends[0].TargetPort != "31080" {
+		t.Fatal("changed the other deployment's unrecorded listener")
+	}
+	if slices.Contains(f.get().Finalizers, Finalizer) {
+		t.Fatal("foreign reservation kept legacy binding from releasing its finalizer")
+	}
+}

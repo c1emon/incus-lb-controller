@@ -27,6 +27,7 @@ type binding struct {
 	Network                    string                             `json:"network"`
 	Families                   map[corev1.IPFamily]*familyBinding `json:"families"`
 	RequireReservationIdentity bool                               `json:"requireReservationIdentity,omitempty"`
+	LegacyVIPs                 []netip.Addr                       `json:"legacyVIPs,omitempty"`
 	InventoryPending           bool                               `json:"inventoryPending,omitempty"`
 }
 
@@ -99,6 +100,24 @@ func (r *Reconciler) loadBinding(s *corev1.Service) (*binding, error) {
 				return nil, errors.New("invalid or out-of-scope address in binding")
 			}
 			seen[addr] = true
+		}
+	}
+	// Freeze the compatibility scope before a later pass can add a candidate.
+	// A restored legacy checkpoint authorizes only addresses already in its slots.
+	if !b.RequireReservationIdentity {
+		if len(b.LegacyVIPs) != 0 {
+			return nil, errors.New("inconsistent legacy VIP checkpoint")
+		}
+		for _, fb := range b.Families {
+			b.LegacyVIPs = append(b.LegacyVIPs, fb.addresses()...)
+		}
+		slices.SortFunc(b.LegacyVIPs, netip.Addr.Compare)
+		b.RequireReservationIdentity = true
+	}
+	for _, addr := range b.LegacyVIPs {
+		fb := b.Families[addressFamily(addr)]
+		if fb == nil || !slices.Contains(fb.addresses(), addr) {
+			return nil, errors.New("legacy VIP outside binding")
 		}
 	}
 	return b, nil
