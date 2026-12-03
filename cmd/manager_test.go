@@ -78,19 +78,19 @@ func (r replicaLB) OwnedVIPs(_ context.Context, uid string) ([]netip.Addr, error
 	return owned, nil
 }
 
-func (r replicaLB) Reservations(_ context.Context, deployment, namespace string) ([]incus.Reservation, error) {
+func (r replicaLB) Reservations(_ context.Context, deployment string) ([]incus.Reservation, error) {
 	r.state.Lock()
 	defer r.state.Unlock()
 	var result []incus.Reservation
 	for vip, obj := range r.state.objects {
-		if obj.identity.DeploymentUID == deployment && obj.identity.Namespace == namespace {
+		if obj.identity.DeploymentUID == deployment && obj.identity.Namespace != "" {
 			result = append(result, incus.Reservation{VIP: vip, Owner: obj.identity})
 		}
 	}
 	return result, nil
 }
 func (r replicaLB) ObservedReservations(ctx context.Context, owner incus.ServiceOwner) ([]netip.Addr, error) {
-	reservations, err := r.Reservations(ctx, owner.DeploymentUID, owner.Namespace)
+	reservations, err := r.Reservations(ctx, owner.DeploymentUID)
 	var result []netip.Addr
 	for _, res := range reservations {
 		if res.Owner == owner {
@@ -276,7 +276,7 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 	standbyReady := make(chan struct{})
 	state := &sharedLB{objects: map[netip.Addr]replicaObject{}, creates: map[netip.Addr]int{}}
 	start := func(id int, watchNamespace string) context.CancelFunc {
-		opts := managerOptions(watchNamespace, "incus-lb-system")
+		opts := managerOptions([]string{watchNamespace}, "incus-lb-system")
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		must(err)
 		opts.HealthProbeBindAddress = listener.Addr().String()
@@ -298,7 +298,7 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 		}
 		r := controller.Reconciler{
 			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Recorder: mgr.GetEventRecorder(controller.LeaseName),
-			Endpoint: "https://incus.example.net", Project: "p", Network: "n", Namespace: watchNamespace, DeploymentUID: string(deploymentNS.UID),
+			Endpoint: "https://incus.example.net", Project: "p", Network: "n", WatchNamespaces: []string{watchNamespace}, DeploymentUID: string(deploymentNS.UID),
 			Allowed:  []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")},
 			Selector: map[string]string{"entry": "yes"}, Store: store,
 		}

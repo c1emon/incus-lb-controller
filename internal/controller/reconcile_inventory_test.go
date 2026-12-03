@@ -448,9 +448,9 @@ func (m *previousObservation) ObservedReservations(context.Context, incus.Servic
 	return []netip.Addr{m.observed}, nil
 }
 
-func (m *previousObservation) Reservations(ctx context.Context, deploymentUID, namespace string) ([]incus.Reservation, error) {
+func (m *previousObservation) Reservations(ctx context.Context, deploymentUID string) ([]incus.Reservation, error) {
 	m.freshReads++
-	return m.testLBStore.Reservations(ctx, deploymentUID, namespace)
+	return m.testLBStore.Reservations(ctx, deploymentUID)
 }
 
 func TestStaleObservationCannotSkipPreviousCandidateCleanup(t *testing.T) {
@@ -554,7 +554,7 @@ func (inventoryReadFailure) OwnedVIPs(context.Context, string) ([]netip.Addr, er
 	return nil, context.DeadlineExceeded
 }
 
-func (inventoryReadFailure) Reservations(context.Context, string, string) ([]incus.Reservation, error) {
+func (inventoryReadFailure) Reservations(context.Context, string) ([]incus.Reservation, error) {
 	return nil, context.DeadlineExceeded
 }
 

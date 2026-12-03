@@ -19,7 +19,7 @@ type unboundReservationStore struct {
 	listed []incus.Reservation
 }
 
-func (m *unboundReservationStore) Reservations(context.Context, string, string) ([]incus.Reservation, error) {
+func (m *unboundReservationStore) Reservations(context.Context, string) ([]incus.Reservation, error) {
 	return m.listed, nil
 }
 

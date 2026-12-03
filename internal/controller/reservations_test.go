@@ -25,14 +25,12 @@ func (m *delayedReservationStore) EnsureReservation(_ context.Context, res incus
 	return context.DeadlineExceeded
 }
 func (m *delayedReservationStore) commit() {
-	m.lbs[m.pending.VIP] = storedLB{uid: m.pending.Owner.UID}
+	o := m.pending.Owner
+	m.lbs[m.pending.VIP] = storedLB{uid: o.UID, namespace: o.Namespace, name: o.Name, deploymentUID: o.DeploymentUID}
 	m.listed = append(m.listed, m.pending)
 }
-func (m *delayedReservationStore) Reservations(context.Context, string, string) ([]incus.Reservation, error) {
+func (m *delayedReservationStore) Reservations(context.Context, string) ([]incus.Reservation, error) {
 	return m.listed, nil
-}
-func (m *delayedReservationStore) DeleteReservation(ctx context.Context, res incus.Reservation) error {
-	return m.Delete(ctx, res.Owner.UID, res.VIP)
 }
 
 func TestDelayedReservationRecoveredAfterRestart(t *testing.T) {
@@ -115,7 +113,9 @@ func TestReservationScopeAndUncertainRead(t *testing.T) {
 	for i, modify := range []func(*incus.Reservation){
 		func(r *incus.Reservation) { r.Owner.DeploymentUID = "another" },
 		func(r *incus.Reservation) { r.Owner.Namespace = "other" },
+		func(r *incus.Reservation) { r.Owner.Namespace = "" },
 		func(r *incus.Reservation) { r.Owner.Name = "bad/name" },
+		func(r *incus.Reservation) { r.Owner.UID = "" },
 		func(r *incus.Reservation) { r.VIP = netip.MustParseAddr("198.51.100.1") },
 		func(r *incus.Reservation) { r.Owner.DeploymentUID = "" },
 	} {
@@ -159,4 +159,21 @@ func TestOrphanDeleteFailureStopsForwarding(t *testing.T) {
 	if _, ok := f.store.lbs[vipA]; ok {
 		t.Fatal("collector did not finish deletion")
 	}
+}
+
+func TestCollectorPreservesReservationReassignedSinceList(t *testing.T) {
+	f := newReconcileFixture(t)
+	f.r.WatchNamespaces = nil
+	f.steps(4)
+	current := f.store.lbs[vipA]
+	stale := current.owner()
+	stale.Namespace, stale.UID = "former-team", "former-uid"
+	f.r.Store = &delayedReservationStore{testLBStore: f.store, listed: []incus.Reservation{{Owner: stale, VIP: vipA}}}
+	if err := f.r.collectReservations(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if remaining := f.store.lbs[vipA]; remaining.owner() != current.owner() || len(remaining.rules.Ports) == 0 {
+		t.Fatal("stale inventory removed or disabled the current owner's listener")
+	}
+	f.status(true, vipA)
 }

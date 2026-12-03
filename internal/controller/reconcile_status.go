@@ -237,7 +237,7 @@ func (r *Reconciler) reportSyncError(ctx context.Context, s *corev1.Service, err
 		return errors.Join(err, client.IgnoreNotFound(readErr))
 	}
 	if current.UID != s.UID || current.ResourceVersion != s.ResourceVersion ||
-		(!Managed(current, r.Namespace) && !slices.Contains(current.Finalizers, Finalizer)) {
+		(!Managed(current, r.WatchNamespaces) && !slices.Contains(current.Finalizers, Finalizer)) {
 		return err
 	}
 	reason := "ReconcileFailed"

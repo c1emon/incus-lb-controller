@@ -49,7 +49,7 @@ func run(ctx context.Context, path, podNamespace string) error {
 	if err != nil {
 		return fmt.Errorf("load Kubernetes config: %w", err)
 	}
-	mgr, err := ctrl.NewManager(kube, managerOptions(c.Services.WatchNamespace, podNamespace))
+	mgr, err := ctrl.NewManager(kube, managerOptions(c.Services.WatchNamespaces, podNamespace))
 	if err != nil {
 		return err
 	}
@@ -61,17 +61,17 @@ func run(ctx context.Context, path, podNamespace string) error {
 		return errors.New("missing deployment namespace UID")
 	}
 	r := &controller.Reconciler{
-		DeploymentUID: string(deploymentNamespace.UID),
-		Client:        mgr.GetClient(),
-		Reader:        mgr.GetAPIReader(),
-		Recorder:      mgr.GetEventRecorder(controller.LeaseName),
-		Namespace:     c.Services.WatchNamespace,
-		Allowed:       allowed,
-		Selector:      c.Nodes.Selector,
-		Endpoint:      c.Incus.Endpoint,
-		Project:       c.Incus.Project,
-		Network:       c.Incus.Network,
-		Store:         store,
+		DeploymentUID:   string(deploymentNamespace.UID),
+		Client:          mgr.GetClient(),
+		Reader:          mgr.GetAPIReader(),
+		Recorder:        mgr.GetEventRecorder(controller.LeaseName),
+		WatchNamespaces: c.Services.WatchNamespaces,
+		Allowed:         allowed,
+		Selector:        c.Nodes.Selector,
+		Endpoint:        c.Incus.Endpoint,
+		Project:         c.Incus.Project,
+		Network:         c.Incus.Network,
+		Store:           store,
 	}
 
 	if err := r.SetupWithManager(mgr); err != nil {
@@ -118,12 +118,16 @@ func (r *cacheReadiness) check(*http.Request) error {
 	return nil
 }
 
-func managerOptions(watchNamespace, podNamespace string) ctrl.Options {
+func managerOptions(watchNamespaces config.NamespaceScope, podNamespace string) ctrl.Options {
+	namespaces := make(map[string]cache.Config, len(watchNamespaces))
+	for _, namespace := range watchNamespaces {
+		namespaces[namespace] = cache.Config{}
+	}
 	return ctrl.Options{
 		LeaderElection:          true,
 		LeaderElectionID:        controller.LeaseName,
 		LeaderElectionNamespace: podNamespace,
-		Cache:                   cache.Options{DefaultNamespaces: map[string]cache.Config{watchNamespace: {}}},
+		Cache:                   cache.Options{DefaultNamespaces: namespaces},
 		Metrics:                 metrics.Options{BindAddress: "0"},
 		HealthProbeBindAddress:  ":8081",
 	}

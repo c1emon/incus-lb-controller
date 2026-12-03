@@ -38,19 +38,19 @@ func TestServiceExamples(t *testing.T) {
 		if err != nil || len(request) != i+1 {
 			t.Fatalf("%s: %v %v", svc.Name, request, err)
 		}
-		if !Managed(&svc, "business") || Managed(&svc, "other") || ValidatePorts(&svc) != nil {
+		if !Managed(&svc, []string{"business"}) || Managed(&svc, []string{"other"}) || ValidatePorts(&svc) != nil {
 			t.Fatalf("incorrect admission for %s", svc.Name)
 		}
 		oldClass := svc.Spec.LoadBalancerClass
 		for _, class := range []*string{nil, ptr.To("other")} {
 			svc.Spec.LoadBalancerClass = class
-			if Managed(&svc, "business") {
+			if Managed(&svc, []string{"business"}) {
 				t.Error("accepted other class")
 			}
 		}
 		svc.Spec.LoadBalancerClass = oldClass
 		svc.Spec.Type = corev1.ServiceTypeClusterIP
-		if Managed(&svc, "business") {
+		if Managed(&svc, []string{"business"}) {
 			t.Error("accepted ClusterIP")
 		}
 	}

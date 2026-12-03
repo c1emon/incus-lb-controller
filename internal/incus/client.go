@@ -480,8 +480,8 @@ func reservationOwner(lb *api.NetworkLoadBalancer) ServiceOwner {
 }
 
 // Reservations returns only objects carrying the deployment's durable Service identity.
-func (c *Client) Reservations(ctx context.Context, deploymentUID, namespace string) ([]Reservation, error) {
-	if deploymentUID == "" || namespace == "" {
+func (c *Client) Reservations(ctx context.Context, deploymentUID string) ([]Reservation, error) {
+	if deploymentUID == "" {
 		return nil, errors.New("missing reservation scope")
 	}
 	objects, err := c.listLoadBalancers(ctx)
@@ -491,7 +491,7 @@ func (c *Client) Reservations(ctx context.Context, deploymentUID, namespace stri
 	var result []Reservation
 	for _, lb := range objects {
 		owner := reservationOwner(&lb)
-		if owner.DeploymentUID != deploymentUID || owner.Namespace != namespace || owner.UID == "" || owner.Name == "" {
+		if owner.DeploymentUID != deploymentUID || owner.Namespace == "" || owner.UID == "" || owner.Name == "" {
 			continue
 		}
 		addr := netip.MustParseAddr(lb.ListenAddress)

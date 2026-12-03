@@ -710,7 +710,13 @@ func TestPeriodicInventoryIsSharedAndNeverAuthorizesCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, second := testOwner("first"), testOwner("second")
+	second.Namespace = "team-b"
 	f.listResponse = fmt.Sprintf(`{"type":"sync","status_code":200,"metadata":[{"listen_address":"192.0.2.17","config":%s},{"listen_address":"192.0.2.18","config":%s}]}`, observationConfig(t, first), observationConfig(t, second))
+	reservations, err := c.Reservations(ctx, first.DeploymentUID)
+	want := []Reservation{{Owner: first, VIP: netip.MustParseAddr("192.0.2.17")}, {Owner: second, VIP: netip.MustParseAddr("192.0.2.18")}}
+	if err != nil || !slices.Equal(reservations, want) {
+		t.Fatalf("deployment inventory: %v %v", reservations, err)
+	}
 	got, err := c.ObservedReservations(ctx, first)
 	if err != nil || !slices.Equal(got, []netip.Addr{netip.MustParseAddr("192.0.2.17")}) {
 		t.Fatalf("first observation: %v %v", got, err)
@@ -750,7 +756,7 @@ func TestClosedReservationAndScopedCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.listResponse = fmt.Sprintf(`{"type":"sync","status_code":200,"metadata":%s}`, objects)
-	reservations, err := c.Reservations(t.Context(), owner.DeploymentUID, owner.Namespace)
+	reservations, err := c.Reservations(t.Context(), owner.DeploymentUID)
 	if err != nil || len(reservations) != 1 {
 		t.Fatalf("inventory: %v %v", reservations, err)
 	}
