@@ -378,19 +378,27 @@ func (p *reconcilePass) disable(ctx context.Context) error {
 // each address; keep the annotation, status, and finalizer intact for recovery.
 func (p *reconcilePass) disableForRecovery(ctx context.Context) error {
 	result := p.disable(ctx)
+	// The shared ingress and the binding can both lag the publication record.
+	// Point-check every in-scope hint even when the network inventory fails.
+	targets := make(map[netip.Addr]bool)
 	for _, addr := range p.unrecorded {
-		result = errors.Join(result, p.disableAddress(ctx, addressFamily(addr), addr))
+		targets[addr] = true
+	}
+	for _, addr := range publicationRecords(p.s) {
+		targets[addr] = true
 	}
 	for _, entry := range p.s.Status.LoadBalancer.Ingress {
-		addr := ingressAddr(entry)
-		if p.tracked[addr] || !p.allowedAddress(addr) {
+		targets[ingressAddr(entry)] = true
+	}
+	for addr := range targets {
+		if !p.allowedAddress(addr) {
 			continue
 		}
-		family := corev1.IPv6Protocol
-		if addr.Is4() {
-			family = corev1.IPv4Protocol
+		f := addressFamily(addr)
+		if fb := p.b.Families[f]; fb != nil && slices.Contains(fb.addresses(), addr) {
+			continue
 		}
-		result = errors.Join(result, p.disableAddress(ctx, family, addr))
+		result = errors.Join(result, p.disableAddress(ctx, f, addr))
 	}
 	return result
 }

@@ -188,3 +188,29 @@ func TestDeletingServiceWithDamagedBindingClosesVerifiedListeners(t *testing.T) 
 		t.Fatal("deleting Service lost ownership evidence or continued forwarding")
 	}
 }
+
+func TestExitClosesPublishedVIPDespiteStaleBindingAndInventoryFailure(t *testing.T) {
+	f := newReconcileFixture(t)
+	f.steps(4)
+	old := f.get().Annotations[bindingKey]
+	f.request(vipB)
+	f.steps(5)
+	f.status(true, vipB)
+	f.edit(func(s *corev1.Service) { s.Annotations[bindingKey] = old })
+	svc := f.get()
+	svc.Status.LoadBalancer.Ingress = nil
+	if err := f.k.Status().Update(f.ctx, svc); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.k.Delete(f.ctx, f.get()); err != nil {
+		t.Fatal(err)
+	}
+	f.r.Store = inventoryReadFailure{f.store}
+	if err := f.step(); !errors.Is(err, errOwnership) {
+		t.Fatalf("missing inventory error: %v", err)
+	}
+	obj, ok := f.store.lbs[vipB]
+	if !ok || len(obj.rules.Ports)+len(obj.rules.Backends) != 0 || !slices.Contains(f.get().Finalizers, Finalizer) || !confirmedPublication(f.get(), vipB) {
+		t.Fatal("lost cleanup evidence or left a known VIP forwarding")
+	}
+}
