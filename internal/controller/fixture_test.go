@@ -48,10 +48,10 @@ func (obj storedLB) owner() incus.ServiceOwner {
 	return incus.ServiceOwner{UID: obj.uid, DeploymentUID: obj.deploymentUID, Namespace: obj.namespace, Name: obj.name}
 }
 
-func (m *testLBStore) Reservations(_ context.Context, deploymentUID, namespace string) ([]incus.Reservation, error) {
+func (m *testLBStore) Reservations(_ context.Context, deploymentUID string) ([]incus.Reservation, error) {
 	var reservations []incus.Reservation
 	for addr, obj := range m.lbs {
-		if obj.deploymentUID == deploymentUID && obj.namespace == namespace && obj.uid != "" && obj.name != "" {
+		if obj.deploymentUID == deploymentUID && obj.namespace != "" && obj.uid != "" && obj.name != "" {
 			reservations = append(reservations, incus.Reservation{Owner: obj.owner(), VIP: addr})
 		}
 	}
@@ -200,7 +200,7 @@ func newReconcileFixture(t *testing.T) *reconcileFixture {
 	k := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(s, node).WithObjects(s, node).Build()
 	store := &testLBStore{lbs: make(map[netip.Addr]storedLB), created: make(map[netip.Addr]int)}
 	rec := events.NewFakeRecorder(256)
-	r := &Reconciler{Client: k, Reader: k, Store: store, Recorder: rec, DeploymentUID: "deployment", Namespace: "apps", Project: "infra", Network: "private", Endpoint: "https://incus.example", Selector: map[string]string{"ingress": "yes"}, Allowed: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("2001:db8::/64")}}
+	r := &Reconciler{Client: k, Reader: k, Store: store, Recorder: rec, DeploymentUID: "deployment", WatchNamespaces: []string{"apps"}, Project: "infra", Network: "private", Endpoint: "https://incus.example", Selector: map[string]string{"ingress": "yes"}, Allowed: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("2001:db8::/64")}}
 	return &reconcileFixture{t: t, ctx: t.Context(), k: k, store: store, r: r, req: ctrl.Request{NamespacedName: client.ObjectKeyFromObject(s)}, events: rec}
 }
 func (f *reconcileFixture) get() *corev1.Service {

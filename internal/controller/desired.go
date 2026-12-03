@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/c1emon/incus-lb-controller/internal/config"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	"github.com/lxc/incus/v7/shared/api"
 	corev1 "k8s.io/api/core/v1"
@@ -21,8 +22,8 @@ const (
 	VIPsAnnotation    = "incus-lb-controller.io/vips"
 )
 
-func Managed(s *corev1.Service, watchNamespace string) bool {
-	return s.Namespace == watchNamespace && s.Spec.Type == corev1.ServiceTypeLoadBalancer &&
+func Managed(s *corev1.Service, scope config.NamespaceScope) bool {
+	return scope.Contains(s.Namespace) && s.Spec.Type == corev1.ServiceTypeLoadBalancer &&
 		s.Spec.LoadBalancerClass != nil && *s.Spec.LoadBalancerClass == LoadBalancerClass
 }
 

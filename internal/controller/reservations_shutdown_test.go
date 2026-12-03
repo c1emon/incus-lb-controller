@@ -73,7 +73,7 @@ func TestUnboundShutdownGuardedDisable(t *testing.T) {
 	}
 }
 
-func (m partialReservationList) Reservations(context.Context, string, string) ([]incus.Reservation, error) {
+func (m partialReservationList) Reservations(context.Context, string) ([]incus.Reservation, error) {
 	return nil, m.listErr
 }
 

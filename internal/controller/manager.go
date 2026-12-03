@@ -36,7 +36,7 @@ func (r *Reconciler) SetupWithManager(m ctrl.Manager) error {
 			r.vipReleased = func(ctx context.Context, owner client.ObjectKey, vip netip.Addr) {
 				r.enqueueVIPWaiters(ctx, owner, vip, queue.Add)
 			}
-			queue.Add(ctrl.Request{NamespacedName: client.ObjectKey{Namespace: r.Namespace}})
+			queue.Add(ctrl.Request{})
 			return nil
 		})).
 		Watches(&discovery.EndpointSlice{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []ctrl.Request {
@@ -53,7 +53,7 @@ func (r *Reconciler) SetupWithManager(m ctrl.Manager) error {
 
 func (r *Reconciler) waitingVIPs(obj client.Object) []string {
 	s := obj.(*core.Service)
-	if !Managed(s, r.Namespace) || !s.DeletionTimestamp.IsZero() || len(s.Spec.LoadBalancerSourceRanges) > 0 || ValidatePorts(s) != nil {
+	if !Managed(s, r.WatchNamespaces) || !s.DeletionTimestamp.IsZero() || len(s.Spec.LoadBalancerSourceRanges) > 0 || ValidatePorts(s) != nil {
 		return nil
 	}
 	requested, err := RequestedVIPs(s, r.Allowed)
@@ -71,7 +71,7 @@ func (r *Reconciler) waitingVIPs(obj client.Object) []string {
 
 func (r *Reconciler) enqueueVIPWaiters(ctx context.Context, owner client.ObjectKey, vip netip.Addr, enqueue func(ctrl.Request)) {
 	var waiting core.ServiceList
-	if err := r.Client.List(ctx, &waiting, client.InNamespace(owner.Namespace), client.MatchingFields{waitingVIPIndex: vip.String()}); err != nil {
+	if err := r.Client.List(ctx, &waiting, client.MatchingFields{waitingVIPIndex: vip.String()}); err != nil {
 		// The normal conflict retry still runs if this hint cannot be delivered.
 		ctrl.LoggerFrom(ctx).Error(err, "list Services waiting for released VIP", "vip", vip.String())
 		return
@@ -115,14 +115,14 @@ func internalIPs(node *core.Node) map[netip.Addr]struct{} {
 
 func (r *Reconciler) servicesForNode(ctx context.Context, _ client.Object) []ctrl.Request {
 	var list core.ServiceList
-	if err := r.Client.List(ctx, &list, client.InNamespace(r.Namespace)); err != nil {
+	if err := r.Client.List(ctx, &list); err != nil {
 		ctrl.LoggerFrom(ctx).Error(err, "list Services for Node event")
 		return nil
 	}
 	var requests []ctrl.Request
 	for i := range list.Items {
 		s := &list.Items[i]
-		if Managed(s, r.Namespace) {
+		if Managed(s, r.WatchNamespaces) {
 			requests = append(requests, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(s)})
 		}
 	}

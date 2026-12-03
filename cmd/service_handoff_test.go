@@ -15,15 +15,15 @@ import (
 )
 
 // A contender that reports a conflict acquires the VIP after its owner is deleted.
-func verifyServiceHandoff(t *testing.T, api client.Client, state *sharedLB, ns string, vip netip.Addr) {
+func verifyServiceHandoff(t *testing.T, api client.Client, state *sharedLB, ownerNamespace, waiterNamespace string, vip netip.Addr) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
-	create := func(name string) *core.Service {
+	create := func(namespace, name string) *core.Service {
 		t.Helper()
 		s := &core.Service{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Annotations: map[string]string{controller.VIPsAnnotation: vip.String()}},
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Annotations: map[string]string{controller.VIPsAnnotation: vip.String()}},
 			Spec:       core.ServiceSpec{Type: core.ServiceTypeLoadBalancer, LoadBalancerClass: new(controller.LoadBalancerClass), Ports: []core.ServicePort{{Port: 80}}},
 		}
 		if err := api.Create(ctx, s); err != nil {
@@ -45,9 +45,9 @@ func verifyServiceHandoff(t *testing.T, api client.Client, state *sharedLB, ns s
 			t.Fatal(err)
 		}
 	}
-	owner := create("handoff-owner")
+	owner := create(ownerNamespace, "handoff-owner")
 	waitPublished(owner)
-	waiter := create("handoff-waiter")
+	waiter := create(waiterNamespace, "handoff-waiter")
 	err := wait.PollUntilContextCancel(ctx, 10*time.Millisecond, true, func(ctx context.Context) (bool, error) {
 		if err := api.Get(ctx, client.ObjectKeyFromObject(waiter), waiter); err != nil {
 			return false, err

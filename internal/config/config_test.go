@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -43,7 +44,7 @@ func TestLoad(t *testing.T) {
 	}
 	saveKey(key)
 	const valid = `incus: {endpoint: "https://other.example:7443", project: other, network: net2}
-services: {watchNamespace: other-ns, allowedVIPCIDRs: ["2001:db8:10::/96"]}
+services: {watchNamespaces: [other-ns, backend], allowedVIPCIDRs: ["2001:db8:10::/96"]}
 nodes: {selector: {edge: "west"}}
 `
 	path := filepath.Join(dir, "config.yaml")
@@ -52,8 +53,49 @@ nodes: {selector: {edge: "west"}}
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Incus.Project != "other" || c.Incus.Network != "net2" || c.Services.WatchNamespace != "other-ns" || c.Nodes.Selector["edge"] != "west" || len(p) != 1 || p[0].String() != "2001:db8:10::/96" || transport.InsecureSkipVerify || transport.RootCAs == nil {
+	scope := c.Services.WatchNamespaces
+	if !slices.Equal(scope, []string{"other-ns", "backend"}) || !scope.Contains("backend") || scope.Contains("outside") || scope.Contains("") {
+		t.Fatal("invalid configured namespace scope")
+	}
+	if c.Incus.Project != "other" || c.Incus.Network != "net2" || c.Nodes.Selector["edge"] != "west" || len(p) != 1 || p[0].String() != "2001:db8:10::/96" || transport.InsecureSkipVerify || transport.RootCAs == nil {
 		t.Fatal("valid non-default settings lost")
+	}
+	const selection = "watchNamespaces: [other-ns, backend], "
+	withNegativeZero := strings.Replace(valid, "project: other", "project: -0.0", 1)
+	write("config.yaml", []byte("# controller configuration\n---\n"+withNegativeZero+"---\n# trailing comment\n---\n"))
+	cfgWithSeparators, _, _, err := Load(path, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfgWithSeparators.Incus.Project != "-0" || !slices.Equal(cfgWithSeparators.Services.WatchNamespaces, scope) {
+		t.Fatal("document delimiters changed the configured project or namespace scope")
+	}
+	for _, input := range []string{
+		"---\n# empty first document\n---\n" + valid,
+		strings.Replace(valid, selection, selection+"watchnamespaces: [], ", 1),
+		strings.Replace(valid, selection, "WatchNamespaces: [], "+selection, 1),
+		valid + "Services: {watchNamespaces: []}\n",
+		strings.Replace(valid, selection, "", 1) + "---\nservices: {watchNamespaces: [backend]}\n",
+		strings.Replace(valid, selection, "", 1) + "---\nservices: {watchNamespace: confidential-team}\n",
+		valid + "---\nservices: [confidential-team",
+	} {
+		write("config.yaml", []byte(input))
+		if _, _, _, err := Load(path, dir); err == nil || strings.Contains(err.Error(), "confidential-team") {
+			t.Fatalf("ambiguous or malformed configuration did not fail with a sanitized error: %v", err)
+		}
+	}
+	for _, all := range []string{"", "watchNamespaces: [], "} {
+		write("config.yaml", []byte(strings.Replace(valid, selection, all, 1)))
+		cfg, _, _, err := Load(path, dir)
+		if err != nil || !cfg.Services.WatchNamespaces.Contains("new-ns") || cfg.Services.WatchNamespaces.Contains("") {
+			t.Fatalf("invalid cluster-wide scope for %q: %v", all, err)
+		}
+	}
+	for _, bad := range []string{"watchNamespace: other-ns", "watchNamespaces: other-ns", "watchNamespaces: null", "watchNamespaces: [good, Invalid]", "watchNamespaces: [good, '']", "watchNamespaces: [good, null]", "watchNamespaces: [good, 123]"} {
+		write("config.yaml", []byte(strings.Replace(valid, selection, bad+", ", 1)))
+		if _, _, _, err := Load(path, dir); err == nil {
+			t.Errorf("accepted invalid namespace configuration %q", bad)
+		}
 	}
 	for _, tc := range []struct{ old, new string }{{"project: other", "project: ''"}, {"network: net2", "network: ''"}, {"other-ns", "''"}, {"https://", "http://"}, {"2001:db8:10::/96", "secret-invalid-cidr"}, {"edge: \"west\"", ""}, {"allowedVIPCIDRs", "unexpected"}} {
 		write("config.yaml", []byte(strings.Replace(valid, tc.old, tc.new, 1)))

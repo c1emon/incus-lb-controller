@@ -29,7 +29,11 @@ func TestEnqueueOnlyWaitersForReleasedVIP(t *testing.T) {
 		return s
 	}
 	owner := request("owner", vip6.String())
-	want := request("waiting", "2001:0db8:0000::40")
+	want := request("owner", "2001:0db8:0000::40")
+	want.Namespace = "backend"
+	outside := request("waiting-outside", vip6.String())
+	outside.Namespace = "outside"
+	f.r.WatchNamespaces = []string{owner.Namespace, want.Namespace}
 	other := request("unrelated", vip6.Next().String())
 	restricted := request("restricted", vip6.String())
 	restricted.Spec.LoadBalancerSourceRanges = []string{"2001:db8:1::/64"}
@@ -37,7 +41,7 @@ func TestEnqueueOnlyWaitersForReleasedVIP(t *testing.T) {
 	foreign.Spec.LoadBalancerClass = nil
 	f.r.Client = fake.NewClientBuilder().WithScheme(f.k.Scheme()).
 		WithIndex(&core.Service{}, waitingVIPIndex, f.r.waitingVIPs).
-		WithObjects(owner, want, other, restricted, foreign).Build()
+		WithObjects(owner, want, outside, other, restricted, foreign).Build()
 	var requests []client.ObjectKey
 	f.r.enqueueVIPWaiters(f.ctx, client.ObjectKeyFromObject(owner), vip6, func(req ctrl.Request) {
 		requests = append(requests, req.NamespacedName)

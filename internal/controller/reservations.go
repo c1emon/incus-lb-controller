@@ -19,7 +19,7 @@ func (c *Reconciler) disableUnboundReservations(ctx context.Context, s *corev1.S
 	if owner.DeploymentUID == "" || owner.Namespace == "" || owner.Name == "" || owner.UID == "" {
 		return false, errors.New("missing reservation scope")
 	}
-	reservations, err := c.Store.Reservations(ctx, owner.DeploymentUID, owner.Namespace)
+	reservations, err := c.Store.Reservations(ctx, owner.DeploymentUID)
 	var result error
 	var found bool
 	if err != nil {
@@ -69,17 +69,19 @@ func (c *Reconciler) disableUnboundReservations(ctx context.Context, s *corev1.S
 }
 
 func (c *Reconciler) collectReservations(ctx context.Context) error {
-	if c.DeploymentUID == "" || c.Namespace == "" {
+	if c.DeploymentUID == "" {
 		return errors.New("missing deployment scope")
 	}
-	reservations, err := c.Store.Reservations(ctx, c.DeploymentUID, c.Namespace)
+	reservations, err := c.Store.Reservations(ctx, c.DeploymentUID)
 	if err != nil {
 		return err
 	}
 	var result error
 	for _, res := range reservations {
 		o := res.Owner
-		if o.DeploymentUID != c.DeploymentUID || o.Namespace != c.Namespace || o.UID == "" || len(validation.IsDNS1123Label(o.Name)) != 0 || !c.allowedAddress(res.VIP) {
+		if o.DeploymentUID != c.DeploymentUID || !c.WatchNamespaces.Contains(o.Namespace) ||
+			len(validation.IsDNS1123Label(o.Namespace)) != 0 || len(validation.IsDNS1123Label(o.Name)) != 0 ||
+			o.UID == "" || !c.allowedAddress(res.VIP) {
 			continue
 		}
 		if err := c.recoverReservation(ctx, res); err != nil {
@@ -109,7 +111,7 @@ func (c *Reconciler) recoverReservation(ctx context.Context, res incus.Reservati
 		if marked || slices.Contains(s.Finalizers, Finalizer) {
 			return nil
 		}
-		if s.DeletionTimestamp.IsZero() && Managed(&s, c.Namespace) {
+		if s.DeletionTimestamp.IsZero() && Managed(&s, c.WatchNamespaces) {
 			if len(s.Spec.LoadBalancerSourceRanges) > 0 || ValidatePorts(&s) != nil {
 				return c.Store.DisableReservation(ctx, res)
 			}

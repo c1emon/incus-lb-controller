@@ -5,20 +5,50 @@ import (
 	"bytes"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	yamlv2 "go.yaml.in/yaml/v2"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/yaml"
 )
 
 const TLSDirectory = "/var/run/incus-lb-controller/tls"
+
+// NamespaceScope watches all namespaces when the list is omitted or empty.
+type NamespaceScope []string
+
+func (scope NamespaceScope) Contains(namespace string) bool {
+	return namespace != "" && (len(scope) == 0 || slices.Contains(scope, namespace))
+}
+
+func (scope *NamespaceScope) UnmarshalJSON(data []byte) error {
+	// JSON field matching ignores case. Two spellings in one YAML mapping
+	// must not let a second, empty list override a restricted scope.
+	if *scope != nil {
+		return errors.New("duplicate services.watchNamespaces")
+	}
+	var names []string
+	if err := json.Unmarshal(data, &names); err != nil || names == nil {
+		return errors.New("services.watchNamespaces must be a list of namespace names")
+	}
+	for _, name := range names {
+		if len(validation.IsDNS1123Label(name)) != 0 {
+			return errors.New("invalid services.watchNamespaces element")
+		}
+	}
+	*scope = names
+	return nil
+}
 
 type Config struct {
 	Incus struct {
@@ -27,8 +57,8 @@ type Config struct {
 		Network  string `json:"network"`
 	} `json:"incus"`
 	Services struct {
-		WatchNamespace  string   `json:"watchNamespace"`
-		AllowedVIPCIDRs []string `json:"allowedVIPCIDRs"`
+		WatchNamespaces NamespaceScope `json:"watchNamespaces"`
+		AllowedVIPCIDRs []string       `json:"allowedVIPCIDRs"`
 	} `json:"services"`
 	Nodes struct {
 		Selector map[string]string `json:"selector"`
@@ -41,7 +71,7 @@ func Load(path, tlsDirectory string) (*Config, []netip.Prefix, *tls.Config, erro
 		return nil, nil, nil, fmt.Errorf("read config: %w", err)
 	}
 	var c Config
-	if err := yaml.UnmarshalStrict(data, &c); err != nil {
+	if err := decodeConfig(data, &c); err != nil {
 		return nil, nil, nil, errors.New("invalid configuration YAML or unknown field")
 	}
 	allowed, err := c.validate()
@@ -55,6 +85,31 @@ func Load(path, tlsDirectory string) (*Config, []netip.Prefix, *tls.Config, erro
 	return &c, allowed, transport, nil
 }
 
+func decodeConfig(data []byte, c *Config) error {
+	if err := yaml.UnmarshalStrict(data, c); err != nil {
+		return err
+	}
+	// UnmarshalStrict reads only the first document. Reject any later config
+	// that would otherwise be silently ignored.
+	d := yamlv2.NewDecoder(bytes.NewReader(data))
+	if err := d.Decode(new(any)); err != nil {
+		return err
+	}
+	for {
+		var doc any
+		err := d.Decode(&doc)
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if doc != nil {
+			return errors.New("multiple configuration documents")
+		}
+	}
+}
+
 func (c *Config) validate() ([]netip.Prefix, error) {
 	u, err := url.Parse(c.Incus.Endpoint)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
@@ -64,9 +119,6 @@ func (c *Config) validate() ([]netip.Prefix, error) {
 		if strings.TrimSpace(field.value) == "" || strings.TrimSpace(field.value) != field.value || strings.ContainsAny(field.value, "/\\") {
 			return nil, fmt.Errorf("invalid %s", field.name)
 		}
-	}
-	if len(validation.IsDNS1123Label(c.Services.WatchNamespace)) != 0 {
-		return nil, errors.New("invalid services.watchNamespace")
 	}
 	if len(c.Nodes.Selector) == 0 {
 		return nil, errors.New("nodes.selector is required")

@@ -1,15 +1,14 @@
 # Roadmap
 
-Today, each controller deployment watches one application namespace and manages explicitly requested VIPs on one Incus OVN network. The next milestone is to let several namespaces share that deployment. The [current specification](../openspec/specs/incus-service-load-balancing/spec.md) describes shipped behavior.
+One controller deployment can serve selected application namespaces or the entire Kubernetes cluster on one Incus OVN network. All watched Services share the configured VIP ranges.
 
 ## Next milestone
 
-1. **Share one OVN network across namespaces.** Replace the unreleased `services.watchNamespace` field with the optional `services.watchNamespaces` list. An omitted or empty list selects all Kubernetes namespaces. A nonempty list selects only the named namespaces. All selected namespaces share one configured Incus project and OVN network, with one load balancer per VIP. Verify that same-named Services can publish different VIPs and that deleting one preserves the other's load balancer. For a contested VIP, verify exclusive ownership, safe deletion of the waiter, and automatic takeover if the owner is deleted first.
-2. **Expose controller metrics.** This can ship alongside namespace support. Surface reconciliation failures, Incus API errors, address families without eligible backends and pending cleanup. Operators should be able to tell when a controller cannot apply a change and when a configured listener lacks backends.
+**Expose controller metrics.** Surface reconciliation failures, Incus API errors, address families without eligible backends and pending cleanup. Operators should be able to tell when a controller cannot apply a change and when a configured listener lacks backends.
 
 ### Release and installation
 
-Image distribution can ship independently of multi-namespace support. When a maintainer pushes a release tag such as `v1.2.3`, a GitHub Actions workflow should test that revision and publish a single multi-platform image to GitHub Container Registry (GHCR) for `linux/amd64` and `linux/arm64`. Attach a deployment manifest to the corresponding GitHub Release that references the published image by digest.
+When a maintainer pushes a release tag such as `v1.2.3`, a GitHub Actions workflow should test that revision and publish a single multi-platform image to GitHub Container Registry (GHCR) for `linux/amd64` and `linux/arm64`. Attach a deployment manifest to the corresponding GitHub Release that references the published image by digest.
 
 Make the release installation the default README path. An operator should be able to supply the Incus configuration and TLS Secret, apply the release manifests, and see the controller become Ready on a node that has never cached the image. Keep local image builds in the development instructions.
 

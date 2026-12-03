@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/c1emon/incus-lb-controller/internal/config"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -18,7 +19,7 @@ import (
 )
 
 type LBStore interface {
-	Reservations(context.Context, string, string) ([]incus.Reservation, error)
+	Reservations(context.Context, string) ([]incus.Reservation, error)
 	OwnsReservation(context.Context, incus.Reservation) (bool, error)
 	EnsureReservation(context.Context, incus.Reservation, incus.Rules) error
 	UpdateReservation(context.Context, incus.Reservation, incus.Rules) error
@@ -30,16 +31,17 @@ type LBStore interface {
 }
 
 type Reconciler struct {
-	Client                                client.Client
-	Reader                                client.Reader
-	Recorder                              events.EventRecorder
-	Endpoint, Project, Network, Namespace string
-	DeploymentUID                         string
-	Allowed                               []netip.Prefix
-	Selector                              map[string]string
-	Store                                 LBStore
-	DriftInterval                         time.Duration // Zero uses the one-minute drift check.
-	vipReleased                           func(context.Context, client.ObjectKey, netip.Addr)
+	Client                     client.Client
+	Reader                     client.Reader
+	Recorder                   events.EventRecorder
+	Endpoint, Project, Network string
+	WatchNamespaces            config.NamespaceScope
+	DeploymentUID              string
+	Allowed                    []netip.Prefix
+	Selector                   map[string]string
+	Store                      LBStore
+	DriftInterval              time.Duration // Zero uses the one-minute drift check.
+	vipReleased                func(context.Context, client.ObjectKey, netip.Addr)
 }
 
 func (r *Reconciler) warn(s *corev1.Service, reason, message string) {
@@ -51,16 +53,15 @@ func (r *Reconciler) warn(s *corev1.Service, reason, message string) {
 // A direct Service read and resourceVersion-guarded writes prevent an older
 // request from publishing a candidate after an annotation or policy change.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	if req.Namespace != r.Namespace {
-		return ctrl.Result{}, nil
-	}
-	// A namespace-only key schedules orphan collection on the leader's
-	// Service queue, including when the watched namespace has no Services.
-	if req.Name == "" {
+	// The empty key schedules collection even when no Services are present.
+	if req == (ctrl.Request{}) {
 		if err := r.collectReservations(ctx); err != nil && ctx.Err() == nil {
 			ctrl.LoggerFrom(ctx).Error(err, "recover Service reservations")
 		}
 		return ctrl.Result{RequeueAfter: time.Minute}, nil
+	}
+	if req.Name == "" || !r.WatchNamespaces.Contains(req.Namespace) {
+		return ctrl.Result{}, nil
 	}
 	s := new(corev1.Service)
 	if err := r.Reader.Get(ctx, req.NamespacedName, s); err != nil {
@@ -74,7 +75,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 }
 
 func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (ctrl.Result, error) {
-	leaving := !s.DeletionTimestamp.IsZero() || !Managed(s, r.Namespace)
+	leaving := !s.DeletionTimestamp.IsZero() || !Managed(s, r.WatchNamespaces)
 	portErr := ValidatePorts(s)
 	restricted := len(s.Spec.LoadBalancerSourceRanges) > 0
 	shutdown := restricted || portErr != nil

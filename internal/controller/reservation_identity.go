@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -34,7 +35,10 @@ func (s serviceStore) owns(ctx context.Context, vip netip.Addr) (bool, error) {
 }
 
 func (s serviceStore) inventory(ctx context.Context) ([]netip.Addr, error) {
-	reservations, err := s.raw.Reservations(ctx, s.owner.DeploymentUID, s.owner.Namespace)
+	if s.owner.DeploymentUID == "" || s.owner.Namespace == "" || s.owner.Name == "" || s.owner.UID == "" {
+		return nil, errors.New("missing reservation scope")
+	}
+	reservations, err := s.raw.Reservations(ctx, s.owner.DeploymentUID)
 	if err != nil {
 		return nil, err
 	}

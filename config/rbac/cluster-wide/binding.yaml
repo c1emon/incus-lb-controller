@@ -1,0 +1,6 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: incus-lb-controller-services}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: incus-lb-controller-services}
+subjects:
+  - {kind: ServiceAccount, name: incus-lb-controller, namespace: incus-lb-system}
