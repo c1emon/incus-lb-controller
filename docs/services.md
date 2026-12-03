@@ -48,6 +48,8 @@ spec:
 
 先预留新地址，再更新同一 Service 的 `incus-lb-controller.io/vips`，保留仍然使用的其他族。新入口就绪并成功写入 `status.loadBalancer.ingress` 后，控制器才清理同族旧地址。查看 `incus-lb-controller.io/IPRequestSatisfied` 条件及 Service 事件，确认各族是否完成切换。该条件反映地址分配；转发还取决于合格后端。
 
+两个 Service 交接同一个 VIP 时，等待方可能暂时看到 `VIPConflict`。控制器清理旧入口成功后，会唤醒同一观察范围内请求该地址的 Service。等待方重新查询 Incus 归属后才创建监听。管理员从 Incus 直接释放地址时，等待方通过正常重试发现变化。
+
 要从双栈缩减为单栈，同步修改 Service 的地址族策略、实际 `ipFamilies` 和 VIP 声明。首版仅支持空的 `loadBalancerSourceRanges`；填写该字段将关闭此 Service 已绑定入口的转发。
 
 ## 查看最近一次调谐

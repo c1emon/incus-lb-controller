@@ -8,19 +8,33 @@ import (
 	core "k8s.io/api/core/v1"
 	discovery "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 )
 
 const LeaseName = "incus-lb-controller"
+const waitingVIPIndex = "incus-lb-controller.io/waiting-vip"
 
 func (r *Reconciler) SetupWithManager(m ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(m).
 		For(&core.Service{}).
+		WatchesRawSource(source.Func(func(ctx context.Context, queue workqueue.TypedRateLimitingInterface[ctrl.Request]) error {
+			// Register on the leader before workers start. Service retirements
+			// can then enqueue waiters even if their conflict retry is far off.
+			if err := m.GetFieldIndexer().IndexField(ctx, &core.Service{}, waitingVIPIndex, r.waitingVIPs); err != nil {
+				return err
+			}
+			r.vipReleased = func(ctx context.Context, owner client.ObjectKey, vip netip.Addr) {
+				r.enqueueVIPWaiters(ctx, owner, vip, queue.Add)
+			}
+			return nil
+		})).
 		Watches(&discovery.EndpointSlice{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []ctrl.Request {
 			name := obj.GetLabels()[discovery.LabelServiceName]
 			if name == "" {
@@ -31,6 +45,39 @@ func (r *Reconciler) SetupWithManager(m ctrl.Manager) error {
 		Watches(&core.Node{}, handler.EnqueueRequestsFromMapFunc(r.servicesForNode),
 			builder.WithPredicates(nodeEvents(r.Selector))).
 		Complete(r)
+}
+
+func (r *Reconciler) waitingVIPs(obj client.Object) []string {
+	s := obj.(*core.Service)
+	if !Managed(s, r.Namespace) || !s.DeletionTimestamp.IsZero() || len(s.Spec.LoadBalancerSourceRanges) > 0 || ValidatePorts(s) != nil {
+		return nil
+	}
+	requested, err := RequestedVIPs(s, r.Allowed)
+	if err != nil {
+		return nil
+	}
+	var waiting []string
+	for _, addr := range requested {
+		if !hasIngress(s, addr) || !confirmedPublication(s, addr) {
+			waiting = append(waiting, addr.String())
+		}
+	}
+	return waiting
+}
+
+func (r *Reconciler) enqueueVIPWaiters(ctx context.Context, owner client.ObjectKey, vip netip.Addr, enqueue func(ctrl.Request)) {
+	var waiting core.ServiceList
+	if err := r.Client.List(ctx, &waiting, client.InNamespace(owner.Namespace), client.MatchingFields{waitingVIPIndex: vip.String()}); err != nil {
+		// The normal conflict retry still runs if this hint cannot be delivered.
+		ctrl.LoggerFrom(ctx).Error(err, "list Services waiting for released VIP", "vip", vip.String())
+		return
+	}
+	for i := range waiting.Items {
+		key := client.ObjectKeyFromObject(&waiting.Items[i])
+		if key != owner {
+			enqueue(ctrl.Request{NamespacedName: key})
+		}
+	}
 }
 
 func nodeEvents(selector map[string]string) predicate.Funcs {

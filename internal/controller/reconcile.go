@@ -36,6 +36,7 @@ type Reconciler struct {
 	Selector                              map[string]string
 	Store                                 LBStore
 	DriftInterval                         time.Duration // Zero uses the one-minute drift check.
+	vipReleased                           func(context.Context, client.ObjectKey, netip.Addr)
 }
 
 func (r *Reconciler) warn(s *corev1.Service, reason, message string) {
@@ -236,6 +237,9 @@ func (p *reconcilePass) failure(f corev1.IPFamily, addr netip.Addr, err error) e
 func (p *reconcilePass) retire(ctx context.Context, f corev1.IPFamily, addr netip.Addr) error {
 	if err := p.Store.Delete(ctx, p.b.UID, addr); err != nil {
 		return errors.Join(errRetirement, p.failure(f, addr, err), p.disableAddress(ctx, f, addr))
+	}
+	if p.vipReleased != nil {
+		p.vipReleased(ctx, client.ObjectKeyFromObject(p.s), addr)
 	}
 	return nil
 }
