@@ -123,7 +123,11 @@ func New(ctx context.Context, endpoint, project, network string, tlsConfig *tls.
 	}
 	// The SDK's concrete client exposes per-request context on its project-scoped copy.
 	scoped := server.UseProject(project).(*sdk.ProtocolIncus)
-	return &Client{scoped, project, network}, nil
+	c := &Client{server: scoped, project: project, network: network}
+	if _, err := c.target(scoped); err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 
 // Do not expose server response bodies or request credentials in Events.

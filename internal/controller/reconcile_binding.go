@@ -77,7 +77,9 @@ func (r *Reconciler) loadBinding(s *corev1.Service) (*binding, error) {
 	b := new(binding)
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	if !marked || !finalized || !json.Valid([]byte(raw)) || decoder.Decode(b) != nil || b.Endpoint != r.Endpoint || b.Project != r.Project || b.Network != r.Network || b.UID != string(s.UID) || b.UID == "" || len(b.Families) == 0 {
+	if !marked || !finalized || !json.Valid([]byte(raw)) || decoder.Decode(b) != nil ||
+		strings.TrimSuffix(b.Endpoint, "/") != strings.TrimSuffix(r.Endpoint, "/") ||
+		b.Project != r.Project || b.Network != r.Network || b.UID != string(s.UID) || b.UID == "" || len(b.Families) == 0 {
 		return nil, errors.New("incomplete binding or deployment target mismatch")
 	}
 	for family, fb := range b.Families {

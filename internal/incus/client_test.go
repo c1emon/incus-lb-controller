@@ -314,6 +314,29 @@ func TestAPIConnectionDiagnostics(t *testing.T) {
 	}
 }
 
+func TestStartupRequiresReadableTargetNetwork(t *testing.T) {
+	for _, tc := range []struct {
+		name, project string
+		hidden        bool
+		want          string
+	}{
+		{"inaccessible", "test-project", true, "read target network: HTTP 404"},
+		{"different effective project", "default", false, "target is not the configured project's managed OVN network"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, s, cert := testAPI(t)
+			f.networkProject, f.networkHidden = tc.project, tc.hidden
+			c, err := New(t.Context(), s.URL, "test-project", "ovn-test", cert)
+			if c != nil || err == nil || err.Error() != tc.want {
+				t.Fatalf("unexpected startup result: client=%t error=%v", c != nil, err)
+			}
+			if f.posts+f.puts+f.deletes != 0 {
+				t.Fatal("startup changed a load balancer")
+			}
+		})
+	}
+}
+
 func TestAPICreateFailureOwnership(t *testing.T) {
 	for _, tc := range []struct {
 		name                  string
