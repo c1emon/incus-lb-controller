@@ -37,10 +37,11 @@ import (
 // delete fails so shutdown occurs after publication and before cleanup.
 type sharedLB struct {
 	sync.Mutex
-	objects map[netip.Addr]replicaObject
-	creates map[netip.Addr]int
-	calls   [2]int
-	blocked bool
+	objects            map[netip.Addr]replicaObject
+	creates            map[netip.Addr]int
+	calls              [2]int
+	blocked            bool
+	holdTakeoverDelete bool
 }
 
 type replicaObject struct {
@@ -50,13 +51,15 @@ type replicaObject struct {
 }
 
 type replicaLB struct {
-	ready   <-chan struct{}
-	state   *sharedLB
-	replica int
+	ready         <-chan struct{}
+	onBlockedRead func()
+	state         *sharedLB
+	replica       int
 }
 
 func (r replicaLB) Subnets(ctx context.Context) (map[bool]netip.Prefix, error) {
 	if r.ready != nil {
+		r.onBlockedRead()
 		select {
 		case <-r.ready:
 		case <-ctx.Done():
@@ -147,7 +150,7 @@ func (r replicaLB) DeleteReservation(_ context.Context, res incus.Reservation) e
 	if obj, ok := s.objects[a]; !ok || obj.identity != res.Owner {
 		return nil
 	}
-	if r.replica == 0 {
+	if r.replica == 0 || s.holdTakeoverDelete {
 		s.blocked = true
 		return errors.New("injected cleanup failure")
 	}
@@ -298,7 +301,9 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 	}
 	must(api.Create(ctx, ep))
 	standbyReady := make(chan struct{})
+	standbyReading := make(chan struct{})
 	state := &sharedLB{objects: map[netip.Addr]replicaObject{}, creates: map[netip.Addr]int{}}
+	var scrape [2]func() string
 	start := func(id int, watchNamespace string) context.CancelFunc {
 		opts := managerOptions([]string{watchNamespace}, "incus-lb-system", "0")
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -319,6 +324,7 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 		store := replicaLB{state: state, replica: id}
 		if id == 1 && reassigned {
 			store.ready = standbyReady
+			store.onBlockedRead = sync.OnceFunc(func() { close(standbyReading) })
 		}
 		r := controller.Reconciler{
 			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Recorder: mgr.GetEventRecorder(controller.LeaseName),
@@ -329,6 +335,7 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 		if id == 1 {
 			r.DriftInterval = time.Second
 		}
+		scrape[id] = replicaMetrics(t, &r)
 		must(r.SetupWithManager(mgr))
 		must(setupCacheReadiness(mgr))
 		mctx, cancel := context.WithCancel(ctx)
@@ -397,6 +404,9 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 		stopDeniedStandby()
 	}
 	start(1, ns)
+	if got := scrape[1](); got != "" {
+		t.Fatalf("standby exposed current values:\n%s", got)
+	}
 	ep.Endpoints[0].NodeName = new("worker-b")
 	must(api.Update(ctx, ep))
 	eventually("endpoint migration did not move traffic", func() bool { return backend("10.42.0.11") })
@@ -411,6 +421,10 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 			return err
 		}
 		svc.Annotations[annotation] = next.String()
+		if !reassigned {
+			// Leave TCP/443 without its matching EndpointSlice port through takeover.
+			svc.Spec.Ports = append(svc.Spec.Ports, core.ServicePort{Name: "tls", Protocol: core.ProtocolTCP, Port: 443})
+		}
 		return api.Update(ctx, svc)
 	}))
 	eventually("new VIP was not published before old cleanup", func() bool {
@@ -429,14 +443,40 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 	if earlyCalls != 0 {
 		t.Fatal("standby wrote before takeover")
 	}
+	if !reassigned {
+		eventually("leader did not report partial listener loss and retirement", func() bool { return hasGauges(scrape[0](), "1", "1") })
+		state.Lock()
+		state.holdTakeoverDelete = true
+		state.Unlock()
+	}
 	stopFirst()
+	if got := scrape[0](); got != "" {
+		t.Fatalf("former leader exposed current values:\n%s", got)
+	}
 	var foreign replicaObject
 	if reassigned {
 		state.Lock()
 		foreign = replicaObject{owner: "another-service", rules: state.objects[next].rules}
 		state.objects[old] = foreign
 		state.Unlock()
+		select {
+		case <-standbyReading:
+		case <-time.After(15 * time.Second):
+			t.Fatal("new leader did not start its first backend observation")
+		}
+		if strings.Contains(scrape[1](), "incus_lb_controller_listeners_without_backends") {
+			t.Fatal("new leader emitted listener gauges before its first backend observation")
+		}
 		close(standbyReady)
+	}
+	if !reassigned {
+		eventually("new leader did not reconstruct listener and cleanup counts", func() bool { return hasGauges(scrape[1](), "1", "1") })
+		state.Lock()
+		state.holdTakeoverDelete = false
+		state.Unlock()
+		ep.Ports = append(ep.Ports, discovery.EndpointPort{Name: new("tls"), Protocol: new(core.ProtocolTCP), Port: new(int32(8443))})
+		must(api.Update(ctx, ep))
+		eventually("recovery did not clear both gauges", func() bool { return hasGauges(scrape[1](), "0", "0") })
 	}
 	eventually("standby did not recover pending cleanup", func() bool {
 		var current core.Service

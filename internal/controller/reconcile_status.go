@@ -180,6 +180,13 @@ func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result,
 		if err := p.Client.Status().Update(ctx, s); err != nil {
 			return ctrl.Result{}, errors.Join(workErr, err)
 		}
+		if p.b != nil {
+			for f, fb := range p.b.Families {
+				if fb.Current.IsValid() && fb.Candidate.IsValid() && records[f] == fb.Candidate {
+					p.metrics.setCleanup(p.store.reservation(fb.Current), bindingCleanup, true)
+				}
+			}
+		}
 	}
 	changed, err := p.saveBinding(ctx)
 	if err != nil || workErr != nil {

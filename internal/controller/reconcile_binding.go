@@ -167,6 +167,7 @@ func (p *reconcilePass) reconcileUnrecorded(ctx context.Context, shutdown bool) 
 		// A valid request can adopt an unpublished candidate through the
 		// usual reservation path. Keep it closed until that path succeeds.
 		if p.request == nil || want.IsValid() && (shutdown || want == addr) {
+			p.metrics.setCleanup(p.store.reservation(addr), bindingCleanup, false)
 			result = errors.Join(result, p.disableAddress(ctx, f, addr))
 			continue
 		}

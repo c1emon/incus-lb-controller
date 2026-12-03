@@ -20,7 +20,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	metrics "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
 
 const defaultMetricsAddress = "127.0.0.1:8080"
@@ -77,6 +78,9 @@ func run(ctx context.Context, path, podNamespace, metricsAddress string) error {
 		Store:           store,
 	}
 
+	if err := r.RegisterMetrics(metrics.Registry); err != nil {
+		return err
+	}
 	if err := r.SetupWithManager(mgr); err != nil {
 		return err
 	}
@@ -131,7 +135,7 @@ func managerOptions(watchNamespaces config.NamespaceScope, podNamespace, metrics
 		LeaderElectionID:        controller.LeaseName,
 		LeaderElectionNamespace: podNamespace,
 		Cache:                   cache.Options{DefaultNamespaces: namespaces},
-		Metrics:                 metrics.Options{BindAddress: metricsAddress},
+		Metrics:                 metricsserver.Options{BindAddress: metricsAddress},
 		HealthProbeBindAddress:  ":8081",
 	}
 }

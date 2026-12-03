@@ -77,6 +77,8 @@ func (c *Reconciler) collectReservations(ctx context.Context) error {
 		return err
 	}
 	var result error
+	known := true
+	remaining := c.metrics.pendingClaims()
 	for _, res := range reservations {
 		o := res.Owner
 		if o.DeploymentUID != c.DeploymentUID || !c.WatchNamespaces.Contains(o.Namespace) ||
@@ -84,57 +86,84 @@ func (c *Reconciler) collectReservations(ctx context.Context) error {
 			o.UID == "" || !c.allowedAddress(res.VIP) {
 			continue
 		}
-		if err := c.recoverReservation(ctx, res); err != nil {
+		delete(remaining, res)
+		classified, err := c.recoverReservation(ctx, res)
+		known = known && classified
+		if err != nil {
 			result = errors.Join(result, fmt.Errorf("recover reservation %s: %w", res.VIP, err))
 		}
+	}
+	// A filtered reservation inventory can omit incomplete or legacy markers.
+	// Confirm ambiguous deletions and reassignments before withdrawing a claim.
+	for res, claims := range remaining {
+		res.AllowUnmarked = claims.allowUnmarked
+		owned, err := c.Store.OwnsReservation(ctx, res)
+		if err != nil {
+			known = false
+			result = errors.Join(result, fmt.Errorf("check pending reservation %s: %w", res.VIP, err))
+		} else if !owned {
+			c.metrics.released(res)
+		}
+	}
+	if known {
+		c.metrics.completeScan()
 	}
 	return result
 }
 
-func (c *Reconciler) recoverReservation(ctx context.Context, res incus.Reservation) error {
+// The boolean reports whether this reservation's disposition is known, even
+// when the subsequent mutation fails and leaves confirmed work pending.
+func (c *Reconciler) recoverReservation(ctx context.Context, res incus.Reservation) (bool, error) {
 	var s corev1.Service
 	key := client.ObjectKey{Namespace: res.Owner.Namespace, Name: res.Owner.Name}
 	// The cache may postpone recovery. Only an authoritative read can authorize it.
 	var cached corev1.Service
 	if err := c.Client.Get(ctx, key, &cached); err == nil && string(cached.UID) == res.Owner.UID && slices.Contains(cached.Finalizers, Finalizer) {
-		return nil
+		c.metrics.setCleanup(res, orphanCleanup, false)
+		return true, nil
 	}
 	err := c.Reader.Get(ctx, key, &s)
 	if err != nil && !apierrors.IsNotFound(err) {
-		return err
+		return false, err
 	}
 	if err == nil && (s.UID == "" || client.ObjectKeyFromObject(&s) != key) {
-		return errors.New("incomplete Service ownership response")
+		return false, errors.New("incomplete Service ownership response")
 	}
 	if err == nil && string(s.UID) == res.Owner.UID {
 		_, marked := s.Annotations[bindingKey]
 		if marked || slices.Contains(s.Finalizers, Finalizer) {
-			return nil
+			c.metrics.setCleanup(res, orphanCleanup, false)
+			return true, nil
 		}
 		if s.DeletionTimestamp.IsZero() && Managed(&s, c.WatchNamespaces) {
 			if len(s.Spec.LoadBalancerSourceRanges) > 0 || ValidatePorts(&s) != nil {
-				return c.Store.DisableReservation(ctx, res)
+				c.metrics.setCleanup(res, orphanCleanup, false)
+				return true, c.Store.DisableReservation(ctx, res)
 			}
 			if confirmedPublication(&s, res.VIP) {
 				// The Service pass can reconstruct this lost metadata checkpoint.
-				return nil
+				c.metrics.setCleanup(res, orphanCleanup, false)
+				return true, nil
 			}
 		}
 	}
 	// The Service has no checkpoint for this reservation. Recover only the
 	// listed Incus object, without changing Service metadata or shared status.
+	c.metrics.setCleanup(res, orphanCleanup, true)
 	if err := c.Store.DeleteReservation(ctx, res); err != nil {
 		// A denied or ambiguous DELETE can leave an active listener. The
 		// disable operation performs its own identity check before the PUT.
 		disableErr := c.Store.DisableReservation(ctx, res)
 		if errors.Is(disableErr, incus.ErrNotFound) || errors.Is(disableErr, incus.ErrConflict) {
+			c.metrics.released(res)
 			disableErr = nil
 		}
-		return errors.Join(err, disableErr)
+		return true, errors.Join(err, disableErr)
 	}
+	c.metrics.released(res)
 	if c.vipReleased != nil {
 		// A new Service with the previous owner's name can also be waiting.
 		c.vipReleased(ctx, client.ObjectKey{Namespace: key.Namespace}, res.VIP)
 	}
-	return nil
+	return true, nil
 }

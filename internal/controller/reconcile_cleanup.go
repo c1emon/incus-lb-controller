@@ -34,6 +34,9 @@ func (p *reconcilePass) cleanupExit(ctx context.Context) error {
 		return errors.Join(errOwnership, err, p.disableForRecovery(ctx))
 	}
 	targets := p.boundAndDiscoveredVIPs()
+	for addr := range targets {
+		p.metrics.setCleanup(p.store.reservation(addr), bindingCleanup, true)
+	}
 
 	// Withdraw our ingress before deleting an unrecorded LB. If the status
 	// write conflicts, the LB still supplies ownership evidence after restart.
@@ -48,7 +51,11 @@ func (p *reconcilePass) cleanupExit(ctx context.Context) error {
 		if err != nil {
 			return errors.Join(errOwnership, p.failure(addressFamily(addr), addr, err), p.disableForRecovery(ctx))
 		}
+		if !owned {
+			p.metrics.released(p.store.reservation(addr))
+		}
 		if owned && !targets[addr] {
+			p.metrics.setCleanup(p.store.reservation(addr), bindingCleanup, true)
 			targets[addr] = true
 			p.unrecorded = append(p.unrecorded, addr)
 		}
@@ -56,6 +63,7 @@ func (p *reconcilePass) cleanupExit(ctx context.Context) error {
 			withdraw[addr] = true
 		}
 	}
+	p.metrics.observedCleanup(s)
 	if meta.RemoveStatusCondition(&s.Status.Conditions, requestCondition) || len(withdraw) > 0 {
 		s.Status.LoadBalancer.Ingress = slices.DeleteFunc(s.Status.LoadBalancer.Ingress, func(entry corev1.LoadBalancerIngress) bool {
 			return withdraw[ingressAddr(entry)]
@@ -87,9 +95,12 @@ func (p *reconcilePass) cleanupExit(ctx context.Context) error {
 // operations independently re-read ownership, including after an ambiguous
 // delete response. Keep the binding and retry until deletion is confirmed.
 func (p *reconcilePass) retire(ctx context.Context, f corev1.IPFamily, addr netip.Addr) error {
+	res := p.store.reservation(addr)
+	p.metrics.setCleanup(res, bindingCleanup, true)
 	if err := p.store.delete(ctx, addr); err != nil {
 		return errors.Join(errRetirement, p.failure(f, addr, err), p.disableAddress(ctx, f, addr))
 	}
+	p.metrics.released(res)
 	p.forgetPublication(f, addr)
 	if p.vipReleased != nil {
 		p.vipReleased(ctx, client.ObjectKeyFromObject(p.s), addr)
@@ -186,6 +197,7 @@ func (p *reconcilePass) disableForRecovery(ctx context.Context) error {
 func (p *reconcilePass) disableAddress(ctx context.Context, f corev1.IPFamily, addr netip.Addr) error {
 	err := p.store.disable(ctx, addr)
 	if errors.Is(err, incus.ErrNotFound) || errors.Is(err, incus.ErrConflict) {
+		p.metrics.released(p.store.reservation(addr))
 		p.forgetPublication(f, addr)
 		if errors.Is(err, incus.ErrConflict) {
 			p.failure(f, addr, err)
