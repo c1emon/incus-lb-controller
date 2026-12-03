@@ -207,7 +207,11 @@ func TestRecoverConfirmedPublicationWithoutMetadata(t *testing.T) {
 				t.Fatal("removed another writer's ingress")
 			}
 			switch scenario {
-			case "type exit", "lost ownership":
+			case "type exit":
+				if hasIngress(after, vipA) || confirmedPublication(after, vipA) || len(f.store.lbs[vipA].rules.Ports) != 0 {
+					t.Fatal("exited Service kept a publication or live listener")
+				}
+			case "lost ownership":
 				if hasIngress(after, vipA) || confirmedPublication(after, vipA) || f.store.created[vipA] != 1 || len(f.store.lbs[vipA].rules.Ports) == 0 {
 					t.Fatal("stale publication survived or a load balancer was modified")
 				}

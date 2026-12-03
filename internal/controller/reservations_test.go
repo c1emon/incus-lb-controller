@@ -136,3 +136,27 @@ func TestReservationScopeAndUncertainRead(t *testing.T) {
 		t.Fatalf("uncertain owner read: %v", err)
 	}
 }
+
+func TestOrphanDeleteFailureStopsForwarding(t *testing.T) {
+	f := newReconcileFixture(t)
+	f.steps(4)
+	f.edit(func(s *corev1.Service) { s.Finalizers = nil; delete(s.Annotations, bindingKey) })
+	if err := f.k.Delete(f.ctx, f.get()); err != nil {
+		t.Fatal(err)
+	}
+	f.store.deleteFailure = vipA
+	if err := f.r.collectReservations(f.ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("missing delete failure: %v", err)
+	}
+	obj, ok := f.store.lbs[vipA]
+	if !ok || len(obj.rules.Backends)+len(obj.rules.Ports) != 0 {
+		t.Fatal("ambiguous orphan delete left forwarding active")
+	}
+	f.store.deleteFailure = netip.Addr{}
+	if err := f.r.collectReservations(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.store.lbs[vipA]; ok {
+		t.Fatal("collector did not finish deletion")
+	}
+}

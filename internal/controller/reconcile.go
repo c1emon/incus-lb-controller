@@ -100,7 +100,11 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 	if b == nil && (shutdown || leaving) && (err != nil || !leaving) {
 		// A damaged checkpoint cannot authorize writes. Only current-target
 		// reservations with the complete deployment and Service identity can.
-		err = errors.Join(err, r.disableUnboundReservations(ctx, s))
+		found, closeErr := r.disableUnboundReservations(ctx, s)
+		err = errors.Join(err, closeErr)
+		if found && err == nil {
+			err = errors.New("Service reservation without a valid binding")
+		}
 	}
 	if err != nil {
 		r.warn(s, "InvalidBinding", err.Error())
@@ -116,6 +120,11 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		if len(records) > 0 {
 			if !leaving {
 				return r.restoreUnboundPublications(ctx, s, records)
+			}
+			// Close any verified listener before withdrawing the last evidence.
+			// The collector will delete remaining reservations for the exited Service.
+			if _, err := r.disableUnboundReservations(ctx, s); err != nil {
+				return ctrl.Result{}, errors.Join(errOwnership, err)
 			}
 			s.Status.LoadBalancer.Ingress = slices.DeleteFunc(s.Status.LoadBalancer.Ingress, func(entry corev1.LoadBalancerIngress) bool {
 				addr := ingressAddr(entry)

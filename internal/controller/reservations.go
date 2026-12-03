@@ -19,13 +19,14 @@ type reservationStore interface {
 	DeleteReservation(context.Context, incus.Reservation) error
 }
 
-func (c *Reconciler) disableUnboundReservations(ctx context.Context, s *corev1.Service) error {
+func (c *Reconciler) disableUnboundReservations(ctx context.Context, s *corev1.Service) (bool, error) {
 	owner := incus.ServiceOwner{DeploymentUID: c.DeploymentUID, Namespace: s.Namespace, Name: s.Name, UID: string(s.UID)}
 	if owner.DeploymentUID == "" || owner.Namespace == "" || owner.Name == "" || owner.UID == "" {
-		return errors.New("missing reservation scope")
+		return false, errors.New("missing reservation scope")
 	}
 	reservations, err := c.Store.Reservations(ctx, owner.DeploymentUID, owner.Namespace)
 	var result error
+	var found bool
 	if err != nil {
 		result = fmt.Errorf("list Service reservations: %w", err)
 	}
@@ -73,11 +74,11 @@ func (c *Reconciler) disableUnboundReservations(ctx context.Context, s *corev1.S
 		}
 		if err != nil {
 			result = errors.Join(result, fmt.Errorf("disable reservation %s: %w", addr, err))
-		} else if result == nil {
-			result = errors.New("Service reservation without a valid binding")
+		} else {
+			found = true
 		}
 	}
-	return result
+	return found, result
 }
 
 func (c *Reconciler) collectReservations(ctx context.Context) error {
@@ -134,7 +135,13 @@ func (c *Reconciler) recoverReservation(ctx context.Context, res incus.Reservati
 	// The Service has no checkpoint for this reservation. Recover only the
 	// listed Incus object, without changing Service metadata or shared status.
 	if err := c.Store.DeleteReservation(ctx, res); err != nil {
-		return err
+		// A denied or ambiguous DELETE can leave an active listener. The
+		// disable operation performs its own identity check before the PUT.
+		disableErr := c.Store.DisableReservation(ctx, res)
+		if errors.Is(disableErr, incus.ErrNotFound) || errors.Is(disableErr, incus.ErrConflict) {
+			disableErr = nil
+		}
+		return errors.Join(err, disableErr)
 	}
 	if c.vipReleased != nil {
 		// A new Service with the previous owner's name can also be waiting.
