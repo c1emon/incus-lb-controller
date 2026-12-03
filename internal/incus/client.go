@@ -238,6 +238,9 @@ func (c *Client) readOwned(server sdk.InstanceServer, uid string, vip netip.Addr
 	if err != nil || listen != vip {
 		return nil, "", errors.New("unexpected Incus listen address")
 	}
+	if lb.Config == nil {
+		return nil, "", errors.New("missing Incus load balancer config")
+	}
 	if lb.Config[uidKey] != uid {
 		return nil, "", ErrConflict
 	}
@@ -336,6 +339,9 @@ func (c *Client) listLoadBalancers(ctx context.Context) ([]api.NetworkLoadBalanc
 		addr, err := netip.ParseAddr(lb.ListenAddress)
 		if err != nil || addr.Is4In6() || addr.Zone() != "" {
 			return nil, errors.New("invalid listen address in Incus load balancer inventory")
+		}
+		if lb.Config == nil {
+			return nil, errors.New("missing config in Incus load balancer inventory")
 		}
 	}
 	return objects, nil

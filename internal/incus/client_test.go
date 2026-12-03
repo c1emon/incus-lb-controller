@@ -38,6 +38,7 @@ type apiDouble struct {
 	proxyStatus            int
 	hideNetworkOnVIPRead   bool
 	networkHidden          bool
+	objectResponse         json.RawMessage
 	listResponse           string
 	hideNetworkAfterList   bool
 	forwardAddress         string
@@ -131,6 +132,10 @@ func (f *apiDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case networkPath + "/load-balancers/192.0.2.17":
 		if r.Method == "GET" {
 			f.gets++
+			if f.objectResponse != nil {
+				send(200, f.objectResponse)
+				return
+			}
 			if f.hideNetworkOnVIPRead {
 				f.networkHidden = true
 				send(404, nil)
@@ -574,6 +579,35 @@ func TestAPIConfirmForwardAfterCreate500(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "create load balancer: HTTP 500") ||
 				errors.Is(err, ErrConflict) != tc.conflict || errors.Is(err, ErrNotFound) {
 				t.Fatalf("unexpected conflict classification: %v", err)
+			}
+		})
+	}
+}
+
+func TestAPIOwnershipRequiresConfigObject(t *testing.T) {
+	for _, tt := range []struct {
+		name, object string
+		wantErr      bool
+	}{
+		{"missing", `{"listen_address":"192.0.2.17"}`, true},
+		{"null", `{"listen_address":"192.0.2.17","config":null}`, true},
+		{"empty", `{"listen_address":"192.0.2.17","config":{}}`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f, s, cert := testAPI(t)
+			ctx := t.Context()
+			c, err := New(ctx, s.URL, "test-project", "ovn-test", cert)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.objectResponse = json.RawMessage(tt.object)
+			f.listResponse = fmt.Sprintf(`{"type":"sync","status_code":200,"metadata":[%s]}`, tt.object)
+			vip := netip.MustParseAddr("192.0.2.17")
+			if owned, err := c.Owns(ctx, "owner", vip); owned || (err != nil) != tt.wantErr {
+				t.Errorf("single object: owned=%v, err=%v", owned, err)
+			}
+			if owned, err := c.OwnedVIPs(ctx, "owner"); len(owned) != 0 || (err != nil) != tt.wantErr {
+				t.Errorf("inventory: owned=%v, err=%v", owned, err)
 			}
 		})
 	}
