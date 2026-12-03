@@ -233,3 +233,23 @@ func TestCommittedCandidateSurvivesRestoredOldIngress(t *testing.T) {
 		})
 	}
 }
+
+func TestRecoveredBindingWithdrawsReassignedPublication(t *testing.T) {
+	f := newReconcileFixture(t)
+	f.steps(3)
+	old := f.get().Annotations[bindingKey]
+	f.request(vipB)
+	f.steps(5)
+	f.status(true, vipB)
+	foreign := f.store.lbs[vipB]
+	foreign.uid = "another-service"
+	f.store.lbs[vipB] = foreign
+	f.edit(func(s *corev1.Service) { s.Annotations[bindingKey] = old })
+	f.request(vipC)
+	f.restart()
+	f.steps(8)
+	f.status(true, vipC)
+	if f.store.lbs[vipB].uid != foreign.uid || len(f.store.lbs[vipB].rules.Ports) == 0 {
+		t.Fatal("withdrawing stale publication modified the other owner's LB")
+	}
+}

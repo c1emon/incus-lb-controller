@@ -137,6 +137,17 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		}
 	}
 	run := newReconcilePass(r, s, b)
+	if b != nil {
+		for f, addr := range publicationRecords(s) {
+			// Recovery restores an owned publication to the binding. A confirmed
+			// publication still missing after a successful lookup has lost its
+			// Incus owner, but we remain responsible for withdrawing its ingress.
+			fb := b.Families[f]
+			if !frozen[f] && r.allowedAddress(addr) && (fb == nil || !slices.Contains(fb.addresses(), addr)) {
+				run.tracked[addr] = true
+			}
+		}
+	}
 	if b != nil && !shutdown && !recovered && err == nil && !b.InventoryPending {
 		observed, scanErr := r.Store.ObservedVIPs(ctx, b.UID)
 		if scanErr != nil {
