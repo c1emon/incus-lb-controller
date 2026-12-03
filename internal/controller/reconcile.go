@@ -71,9 +71,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if s.UID == "" {
 		return ctrl.Result{}, errors.New("missing Service UID")
 	}
+	if leaving {
+		return ctrl.Result{}, newReconcilePass(r, s, b).cleanupExit(ctx)
+	}
 	portErr := ValidatePorts(s)
 	restricted := len(s.Spec.LoadBalancerSourceRanges) > 0
-	shutdown := leaving || restricted || portErr != nil
+	shutdown := restricted || portErr != nil
 	var recovered bool
 	if b != nil {
 		recovered, err = r.recoverPublished(ctx, s, b)
@@ -113,13 +116,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{RequeueAfter: time.Millisecond}, nil
 		}
 	}
-	if leaving {
-		if err := run.reconcileUnrecorded(ctx, true, false); err != nil {
-			return ctrl.Result{}, errors.Join(err, run.disableForRecovery(ctx))
-		}
-		return run.finish(ctx, run.cleanup(ctx), true)
-	}
-
 	run.request, err = RequestedVIPs(s, r.Allowed)
 	if err != nil {
 		r.warn(s, "InvalidVIPRequest", err.Error())
@@ -241,14 +237,6 @@ func (p *reconcilePass) removeFamily(ctx context.Context, f corev1.IPFamily, fb 
 	}
 	if result == nil {
 		delete(p.b.Families, f)
-	}
-	return result
-}
-
-func (p *reconcilePass) cleanup(ctx context.Context) error {
-	var result error
-	for f, fb := range p.b.Families {
-		result = errors.Join(result, p.removeFamily(ctx, f, fb))
 	}
 	return result
 }

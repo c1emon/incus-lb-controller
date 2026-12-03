@@ -1,0 +1,109 @@
+package controller
+
+import (
+	"context"
+	"net/netip"
+	"slices"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+func ambiguousExitFixture(t *testing.T) *reconcileFixture {
+	t.Helper()
+	f := newReconcileFixture(t)
+	f.steps(3)
+	f.store.lbs[vipB] = f.store.lbs[vipA]
+	other := f.store.lbs[vipA]
+	other.uid = "another-service"
+	f.store.lbs[vipC] = other
+	appendIngress(t, f, vipB)
+	appendIngress(t, f, vipC)
+	s := f.get()
+	meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: "OtherReady", Status: metav1.ConditionTrue, Reason: "Ready"})
+	if err := f.k.Status().Update(f.ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestExitWithAmbiguousOwnedIngress(t *testing.T) {
+	for _, action := range []string{"delete", "ClusterIP"} {
+		t.Run(action, func(t *testing.T) {
+			f := ambiguousExitFixture(t)
+			if action == "delete" {
+				// Keep the Service visible after our finalizer has been released.
+				f.edit(func(s *corev1.Service) { s.Finalizers = append(s.Finalizers, "example.org/cleanup") })
+				if err := f.k.Delete(f.ctx, f.get()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				f.edit(func(s *corev1.Service) {
+					s.Spec.Type = corev1.ServiceTypeClusterIP
+					s.Spec.LoadBalancerClass = nil
+				})
+			}
+			f.store.deleteFailure = vipB
+			if err := f.step(); err == nil || !slices.Contains(f.get().Finalizers, Finalizer) {
+				t.Fatal("failed deletion did not retain the finalizer")
+			}
+			if _, exists := f.store.lbs[vipA]; exists || len(f.store.lbs[vipB].rules.Ports) != 0 {
+				t.Fatal("old listener stayed open during cleanup")
+			}
+			// A belongs to another Service when the next replica retries.
+			f.store.lbs[vipA] = f.store.lbs[vipC]
+			appendIngress(t, f, vipA)
+			f.store.deleteFailure = netip.Addr{}
+			f.restart()
+			f.steps(1)
+			s := f.get()
+			if slices.Contains(s.Finalizers, Finalizer) || s.Annotations[bindingKey] != "" || hasIngress(s, vipB) ||
+				!meta.IsStatusConditionTrue(s.Status.Conditions, "OtherReady") {
+				t.Fatal("incomplete cleanup or changed unrelated condition")
+			}
+			if _, exists := f.store.lbs[vipB]; exists {
+				t.Fatal("unrecorded owned address survived retry")
+			}
+			for _, addr := range []netip.Addr{vipA, vipC} {
+				if !hasIngress(s, addr) || f.store.lbs[addr].uid != "another-service" || len(f.store.lbs[addr].rules.Ports) == 0 {
+					t.Fatalf("changed foreign VIP %s or its status", addr)
+				}
+			}
+		})
+	}
+}
+
+type cleanupStatusConflict struct{ client.Client }
+type conflictingStatusWriter struct{ client.SubResourceWriter }
+
+func (c cleanupStatusConflict) Status() client.SubResourceWriter {
+	return conflictingStatusWriter{c.Client.Status()}
+}
+
+func (conflictingStatusWriter) Update(_ context.Context, obj client.Object, _ ...client.SubResourceUpdateOption) error {
+	return apierrors.NewConflict(corev1.Resource("services/status"), obj.GetName(), nil)
+}
+
+func TestExitStatusConflictPreservesOwnershipEvidence(t *testing.T) {
+	f := ambiguousExitFixture(t)
+	f.edit(func(s *corev1.Service) { s.Spec.Type = corev1.ServiceTypeClusterIP })
+	f.r.Client = cleanupStatusConflict{f.k}
+	if err := f.step(); !apierrors.IsConflict(err) {
+		t.Fatalf("expected status conflict, got %v", err)
+	}
+	for _, addr := range []netip.Addr{vipA, vipB} {
+		if lb := f.store.lbs[addr]; lb.uid == "" || len(lb.rules.Ports) != 0 || !hasIngress(f.get(), addr) {
+			t.Fatalf("conflicted withdrawal lost ownership evidence or left %s open", addr)
+		}
+	}
+	f.r.Client = f.k
+	f.restart()
+	f.steps(1)
+	if s := f.get(); slices.Contains(s.Finalizers, Finalizer) || hasIngress(s, vipA) || hasIngress(s, vipB) || !hasIngress(s, vipC) {
+		t.Fatal("did not finish withdrawal after conflict")
+	}
+}

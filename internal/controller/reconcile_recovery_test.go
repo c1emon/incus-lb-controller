@@ -89,11 +89,7 @@ func TestDeleteWaitsForMissingBindingOwnership(t *testing.T) {
 		t.Fatal("unverified status entry should block finalization")
 	}
 	f.r.Store = f.store
-	f.steps(1)
-	b, err := f.r.loadBinding(f.get())
-	if err != nil || b.Families[corev1.IPv6Protocol].Current != vip6 {
-		t.Fatal("recovered target was not checkpointed")
-	}
+	// Exit re-reads the full inventory without first choosing a current VIP.
 	f.restart()
 	f.steps(1)
 	if len(f.store.lbs) != 0 {
@@ -266,13 +262,13 @@ func TestRecoveryCheckpointConflictStopsListeners(t *testing.T) {
 					t.Fatalf("expected checkpoint conflict, got %v", err)
 				}
 				for _, addr := range []netip.Addr{vipA, vip6} {
-					if obj := f.store.lbs[addr]; obj.uid == "" || len(obj.rules.Ports)+len(obj.rules.Backends) != 0 {
-						t.Fatalf("expected disabled owned VIP %s", addr)
+					if obj := f.store.lbs[addr]; (state == "restricted" && obj.uid == "") || len(obj.rules.Ports)+len(obj.rules.Backends) != 0 {
+						t.Fatalf("unexpected VIP after %s checkpoint conflict: %s", state, addr)
 					}
 				}
 			}
 			after := f.get()
-			if after.Annotations[bindingKey] != before || !slices.Contains(after.Finalizers, Finalizer) || !hasIngress(after, vip6) {
+			if after.Annotations[bindingKey] != before || !slices.Contains(after.Finalizers, Finalizer) || hasIngress(after, vip6) != (state == "restricted") {
 				t.Fatal("checkpoint conflict lost recovery evidence")
 			}
 			f.r.Client = f.k
