@@ -72,7 +72,7 @@ func (r *Reconciler) allowedAddress(addr netip.Addr) bool {
 }
 
 func (r *Reconciler) newBinding(s *corev1.Service) *binding {
-	return &binding{UID: string(s.UID), Endpoint: r.Endpoint, Project: r.Project, Network: r.Network, Families: make(map[corev1.IPFamily]*familyBinding)}
+	return &binding{RequireReservationIdentity: true, UID: string(s.UID), Endpoint: r.Endpoint, Project: r.Project, Network: r.Network, Families: make(map[corev1.IPFamily]*familyBinding)}
 }
 
 func (r *Reconciler) loadBinding(s *corev1.Service) (*binding, error) {

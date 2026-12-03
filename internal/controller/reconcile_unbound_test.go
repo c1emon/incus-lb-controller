@@ -2,9 +2,11 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/c1emon/incus-lb-controller/internal/incus"
@@ -19,6 +21,16 @@ type unboundReservationStore struct {
 
 func (m *unboundReservationStore) Reservations(context.Context, string, string) ([]incus.Reservation, error) {
 	return m.listed, nil
+}
+
+func (m *unboundReservationStore) ObservedReservations(_ context.Context, owner incus.ServiceOwner) ([]netip.Addr, error) {
+	var addresses []netip.Addr
+	for _, res := range m.listed {
+		if res.Owner == owner {
+			addresses = append(addresses, res.VIP)
+		}
+	}
+	return addresses, nil
 }
 
 func (m *unboundReservationStore) DisableReservation(ctx context.Context, res incus.Reservation) error {
@@ -164,7 +176,7 @@ func TestRecoverConfirmedPublicationWithoutMetadata(t *testing.T) {
 				if scenario == "outside scope" {
 					f.r.Allowed = nil
 				} else {
-					f.r.Store = f.store // returns an ownership lookup error
+					f.r.Store = ownershipReadFailure{f.store, vipA}
 				}
 				if err := f.step(); !errors.Is(err, errOwnership) {
 					t.Fatalf("expected ownership uncertainty, got %v", err)
@@ -209,5 +221,75 @@ func TestRecoverConfirmedPublicationWithoutMetadata(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRebindAfterLastPublicationLosesDeploymentOwnership(t *testing.T) {
+	for _, requested := range []netip.Addr{vipA, vipB} {
+		t.Run(requested.String(), func(t *testing.T) {
+			f := newReconcileFixture(t)
+			f.steps(4)
+			foreign := f.store.lbs[vipA]
+			foreign.deploymentUID = "another-deployment"
+			f.store.lbs[vipA] = foreign
+			f.edit(func(s *corev1.Service) {
+				s.Finalizers = nil
+				delete(s.Annotations, bindingKey)
+				s.Annotations[VIPsAnnotation] = requested.String()
+				s.Spec.Ports[0].NodePort = 31222
+			})
+			f.steps(1)
+			f.status(false)
+			f.restart()
+			for range 5 {
+				if err := f.step(); err != nil && !(requested == vipA && errors.Is(err, incus.ErrConflict)) {
+					t.Fatal(err)
+				}
+			}
+			b, err := f.r.loadBinding(f.get())
+			if err != nil || b == nil || !b.RequireReservationIdentity {
+				t.Fatal("missing strict reservation identity", err)
+			}
+			if requested == vipA {
+				f.status(false)
+				f.assertEvent("VIPConflict")
+			} else {
+				f.status(true, vipB)
+			}
+			if got := f.store.lbs[vipA]; got.owner() != foreign.owner() || len(got.rules.Backends) != 1 || got.rules.Backends[0].TargetPort != "31080" {
+				t.Fatal("changed the other deployment's listener")
+			}
+		})
+	}
+}
+
+func TestLegacyBindingMaintainsListenerWithoutReservationMarkers(t *testing.T) {
+	f := newReconcileFixture(t)
+	f.steps(4)
+	s := f.get()
+	b, err := f.r.loadBinding(s)
+	if err != nil || b == nil || !b.RequireReservationIdentity {
+		t.Fatal("new binding missing strict identity", err)
+	}
+	b.RequireReservationIdentity = false
+	raw, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "requireReservationIdentity") {
+		t.Fatal("expected the legacy binding format")
+	}
+	f.edit(func(s *corev1.Service) {
+		s.Annotations[bindingKey] = string(raw)
+		s.Spec.Ports[0].NodePort = 31222
+	})
+	old := f.store.lbs[vipA]
+	old.deploymentUID, old.namespace, old.name = "", "", ""
+	f.store.lbs[vipA] = old
+	f.restart()
+	f.steps(2)
+	f.status(true, vipA)
+	if got := f.store.lbs[vipA]; len(got.rules.Backends) != 1 || got.rules.Backends[0].TargetPort != "31222" {
+		t.Fatal("old binding failed to update its UID-owned listener")
 	}
 }

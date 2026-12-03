@@ -23,6 +23,11 @@ func TestBindingEndpointOnRestart(t *testing.T) {
 			f.steps(3)
 			f.restart()
 			f.r.Endpoint = tc.current
+			if !tc.same {
+				// The new endpoint has its own inventory. Keep f.store as
+				// the original endpoint so its listener can be checked below.
+				f.r.Store = newReconcileFixture(t).store
+			}
 			f.edit(func(s *corev1.Service) { s.Spec.LoadBalancerSourceRanges = []string{"198.51.100.0/24"} })
 			err := f.step()
 			lb, exists := f.store.lbs[vipA]

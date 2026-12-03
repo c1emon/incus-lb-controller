@@ -20,8 +20,8 @@ type delayedReservationStore struct {
 	listed  []incus.Reservation
 }
 
-func (m *delayedReservationStore) Ensure(_ context.Context, owner incus.ServiceOwner, addr netip.Addr, _ incus.Rules) error {
-	m.pending = incus.Reservation{Owner: owner, VIP: addr}
+func (m *delayedReservationStore) EnsureReservation(_ context.Context, res incus.Reservation, _ incus.Rules) error {
+	m.pending = res
 	return context.DeadlineExceeded
 }
 func (m *delayedReservationStore) commit() {

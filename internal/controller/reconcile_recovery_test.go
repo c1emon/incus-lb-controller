@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -44,6 +45,13 @@ func (s ownershipReadFailure) Owns(ctx context.Context, uid string, addr netip.A
 		return false, context.DeadlineExceeded
 	}
 	return s.testLBStore.Owns(ctx, uid, addr)
+}
+
+func (s ownershipReadFailure) OwnsReservation(ctx context.Context, res incus.Reservation) (bool, error) {
+	if res.VIP == s.address {
+		return false, context.DeadlineExceeded
+	}
+	return s.testLBStore.OwnsReservation(ctx, res)
 }
 
 func staleSingleStackBinding(t *testing.T) *reconcileFixture {

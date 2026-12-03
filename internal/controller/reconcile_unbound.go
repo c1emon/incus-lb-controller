@@ -20,7 +20,6 @@ func (r *Reconciler) serviceOwner(s *corev1.Service) incus.ServiceOwner {
 // the full Incus reservation identity can establish the old current address.
 func (r *Reconciler) restoreUnboundPublications(ctx context.Context, s *corev1.Service, records map[corev1.IPFamily]netip.Addr) (ctrl.Result, error) {
 	b := r.newBinding(s)
-	b.RequireReservationIdentity = true
 	owner := r.serviceOwner(s)
 	var recoveryErr error
 	run := newReconcilePass(r, s, nil)

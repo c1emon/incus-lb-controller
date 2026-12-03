@@ -51,12 +51,13 @@ type Rules struct {
 }
 
 type Client struct {
-	server           *sdk.ProtocolIncus
-	project, network string
-	inventoryMu      sync.Mutex
-	observed         map[string][]netip.Addr
-	refreshAfter     time.Time
-	observationErr   error
+	server            *sdk.ProtocolIncus
+	project, network  string
+	inventoryMu       sync.Mutex
+	observed          map[string][]netip.Addr
+	scopedObservation map[ServiceOwner][]netip.Addr
+	refreshAfter      time.Time
+	observationErr    error
 }
 
 // endpointTransport ensures a redirect cannot forward requests to another server.
@@ -326,21 +327,41 @@ func (c *Client) OwnedVIPs(ctx context.Context, uid string) ([]netip.Addr, error
 func (c *Client) ObservedVIPs(ctx context.Context, uid string) ([]netip.Addr, error) {
 	c.inventoryMu.Lock()
 	defer c.inventoryMu.Unlock()
-	if !time.Now().Before(c.refreshAfter) {
-		objects, err := c.listLoadBalancers(ctx)
-		c.observationErr = err
-		c.refreshAfter = time.Now().Add(time.Minute)
-		c.observed = nil
-		if err == nil {
-			c.observed = make(map[string][]netip.Addr)
-			for _, lb := range objects {
-				if owner := lb.Config[uidKey]; owner != "" {
-					c.observed[owner] = append(c.observed[owner], netip.MustParseAddr(lb.ListenAddress))
-				}
-			}
+	c.refreshObservation(ctx)
+	return c.observed[uid], c.observationErr
+}
+
+func (c *Client) ObservedReservations(ctx context.Context, owner ServiceOwner) ([]netip.Addr, error) {
+	c.inventoryMu.Lock()
+	defer c.inventoryMu.Unlock()
+	c.refreshObservation(ctx)
+	return c.scopedObservation[owner], c.observationErr
+}
+
+func (c *Client) refreshObservation(ctx context.Context) {
+	if time.Now().Before(c.refreshAfter) {
+		return
+	}
+	objects, err := c.listLoadBalancers(ctx)
+	c.observationErr = err
+	c.refreshAfter = time.Now().Add(time.Minute)
+	c.observed, c.scopedObservation = nil, nil
+	if err != nil {
+		return
+	}
+	c.observed = make(map[string][]netip.Addr)
+	c.scopedObservation = make(map[ServiceOwner][]netip.Addr)
+	for _, lb := range objects {
+		owner := reservationOwner(&lb)
+		if owner.UID == "" {
+			continue
+		}
+		addr := netip.MustParseAddr(lb.ListenAddress)
+		c.observed[owner.UID] = append(c.observed[owner.UID], addr)
+		if owner.DeploymentUID != "" && owner.Namespace != "" && owner.Name != "" && lb.Config[familyKey] == family(addr) {
+			c.scopedObservation[owner] = append(c.scopedObservation[owner], addr)
 		}
 	}
-	return c.observed[uid], c.observationErr
 }
 
 func (c *Client) listLoadBalancers(ctx context.Context) ([]api.NetworkLoadBalancer, error) {

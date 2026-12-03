@@ -30,8 +30,8 @@ var (
 )
 
 type storedLB struct {
-	uid   string
-	rules incus.Rules
+	uid, deploymentUID, namespace, name string
+	rules                               incus.Rules
 }
 type testLBStore struct {
 	lbs                           map[netip.Addr]storedLB
@@ -45,23 +45,84 @@ type testLBStore struct {
 func (m *testLBStore) Subnets(context.Context) (map[bool]netip.Prefix, error) {
 	return map[bool]netip.Prefix{true: netip.MustParsePrefix("10.20.0.0/16"), false: netip.MustParsePrefix("fd42::/64")}, m.subnetErr
 }
-func (m *testLBStore) Reservations(context.Context, string, string) ([]incus.Reservation, error) {
-	return nil, nil
+func (obj storedLB) owner() incus.ServiceOwner {
+	return incus.ServiceOwner{UID: obj.uid, DeploymentUID: obj.deploymentUID, Namespace: obj.namespace, Name: obj.name}
 }
-func (m *testLBStore) OwnsReservation(context.Context, incus.Reservation) (bool, error) {
-	return false, errors.New("unexpected scoped ownership lookup")
+
+func (m *testLBStore) Reservations(_ context.Context, deploymentUID, namespace string) ([]incus.Reservation, error) {
+	var reservations []incus.Reservation
+	for addr, obj := range m.lbs {
+		if obj.deploymentUID == deploymentUID && obj.namespace == namespace && obj.uid != "" && obj.name != "" {
+			reservations = append(reservations, incus.Reservation{Owner: obj.owner(), VIP: addr})
+		}
+	}
+	return reservations, nil
 }
-func (m *testLBStore) EnsureReservation(context.Context, incus.Reservation, incus.Rules) error {
-	return errors.New("unexpected reservation ensure")
+
+func (m *testLBStore) ObservedReservations(_ context.Context, owner incus.ServiceOwner) ([]netip.Addr, error) {
+	var addresses []netip.Addr
+	for addr, obj := range m.lbs {
+		if obj.owner() == owner {
+			addresses = append(addresses, addr)
+		}
+	}
+	return addresses, nil
 }
-func (m *testLBStore) UpdateReservation(context.Context, incus.Reservation, incus.Rules) error {
-	return errors.New("unexpected reservation update")
+
+func (m *testLBStore) checkReservation(res incus.Reservation) error {
+	obj, ok := m.lbs[res.VIP]
+	if !ok {
+		return incus.ErrNotFound
+	}
+	if obj.uid != res.Owner.UID {
+		return incus.ErrConflict
+	}
+	if obj.name == "" || obj.namespace == "" || obj.deploymentUID == "" {
+		return errors.New("incomplete reservation identity")
+	}
+	if obj.owner() != res.Owner {
+		return incus.ErrConflict
+	}
+	return nil
 }
-func (m *testLBStore) DisableReservation(context.Context, incus.Reservation) error {
-	return errors.New("unexpected reservation disable")
+
+func (m *testLBStore) OwnsReservation(_ context.Context, res incus.Reservation) (bool, error) {
+	err := m.checkReservation(res)
+	if errors.Is(err, incus.ErrConflict) || errors.Is(err, incus.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }
-func (m *testLBStore) DeleteReservation(context.Context, incus.Reservation) error {
-	return errors.New("unexpected reservation deletion")
+
+func (m *testLBStore) EnsureReservation(ctx context.Context, res incus.Reservation, rules incus.Rules) error {
+	if err := m.checkReservation(res); err != nil && !errors.Is(err, incus.ErrNotFound) {
+		return err
+	}
+	return m.Ensure(ctx, res.Owner, res.VIP, rules)
+}
+
+func (m *testLBStore) UpdateReservation(ctx context.Context, res incus.Reservation, rules incus.Rules) error {
+	if err := m.checkReservation(res); err != nil {
+		return err
+	}
+	return m.UpdateOwned(ctx, res.Owner.UID, res.VIP, rules)
+}
+
+func (m *testLBStore) DisableReservation(ctx context.Context, res incus.Reservation) error {
+	if err := m.checkReservation(res); err != nil {
+		return err
+	}
+	return m.Disable(ctx, res.Owner.UID, res.VIP)
+}
+
+func (m *testLBStore) DeleteReservation(ctx context.Context, res incus.Reservation) error {
+	if err := m.checkReservation(res); err != nil {
+		if errors.Is(err, incus.ErrConflict) || errors.Is(err, incus.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	return m.Delete(ctx, res.Owner.UID, res.VIP)
 }
 func (m *testLBStore) Ensure(ctx context.Context, owner incus.ServiceOwner, ip netip.Addr, rules incus.Rules) error {
 	uid := owner.UID
@@ -74,8 +135,10 @@ func (m *testLBStore) Ensure(ctx context.Context, owner incus.ServiceOwner, ip n
 	}
 	if !found {
 		m.created[ip]++
+		obj = storedLB{uid: uid, name: owner.Name, namespace: owner.Namespace, deploymentUID: owner.DeploymentUID}
 	}
-	m.lbs[ip] = storedLB{uid, rules}
+	obj.rules = rules
+	m.lbs[ip] = obj
 	if m.afterEnsure != nil {
 		m.afterEnsure(ip)
 	}
@@ -100,12 +163,14 @@ func (m *testLBStore) Disable(ctx context.Context, uid string, ip netip.Addr) er
 	if ip == m.disableFailure {
 		return context.DeadlineExceeded
 	}
-	if obj, ok := m.lbs[ip]; !ok {
+	obj, ok := m.lbs[ip]
+	if !ok {
 		return incus.ErrNotFound
 	} else if obj.uid != uid {
 		return incus.ErrConflict
 	}
-	m.lbs[ip] = storedLB{uid, incus.Rules{}}
+	obj.rules = incus.Rules{}
+	m.lbs[ip] = obj
 	return nil
 }
 

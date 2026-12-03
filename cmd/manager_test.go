@@ -46,8 +46,9 @@ type sharedLB struct {
 }
 
 type replicaObject struct {
-	owner string
-	rules incus.Rules
+	identity incus.ServiceOwner
+	owner    string
+	rules    incus.Rules
 }
 
 type replicaLB struct {
@@ -90,23 +91,55 @@ func (r replicaLB) OwnedVIPs(_ context.Context, uid string) ([]netip.Addr, error
 	return owned, nil
 }
 
-func (r replicaLB) Reservations(context.Context, string, string) ([]incus.Reservation, error) {
-	return nil, nil
+func (r replicaLB) Reservations(_ context.Context, deployment, namespace string) ([]incus.Reservation, error) {
+	r.state.Lock()
+	defer r.state.Unlock()
+	var result []incus.Reservation
+	for vip, obj := range r.state.objects {
+		if obj.identity.DeploymentUID == deployment && obj.identity.Namespace == namespace {
+			result = append(result, incus.Reservation{VIP: vip, Owner: obj.identity})
+		}
+	}
+	return result, nil
 }
-func (r replicaLB) OwnsReservation(context.Context, incus.Reservation) (bool, error) {
-	return false, errors.New("unexpected scoped ownership lookup")
+func (r replicaLB) ObservedReservations(ctx context.Context, owner incus.ServiceOwner) ([]netip.Addr, error) {
+	reservations, err := r.Reservations(ctx, owner.DeploymentUID, owner.Namespace)
+	var result []netip.Addr
+	for _, res := range reservations {
+		if res.Owner == owner {
+			result = append(result, res.VIP)
+		}
+	}
+	return result, err
 }
-func (r replicaLB) EnsureReservation(context.Context, incus.Reservation, incus.Rules) error {
-	return errors.New("unexpected reservation ensure")
+func (r replicaLB) OwnsReservation(_ context.Context, res incus.Reservation) (bool, error) {
+	r.state.Lock()
+	defer r.state.Unlock()
+	obj, ok := r.state.objects[res.VIP]
+	return ok && obj.identity == res.Owner, nil
 }
-func (r replicaLB) UpdateReservation(context.Context, incus.Reservation, incus.Rules) error {
-	return errors.New("unexpected reservation update")
+func (r replicaLB) EnsureReservation(ctx context.Context, res incus.Reservation, rules incus.Rules) error {
+	return r.Ensure(ctx, res.Owner, res.VIP, rules)
 }
-func (r replicaLB) DisableReservation(context.Context, incus.Reservation) error {
-	return errors.New("unexpected reservation disable")
+func (r replicaLB) UpdateReservation(ctx context.Context, res incus.Reservation, rules incus.Rules) error {
+	ok, err := r.OwnsReservation(ctx, res)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return incus.ErrConflict
+	}
+	return r.UpdateOwned(ctx, res.Owner.UID, res.VIP, rules)
 }
-func (r replicaLB) DeleteReservation(context.Context, incus.Reservation) error {
-	return errors.New("unexpected reservation deletion")
+func (r replicaLB) DisableReservation(ctx context.Context, res incus.Reservation) error {
+	return r.UpdateReservation(ctx, res, incus.Rules{})
+}
+func (r replicaLB) DeleteReservation(ctx context.Context, res incus.Reservation) error {
+	ok, err := r.OwnsReservation(ctx, res)
+	if err != nil || !ok {
+		return err
+	}
+	return r.Delete(ctx, res.Owner.UID, res.VIP)
 }
 func (r replicaLB) Ensure(_ context.Context, owner incus.ServiceOwner, a netip.Addr, v incus.Rules) error {
 	uid := owner.UID
@@ -114,7 +147,7 @@ func (r replicaLB) Ensure(_ context.Context, owner incus.ServiceOwner, a netip.A
 	s.Lock()
 	defer s.Unlock()
 	s.calls[r.replica]++
-	if obj, ok := s.objects[a]; ok && obj.owner != uid {
+	if obj, ok := s.objects[a]; ok && (obj.owner != uid || obj.identity != owner) {
 		if s.onConflict != nil {
 			s.onConflict(a)
 		}
@@ -122,7 +155,7 @@ func (r replicaLB) Ensure(_ context.Context, owner incus.ServiceOwner, a netip.A
 	} else if !ok {
 		s.creates[a]++
 	}
-	s.objects[a] = replicaObject{uid, v}
+	s.objects[a] = replicaObject{owner: uid, rules: v, identity: owner}
 	return nil
 }
 
@@ -136,7 +169,8 @@ func (r replicaLB) UpdateOwned(_ context.Context, uid string, a netip.Addr, rule
 	if obj.owner != uid {
 		return incus.ErrConflict
 	}
-	r.state.objects[a] = replicaObject{uid, rules}
+	obj.rules = rules
+	r.state.objects[a] = obj
 	return nil
 }
 
@@ -152,7 +186,8 @@ func (r replicaLB) Disable(_ context.Context, uid string, a netip.Addr) error {
 	if obj.owner != uid {
 		return incus.ErrConflict
 	}
-	s.objects[a] = replicaObject{owner: uid}
+	obj.rules = incus.Rules{}
+	s.objects[a] = obj
 	return nil
 }
 
@@ -473,7 +508,7 @@ func verifyTimedDriftRepair(t *testing.T, api client.Client, svc *core.Service, 
 	time.Sleep(2 * time.Second)
 	state.Lock()
 	desired := state.objects[vip]
-	state.objects[vip] = replicaObject{owner: desired.owner}
+	state.objects[vip] = replicaObject{owner: desired.owner, identity: desired.identity}
 	state.Unlock()
 	if len(desired.rules.Backends) == 0 || len(desired.rules.Ports) == 0 {
 		t.Fatal("expected working listener before injecting drift")

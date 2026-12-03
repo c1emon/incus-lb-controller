@@ -25,6 +25,7 @@ type LBStore interface {
 	UpdateReservation(context.Context, incus.Reservation, incus.Rules) error
 	OwnedVIPs(context.Context, string) ([]netip.Addr, error)
 	ObservedVIPs(context.Context, string) ([]netip.Addr, error)
+	ObservedReservations(context.Context, incus.ServiceOwner) ([]netip.Addr, error)
 	Subnets(context.Context) (map[bool]netip.Prefix, error)
 	Ensure(context.Context, incus.ServiceOwner, netip.Addr, incus.Rules) error
 	UpdateOwned(context.Context, string, netip.Addr, incus.Rules) error

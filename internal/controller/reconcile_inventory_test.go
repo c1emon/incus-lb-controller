@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
@@ -187,6 +188,14 @@ func TestDriftDiscoversCandidateAfterBindingAndRequestRestore(t *testing.T) {
 type inventoryReadFailure struct{ *testLBStore }
 
 func (inventoryReadFailure) OwnedVIPs(context.Context, string) ([]netip.Addr, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func (inventoryReadFailure) Reservations(context.Context, string, string) ([]incus.Reservation, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func (inventoryReadFailure) ObservedReservations(context.Context, incus.ServiceOwner) ([]netip.Addr, error) {
 	return nil, context.DeadlineExceeded
 }
 

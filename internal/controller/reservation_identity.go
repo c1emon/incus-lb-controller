@@ -69,7 +69,10 @@ func (s reservationIdentityStore) OwnedVIPs(ctx context.Context, uid string) ([]
 }
 
 func (s reservationIdentityStore) ObservedVIPs(ctx context.Context, uid string) ([]netip.Addr, error) {
-	return s.OwnedVIPs(ctx, uid)
+	if uid == "" || uid != s.owner.UID {
+		return nil, errors.New("unexpected Service UID for binding")
+	}
+	return s.ObservedReservations(ctx, s.owner)
 }
 
 func (s reservationIdentityStore) Ensure(ctx context.Context, owner incus.ServiceOwner, vip netip.Addr, rules incus.Rules) error {
