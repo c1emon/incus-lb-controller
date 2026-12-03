@@ -16,7 +16,10 @@ func (p *reconcilePass) prepareFamilies(allowReservation bool) {
 	// Publication is a durable commit point even if the leader exited before
 	// rotating these slots. Record it before any operation can change ingress.
 	for _, fb := range p.b.Families {
-		if hasIngress(p.s, fb.Candidate) && !fb.externalCandidate(p.s) {
+		// A separate status writer may have cleared ingress since our commit.
+		// The publication record still identifies the chosen address. Ensure
+		// will verify current Incus ownership before republishing it.
+		if fb.Candidate.IsValid() && confirmedPublication(p.s, fb.Candidate) && !fb.externalCandidate(p.s) {
 			fb.Retiring, fb.Current, fb.Candidate = fb.Current, fb.Candidate, netip.Addr{}
 			fb.PreexistingIngress = false
 		}

@@ -110,3 +110,64 @@ func TestPartialPublicationSurvivesMetadataConflict(t *testing.T) {
 		t.Fatal("lost the completed IPv4 publication after checkpoint conflict")
 	}
 }
+
+func TestCommittedCandidateSurvivesClearedIngress(t *testing.T) {
+	for _, reassigned := range []bool{false, true} {
+		name := "still owned"
+		if reassigned {
+			name = "reassigned"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newReconcileFixture(t)
+			f.steps(3)
+			f.request(vipB)
+			f.steps(2)
+			f.status(true, vipB)
+			s := f.get()
+			s.Status.LoadBalancer.Ingress = nil
+			if err := f.k.Status().Update(f.ctx, s); err != nil {
+				t.Fatal(err)
+			}
+			if reassigned {
+				f.store.lbs[vipB] = storedLB{uid: "another-service"}
+			}
+			f.request(vipC)
+			f.restart()
+			f.steps(1)
+			b, err := f.r.loadBinding(f.get())
+			if err != nil {
+				t.Fatal(err)
+			}
+			fb := b.Families[corev1.IPv4Protocol]
+			if fb.Current != vipB || fb.Retiring != vipA || fb.Candidate.IsValid() {
+				t.Fatalf("lost committed rotation: %+v", fb)
+			}
+			if reassigned {
+				if err := f.step(); err == nil || f.store.lbs[vipB].uid != "another-service" {
+					t.Fatal("expected conflict with reassigned B")
+				}
+				f.status(false)
+			} else {
+				f.steps(1)
+				f.status(false, vipB)
+				if f.store.created[vipB] != 1 {
+					t.Fatal("recreated committed B")
+				}
+			}
+			if _, exists := f.store.lbs[vipA]; exists {
+				t.Fatal("previously retired A was restored")
+			}
+			// A reassigned B can still report a conflict on the pass that
+			// configures and publishes C. Its foreign LB must survive retirement.
+			f.steps(1)
+			if err := f.step(); (err != nil) != reassigned {
+				t.Fatalf("unexpected switch result: %v", err)
+			}
+			f.steps(3)
+			f.status(true, vipC)
+			if reassigned && f.store.lbs[vipB].uid != "another-service" {
+				t.Fatal("retired another Service's LB")
+			}
+		})
+	}
+}
