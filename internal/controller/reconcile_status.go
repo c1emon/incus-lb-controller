@@ -111,7 +111,13 @@ func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result,
 	// The status subresource commits these records together with ingress, even
 	// when the next metadata checkpoint conflicts or the leader exits.
 	for _, f := range order {
-		if addr := p.published[f]; addr.IsValid() {
+		addr := p.published[f]
+		if !addr.IsValid() {
+			// A status writer can clear ingress while Incus is unavailable.
+			// Keep the last commit for recovery without republishing its IP.
+			addr = p.acknowledged[f]
+		}
+		if addr.IsValid() {
 			condition.Message += "\n" + publicationLine(addr)
 		}
 	}

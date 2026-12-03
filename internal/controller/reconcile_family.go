@@ -134,8 +134,8 @@ func (p *reconcilePass) ensure(ctx context.Context, f corev1.IPFamily, addr neti
 		err = p.Store.UpdateOwned(ctx, p.b.UID, addr, rules)
 	}
 	if err != nil {
-		if (errors.Is(err, incus.ErrConflict) || errors.Is(err, incus.ErrNotFound)) && p.published[f] == addr {
-			delete(p.published, f)
+		if errors.Is(err, incus.ErrConflict) || errors.Is(err, incus.ErrNotFound) {
+			p.forgetPublication(f, addr)
 		}
 		return p.failure(f, addr, err)
 	}

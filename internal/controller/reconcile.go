@@ -270,6 +270,7 @@ type reconcilePass struct {
 	request                   map[corev1.IPFamily]netip.Addr
 	tracked                   map[netip.Addr]bool
 	published                 map[corev1.IPFamily]netip.Addr
+	acknowledged              map[corev1.IPFamily]netip.Addr
 	unrecorded                []netip.Addr
 	inputReason, inputMessage string
 	frozen                    map[corev1.IPFamily]bool
@@ -277,9 +278,13 @@ type reconcilePass struct {
 }
 
 func newReconcilePass(r *Reconciler, s *corev1.Service, b *binding) *reconcilePass {
-	p := &reconcilePass{Reconciler: r, s: s, b: b, tracked: map[netip.Addr]bool{}, published: map[corev1.IPFamily]netip.Addr{}}
+	p := &reconcilePass{Reconciler: r, s: s, b: b, tracked: map[netip.Addr]bool{}, published: map[corev1.IPFamily]netip.Addr{}, acknowledged: map[corev1.IPFamily]netip.Addr{}}
 	if b != nil {
+		records := publicationRecords(s)
 		for f, fb := range b.Families {
+			if addr := records[f]; addr.IsValid() && (addr == fb.Current || addr == fb.Candidate) {
+				p.acknowledged[f] = addr
+			}
 			for _, addr := range fb.addresses() {
 				if addr == fb.Candidate && fb.externalCandidate(s) || addr == fb.Retiring && fb.externalRetiring {
 					continue
@@ -292,6 +297,15 @@ func newReconcilePass(r *Reconciler, s *corev1.Service, b *binding) *reconcilePa
 		}
 	}
 	return p
+}
+
+func (p *reconcilePass) forgetPublication(f corev1.IPFamily, addr netip.Addr) {
+	if p.published[f] == addr {
+		delete(p.published, f)
+	}
+	if p.acknowledged[f] == addr {
+		delete(p.acknowledged, f)
+	}
 }
 
 func (p *reconcilePass) saveBinding(ctx context.Context) (bool, error) {
@@ -338,6 +352,7 @@ func (p *reconcilePass) retire(ctx context.Context, f corev1.IPFamily, addr neti
 	if err := p.Store.Delete(ctx, p.b.UID, addr); err != nil {
 		return errors.Join(errRetirement, p.failure(f, addr, err), p.disableAddress(ctx, f, addr))
 	}
+	p.forgetPublication(f, addr)
 	if p.vipReleased != nil {
 		p.vipReleased(ctx, client.ObjectKeyFromObject(p.s), addr)
 	}
@@ -349,8 +364,6 @@ func (p *reconcilePass) removeFamily(ctx context.Context, f corev1.IPFamily, fb 
 	for _, addr := range fb.addresses() {
 		if err := p.retire(ctx, f, addr); err != nil {
 			result = errors.Join(result, err)
-		} else if p.published[f] == addr {
-			delete(p.published, f)
 		}
 	}
 	if result == nil {
@@ -408,9 +421,7 @@ func (p *reconcilePass) disableForRecovery(ctx context.Context) error {
 func (p *reconcilePass) disableAddress(ctx context.Context, f corev1.IPFamily, addr netip.Addr) error {
 	err := p.Store.Disable(ctx, p.b.UID, addr)
 	if errors.Is(err, incus.ErrNotFound) || errors.Is(err, incus.ErrConflict) {
-		if p.published[f] == addr {
-			delete(p.published, f)
-		}
+		p.forgetPublication(f, addr)
 		if errors.Is(err, incus.ErrConflict) {
 			p.failure(f, addr, err)
 		}

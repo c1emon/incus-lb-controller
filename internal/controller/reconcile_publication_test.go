@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"net/netip"
 	"strings"
 	"testing"
@@ -126,6 +127,53 @@ func TestPartialPublicationSurvivesMetadataConflict(t *testing.T) {
 	}
 	if _, exists := f.store.lbs[vipA]; exists || hasIngress(f.get(), vipB) || f.store.lbs[vipB].uid != foreign.uid {
 		t.Fatal("lost the completed IPv4 publication after checkpoint conflict")
+	}
+}
+
+func TestClearedIngressRetainsPublicationDuringDiscoveryFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		committed netip.Addr
+	}{
+		{"stable current", vipA},
+		{"published candidate before rotation", vipB},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReconcileFixture(t)
+			f.steps(3)
+			if tc.committed == vipB {
+				f.request(vipB)
+				f.steps(2)
+			}
+			f.status(true, tc.committed)
+			s := f.get()
+			s.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{Hostname: "shared.example"}}
+			if err := f.k.Status().Update(f.ctx, s); err != nil {
+				t.Fatal(err)
+			}
+			f.restart()
+			f.store.subnetErr = context.DeadlineExceeded
+			if tc.committed == vipB {
+				f.steps(1) // Checkpoint the already acknowledged switch.
+			}
+			if err := f.step(); err == nil {
+				t.Fatal("expected discovery failure")
+			}
+			s = f.get()
+			if !confirmedPublication(s, tc.committed) || len(s.Status.LoadBalancer.Ingress) != 1 || s.Status.LoadBalancer.Ingress[0].Hostname != "shared.example" {
+				t.Fatalf("lost publication evidence or changed shared ingress: %+v", s.Status)
+			}
+			// The next authoritative read proves the address belongs elsewhere.
+			f.store.subnetErr = nil
+			f.store.lbs[tc.committed] = storedLB{uid: "another-service"}
+			if err := f.step(); err == nil {
+				t.Fatal("expected ownership conflict")
+			}
+			s = f.get()
+			if confirmedPublication(s, tc.committed) || len(s.Status.LoadBalancer.Ingress) != 1 || s.Status.LoadBalancer.Ingress[0].Hostname != "shared.example" {
+				t.Fatalf("retained a lost publication or changed shared ingress: %+v", s.Status)
+			}
+		})
 	}
 }
 
