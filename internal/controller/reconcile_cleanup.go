@@ -15,7 +15,7 @@ import (
 // VIP. Even two published, owned IPs of the same family can be retired.
 func (p *reconcilePass) cleanupExit(ctx context.Context) error {
 	if err := p.discoverUnrecorded(ctx); err != nil {
-		return errors.Join(err, p.disableForRecovery(ctx))
+		return errors.Join(errOwnership, err, p.disableForRecovery(ctx))
 	}
 	targets := make(map[netip.Addr]bool)
 	for _, fb := range p.b.Families {
@@ -38,7 +38,7 @@ func (p *reconcilePass) cleanupExit(ctx context.Context) error {
 		}
 		owned, err := p.Store.Owns(ctx, p.b.UID, addr)
 		if err != nil {
-			return errors.Join(p.failure(addressFamily(addr), addr, err), p.disableForRecovery(ctx))
+			return errors.Join(errOwnership, p.failure(addressFamily(addr), addr, err), p.disableForRecovery(ctx))
 		}
 		if owned && !targets[addr] {
 			targets[addr] = true
@@ -62,6 +62,11 @@ func (p *reconcilePass) cleanupExit(ctx context.Context) error {
 	}
 	if cleanupErr != nil {
 		return cleanupErr
+	}
+	if meta.RemoveStatusCondition(&s.Status.Conditions, syncCondition) {
+		if err := p.Client.Status().Update(ctx, s); err != nil {
+			return err
+		}
 	}
 	clear(p.b.Families)
 	_, err := p.saveBinding(ctx)

@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 )
 
 const (
@@ -51,25 +50,6 @@ func (fb *familyBinding) externalCandidate(s *corev1.Service) bool {
 	// Our status write replaces Current and records the selected VIP in the
 	// same resourceVersion. Other writers can replace the whole ingress list.
 	return hasIngress(s, fb.Candidate) && (hasIngress(s, fb.Current) || !confirmedPublication(s, fb.Candidate))
-}
-
-func publicationLine(addr netip.Addr) string {
-	return fmt.Sprintf("Published %s VIP: %s", addressFamily(addr), addr)
-}
-
-// Only an exact per-family record from this controller's condition acknowledges
-// a candidate. Legacy status has no record and is reconciled against Incus again.
-func confirmedPublication(s *corev1.Service, addr netip.Addr) bool {
-	condition := meta.FindStatusCondition(s.Status.Conditions, requestCondition)
-	if condition == nil {
-		return false
-	}
-	header, records, found := strings.Cut(condition.Message, "\n")
-	if !found || !((condition.Reason == "Satisfied" && header == satisfiedMessage) ||
-		(condition.Reason == "RequestPending" && header == pendingMessage)) {
-		return false
-	}
-	return slices.Contains(strings.Split(records, "\n"), publicationLine(addr))
 }
 
 func (b familyBinding) addresses() []netip.Addr {
@@ -221,14 +201,14 @@ func (p *reconcilePass) discoverUnrecorded(ctx context.Context) error {
 	return scopeErr
 }
 
-func (p *reconcilePass) reconcileUnrecorded(ctx context.Context, leaving, shutdown bool) error {
+func (p *reconcilePass) reconcileUnrecorded(ctx context.Context, shutdown bool) error {
 	var result error
 	for _, addr := range p.unrecorded {
 		f := addressFamily(addr)
 		want := p.request[f]
 		// A valid request can adopt an unpublished candidate through the
 		// usual reservation path. Keep it closed until that path succeeds.
-		if !leaving && (p.request == nil || want.IsValid() && (shutdown || want == addr)) {
+		if p.request == nil || want.IsValid() && (shutdown || want == addr) {
 			result = errors.Join(result, p.disableAddress(ctx, f, addr))
 			continue
 		}

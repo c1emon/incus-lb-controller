@@ -49,3 +49,14 @@ spec:
 先预留新地址，再更新同一 Service 的 `incus-lb-controller.io/vips`，保留仍然使用的其他族。新入口就绪并成功写入 `status.loadBalancer.ingress` 后，控制器才清理同族旧地址。查看 `incus-lb-controller.io/IPRequestSatisfied` 条件及 Service 事件，确认各族是否完成切换。该条件反映地址分配；转发还取决于合格后端。
 
 要从双栈缩减为单栈，同步修改 Service 的地址族策略、实际 `ipFamilies` 和 VIP 声明。首版仅支持空的 `loadBalancerSourceRanges`；填写该字段将关闭此 Service 已绑定入口的转发。
+
+## 查看最近一次调谐
+
+`incus-lb-controller.io/Reconciled` 记录调谐结果。换址时，新 VIP 已发布但旧 VIP 删除失败，两项条件会同时显示 `IPRequestSatisfied=True` 和 `Reconciled=False`。查看后者的 reason 和 message 可定位阻塞原因。
+
+| Reason | 含义 |
+| --- | --- |
+| `VIPConflict` | 请求的 VIP 已被占用。 |
+| `OwnershipUnknown` | 绑定、权限或归属查询仍需核实。 |
+| `CleanupPending` | 自有旧入口尚待清理，控制器会继续重试。 |
+| `Succeeded` | 已按当前 Service 配置完成调谐。Local 模式下某族无合格端点时，停止该族转发也属于预期结果。 |

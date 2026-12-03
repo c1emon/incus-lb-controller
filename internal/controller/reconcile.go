@@ -54,16 +54,25 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.Reader.Get(ctx, req.NamespacedName, s); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	result, err := r.reconcileService(ctx, s)
+	if err != nil {
+		err = r.reportSyncError(ctx, s, err)
+	}
+	return result, err
+}
+
+func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (ctrl.Result, error) {
 	b, err := r.loadBinding(s)
 	if err != nil {
 		r.warn(s, "InvalidBinding", err.Error())
-		return ctrl.Result{}, err
+		return ctrl.Result{}, errors.Join(errOwnership, err)
 	}
 	leaving := !s.DeletionTimestamp.IsZero() || !Managed(s, r.Namespace)
 	if leaving && b == nil {
 		// A rejected declaration can have a Condition without ever having
 		// reserved an address. On exit only remove the Condition we own.
-		if meta.RemoveStatusCondition(&s.Status.Conditions, requestCondition) {
+		removed := meta.RemoveStatusCondition(&s.Status.Conditions, requestCondition)
+		if meta.RemoveStatusCondition(&s.Status.Conditions, syncCondition) || removed {
 			return ctrl.Result{}, r.Client.Status().Update(ctx, s)
 		}
 		return ctrl.Result{}, nil
@@ -85,6 +94,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if b != nil && !shutdown && !recovered && err == nil && !b.InventoryPending {
 		observed, scanErr := r.Store.ObservedVIPs(ctx, b.UID)
 		if scanErr != nil {
+			run.inputReason, run.inputMessage = "OwnershipUnknown", scanErr.Error()
 			r.warn(s, "InventoryScanFailed", scanErr.Error())
 		} else {
 			for _, addr := range observed {
@@ -110,7 +120,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		if err != nil {
 			r.warn(s, "BindingRecoveryFailed", err.Error())
-			return ctrl.Result{}, err
+			return ctrl.Result{}, errors.Join(errOwnership, err)
 		}
 		if recovered {
 			return ctrl.Result{RequeueAfter: time.Millisecond}, nil
@@ -118,22 +128,25 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	run.request, err = RequestedVIPs(s, r.Allowed)
 	if err != nil {
+		run.inputReason, run.inputMessage = "InvalidVIPRequest", err.Error()
 		r.warn(s, "InvalidVIPRequest", err.Error())
 		run.request = nil
 	}
 	if restricted {
-		r.warn(s, "UnsupportedLoadBalancerSourceRanges", "spec.loadBalancerSourceRanges prevents opening listeners")
+		run.inputReason, run.inputMessage = "UnsupportedLoadBalancerSourceRanges", "spec.loadBalancerSourceRanges prevents opening listeners"
+		r.warn(s, run.inputReason, run.inputMessage)
 	}
 	if portErr != nil {
-		r.warn(s, "InvalidPorts", portErr.Error())
+		run.inputReason, run.inputMessage = "InvalidPorts", portErr.Error()
+		r.warn(s, run.inputReason, run.inputMessage)
 	}
 	if b == nil && (run.request == nil || restricted || portErr != nil) {
-		return run.finish(ctx, nil, false)
+		return run.finish(ctx, nil)
 	}
 	if b == nil {
 		run.b = &binding{UID: string(s.UID), Endpoint: r.Endpoint, Project: r.Project, Network: r.Network, Families: make(map[corev1.IPFamily]*familyBinding)}
 	}
-	unrecordedErr := run.reconcileUnrecorded(ctx, false, shutdown)
+	unrecordedErr := run.reconcileUnrecorded(ctx, shutdown)
 	run.prepareFamilies(!shutdown)
 	changed, err := run.saveBinding(ctx)
 	if err != nil || changed {
@@ -145,20 +158,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{RequeueAfter: time.Millisecond}, errors.Join(err, unrecordedErr)
 	}
 	if restricted || portErr != nil {
-		return run.finish(ctx, errors.Join(unrecordedErr, run.disable(ctx)), false)
+		return run.finish(ctx, errors.Join(unrecordedErr, run.disable(ctx)))
 	}
-	return run.finish(ctx, errors.Join(unrecordedErr, run.reconcileFamilies(ctx)), false)
+	return run.finish(ctx, errors.Join(unrecordedErr, run.reconcileFamilies(ctx)))
 }
 
 type reconcilePass struct {
 	*Reconciler
-	s              *corev1.Service
-	b              *binding
-	request        map[corev1.IPFamily]netip.Addr
-	tracked        map[netip.Addr]bool
-	published      map[corev1.IPFamily]netip.Addr
-	unrecorded     []netip.Addr
-	blockCandidate map[corev1.IPFamily]bool
+	s                         *corev1.Service
+	b                         *binding
+	request                   map[corev1.IPFamily]netip.Addr
+	tracked                   map[netip.Addr]bool
+	published                 map[corev1.IPFamily]netip.Addr
+	unrecorded                []netip.Addr
+	inputReason, inputMessage string
+	blockCandidate            map[corev1.IPFamily]bool
 }
 
 func newReconcilePass(r *Reconciler, s *corev1.Service, b *binding) *reconcilePass {
@@ -221,7 +235,7 @@ func (p *reconcilePass) failure(f corev1.IPFamily, addr netip.Addr, err error) e
 // delete response. Keep the binding and retry until deletion is confirmed.
 func (p *reconcilePass) retire(ctx context.Context, f corev1.IPFamily, addr netip.Addr) error {
 	if err := p.Store.Delete(ctx, p.b.UID, addr); err != nil {
-		return errors.Join(p.failure(f, addr, err), p.disableAddress(ctx, f, addr))
+		return errors.Join(errRetirement, p.failure(f, addr, err), p.disableAddress(ctx, f, addr))
 	}
 	return nil
 }
