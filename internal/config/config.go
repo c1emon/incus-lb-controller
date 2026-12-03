@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"net/url"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strings"
 
+	yamlv2 "go.yaml.in/yaml/v2"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/yaml"
 )
@@ -30,6 +32,11 @@ func (scope NamespaceScope) Contains(namespace string) bool {
 }
 
 func (scope *NamespaceScope) UnmarshalJSON(data []byte) error {
+	// JSON field matching ignores case. Two spellings in one YAML mapping
+	// must not let a second, empty list override a restricted scope.
+	if *scope != nil {
+		return errors.New("duplicate services.watchNamespaces")
+	}
 	var names []string
 	if err := json.Unmarshal(data, &names); err != nil || names == nil {
 		return errors.New("services.watchNamespaces must be a list of namespace names")
@@ -64,7 +71,7 @@ func Load(path, tlsDirectory string) (*Config, []netip.Prefix, *tls.Config, erro
 		return nil, nil, nil, fmt.Errorf("read config: %w", err)
 	}
 	var c Config
-	if err := yaml.UnmarshalStrict(data, &c); err != nil {
+	if err := decodeConfig(data, &c); err != nil {
 		return nil, nil, nil, errors.New("invalid configuration YAML or unknown field")
 	}
 	allowed, err := c.validate()
@@ -76,6 +83,31 @@ func Load(path, tlsDirectory string) (*Config, []netip.Prefix, *tls.Config, erro
 		return nil, nil, nil, err
 	}
 	return &c, allowed, transport, nil
+}
+
+func decodeConfig(data []byte, c *Config) error {
+	if err := yaml.UnmarshalStrict(data, c); err != nil {
+		return err
+	}
+	// UnmarshalStrict reads only the first document. Reject any later config
+	// that would otherwise be silently ignored.
+	d := yamlv2.NewDecoder(bytes.NewReader(data))
+	if err := d.Decode(new(any)); err != nil {
+		return err
+	}
+	for {
+		var doc any
+		err := d.Decode(&doc)
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if doc != nil {
+			return errors.New("multiple configuration documents")
+		}
+	}
 }
 
 func (c *Config) validate() ([]netip.Prefix, error) {

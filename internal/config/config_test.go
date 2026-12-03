@@ -61,6 +61,29 @@ nodes: {selector: {edge: "west"}}
 		t.Fatal("valid non-default settings lost")
 	}
 	const selection = "watchNamespaces: [other-ns, backend], "
+	withNegativeZero := strings.Replace(valid, "project: other", "project: -0.0", 1)
+	write("config.yaml", []byte("# controller configuration\n---\n"+withNegativeZero+"---\n# trailing comment\n---\n"))
+	cfgWithSeparators, _, _, err := Load(path, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfgWithSeparators.Incus.Project != "-0" || !slices.Equal(cfgWithSeparators.Services.WatchNamespaces, scope) {
+		t.Fatal("document delimiters changed the configured project or namespace scope")
+	}
+	for _, input := range []string{
+		"---\n# empty first document\n---\n" + valid,
+		strings.Replace(valid, selection, selection+"watchnamespaces: [], ", 1),
+		strings.Replace(valid, selection, "WatchNamespaces: [], "+selection, 1),
+		valid + "Services: {watchNamespaces: []}\n",
+		strings.Replace(valid, selection, "", 1) + "---\nservices: {watchNamespaces: [backend]}\n",
+		strings.Replace(valid, selection, "", 1) + "---\nservices: {watchNamespace: confidential-team}\n",
+		valid + "---\nservices: [confidential-team",
+	} {
+		write("config.yaml", []byte(input))
+		if _, _, _, err := Load(path, dir); err == nil || strings.Contains(err.Error(), "confidential-team") {
+			t.Fatalf("ambiguous or malformed configuration did not fail with a sanitized error: %v", err)
+		}
+	}
 	for _, all := range []string{"", "watchNamespaces: [], "} {
 		write("config.yaml", []byte(strings.Replace(valid, selection, all, 1)))
 		cfg, _, _, err := Load(path, dir)
