@@ -11,6 +11,73 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
+func TestRemovedFamilyWithAmbiguousIngressStopsForwarding(t *testing.T) {
+	f := newReconcileFixture(t)
+	f.edit(func(s *corev1.Service) {
+		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
+		s.Annotations[VIPsAnnotation] += "," + vip6.String()
+	})
+	f.steps(4)
+	extra := vip6.Next()
+	foreign := extra.Next()
+	f.store.lbs[extra] = f.store.lbs[vip6]
+	other := f.store.lbs[vip6]
+	other.uid = "another-service"
+	f.store.lbs[foreign] = other
+	s := f.get()
+	checkpoint := s.Annotations[bindingKey]
+	for _, addr := range []netip.Addr{extra, foreign} {
+		entry := corev1.LoadBalancerIngress{IP: addr.String()}
+		s.Status.LoadBalancer.Ingress = append(s.Status.LoadBalancer.Ingress, entry)
+	}
+	if err := f.k.Status().Update(f.ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	f.edit(func(s *corev1.Service) {
+		s.Spec.IPFamilies = []corev1.IPFamily{corev1.IPv4Protocol}
+		s.Annotations[VIPsAnnotation] = vipA.String()
+	})
+	f.r.Store = inventoryReadFailure{f.store}
+	if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected inventory failure, got %v", err)
+	}
+	for _, addr := range []netip.Addr{vip6, extra} {
+		if lb, ok := f.store.lbs[addr]; !ok || len(lb.rules.Ports)+len(lb.rules.Backends) != 0 {
+			t.Fatalf("expected closed reservation at %s during inventory failure", addr)
+		}
+	}
+	if s := f.get(); s.Annotations[bindingKey] != checkpoint || !confirmedPublication(s, vip6) {
+		t.Fatal("lost checkpoint before inventory recovered")
+	}
+	f.r.Store = f.store
+	if err := f.step(); !errors.Is(err, errOwnership) {
+		t.Fatalf("expected publication ambiguity, got %v", err)
+	}
+	for _, addr := range []netip.Addr{vip6, extra} {
+		if _, ok := f.store.lbs[addr]; ok {
+			t.Fatalf("removed family retained %s", addr)
+		}
+	}
+	if confirmedPublication(f.get(), vip6) || hasIngress(f.get(), vip6) {
+		t.Fatal("retired IPv6 publication survived")
+	}
+	f.steps(4)
+	s = f.get()
+	if !confirmedPublication(s, vipA) || !hasIngress(s, vipA) || len(f.store.lbs[vipA].rules.Ports) == 0 {
+		t.Fatal("lost healthy IPv4 publication")
+	}
+	for _, addr := range []netip.Addr{extra, foreign} {
+		if !slices.ContainsFunc(s.Status.LoadBalancer.Ingress, func(e corev1.LoadBalancerIngress) bool {
+			return e.IP == addr.String() && e.IPMode == nil
+		}) {
+			t.Fatalf("changed third-party ingress at %s", addr)
+		}
+	}
+	if lb := f.store.lbs[foreign]; lb.uid != other.uid || len(lb.rules.Ports) == 0 {
+		t.Fatal("removed family cleanup modified a third-party listener")
+	}
+}
+
 func TestRemovedSecondaryFamilyRetiresDuringPrimaryRecovery(t *testing.T) {
 	f := newReconcileFixture(t)
 	f.edit(func(s *corev1.Service) {

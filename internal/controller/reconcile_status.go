@@ -89,12 +89,14 @@ func (p *reconcilePass) withdrawLostPublications(ctx context.Context, checkpoint
 	}
 	s := p.s
 	records := publicationRecords(s)
+	requested, _ := RequestedVIPs(s, p.Allowed)
 	for _, addr := range p.lostPublications {
 		f := addressFamily(addr)
-		// A frozen family still needs its last switch record to recover its slots.
-		if !frozen[f] && records[f] == addr {
+		removed := requested != nil && !requested[f].IsValid()
+		// A retained frozen family still needs its last switch record to recover its slots.
+		if (!frozen[f] || removed) && records[f] == addr {
 			// Preserve the committed switch before removing its status evidence.
-			if fb := p.b.Families[f]; fb != nil && fb.Candidate == addr {
+			if fb := p.b.Families[f]; !removed && fb != nil && fb.Candidate == addr {
 				fb.Retiring, fb.Current, fb.Candidate = fb.Current, addr, netip.Addr{}
 				fb.PreexistingIngress = false
 				checkpoint = true
@@ -112,7 +114,6 @@ func (p *reconcilePass) withdrawLostPublications(ctx context.Context, checkpoint
 	s.Status.LoadBalancer.Ingress = slices.DeleteFunc(s.Status.LoadBalancer.Ingress, func(entry corev1.LoadBalancerIngress) bool {
 		return slices.Contains(p.lostPublications, ingressAddr(entry))
 	})
-	requested, _ := RequestedVIPs(s, p.Allowed)
 	ok := len(requested) > 0
 	for f, want := range requested {
 		ok = ok && records[f] == want && hasIngress(s, want)

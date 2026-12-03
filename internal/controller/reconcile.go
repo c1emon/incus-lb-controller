@@ -199,10 +199,17 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		if inventoryErr == nil && err == nil {
 			b.InventoryPending = len(run.unrecorded) != 0
 		}
+		requested, _ := RequestedVIPs(s, r.Allowed)
+		for f := range frozen {
+			if requested != nil && !requested[f].IsValid() {
+				// A removed family has no switch to reconstruct. Keep its slots
+				// until recovery completes, but stop verified listeners now.
+				err = errors.Join(err, run.cleanupRemovedFamily(ctx, f, inventoryErr == nil))
+			}
+		}
 		if err != nil && inventoryErr == nil && !shutdown {
 			// Advance requested healthy families using the regular reservation,
 			// publication and retirement checkpoints, preserving the failed family.
-			requested, _ := RequestedVIPs(s, r.Allowed)
 			for _, f := range []corev1.IPFamily{corev1.IPv4Protocol, corev1.IPv6Protocol} {
 				if frozen[f] {
 					continue
@@ -214,7 +221,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 				if requested != nil {
 					// Preserve the last finalizer checkpoint for the unresolved
 					// sibling, but retire all evidence for the removed family.
-					err = errors.Join(err, run.retireRemovedFamily(ctx, f))
+					err = errors.Join(err, run.cleanupRemovedFamily(ctx, f, true))
 				}
 			}
 			if run.frozen != nil {
@@ -415,7 +422,7 @@ func (p *reconcilePass) removeFamily(ctx context.Context, f corev1.IPFamily, fb 
 	return result
 }
 
-func (p *reconcilePass) retireRemovedFamily(ctx context.Context, f corev1.IPFamily) error {
+func (p *reconcilePass) cleanupRemovedFamily(ctx context.Context, f corev1.IPFamily, retire bool) error {
 	targets := make(map[netip.Addr]bool)
 	if fb := p.b.Families[f]; fb != nil {
 		for _, addr := range fb.addresses() {
@@ -430,9 +437,21 @@ func (p *reconcilePass) retireRemovedFamily(ctx context.Context, f corev1.IPFami
 	if published := publicationRecords(p.s)[f]; p.allowedAddress(published) {
 		targets[published] = true
 	}
+	if !retire {
+		// Status supplies point-lookup hints when inventory is unavailable.
+		for _, entry := range p.s.Status.LoadBalancer.Ingress {
+			if addr := ingressAddr(entry); addressFamily(addr) == f && p.allowedAddress(addr) {
+				targets[addr] = true
+			}
+		}
+	}
 	var result error
 	for addr := range targets {
-		result = errors.Join(result, p.retire(ctx, f, addr))
+		if retire {
+			result = errors.Join(result, p.retire(ctx, f, addr))
+		} else {
+			result = errors.Join(result, p.disableAddress(ctx, f, addr))
+		}
 	}
 	return result
 }
