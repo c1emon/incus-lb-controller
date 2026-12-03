@@ -18,20 +18,15 @@ import (
 )
 
 type LBStore interface {
-	reservationStore
-	Owns(context.Context, string, netip.Addr) (bool, error)
+	Reservations(context.Context, string, string) ([]incus.Reservation, error)
 	OwnsReservation(context.Context, incus.Reservation) (bool, error)
 	EnsureReservation(context.Context, incus.Reservation, incus.Rules) error
 	UpdateReservation(context.Context, incus.Reservation, incus.Rules) error
+	DisableReservation(context.Context, incus.Reservation) error
+	DeleteReservation(context.Context, incus.Reservation) error
 	OwnedVIPs(context.Context, string) ([]netip.Addr, error)
-	ObservedVIPs(context.Context, string) ([]netip.Addr, error)
 	ObservedReservations(context.Context, incus.ServiceOwner) ([]netip.Addr, error)
 	Subnets(context.Context) (map[bool]netip.Prefix, error)
-	Ensure(context.Context, incus.ServiceOwner, netip.Addr, incus.Rules) error
-	UpdateOwned(context.Context, string, netip.Addr, incus.Rules) error
-	Disable(context.Context, string, netip.Addr) error
-	DisableReservation(context.Context, incus.Reservation) error
-	Delete(context.Context, string, netip.Addr) error
 }
 
 type Reconciler struct {
@@ -92,11 +87,6 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		r.warn(s, "InvalidPorts", portErr.Error())
 	}
 	b, err := r.loadBinding(s)
-	if b != nil {
-		scoped := *r
-		scoped.Store = reservationIdentityStore{LBStore: r.Store, owner: r.serviceOwner(s), legacyVIPs: b.LegacyVIPs, cleanup: leaving}
-		r = &scoped
-	}
 	if b == nil && (shutdown || leaving) && (err != nil || !leaving) {
 		// A damaged checkpoint cannot authorize writes. Only current-target
 		// reservations with the complete deployment and Service identity can.
@@ -142,11 +132,12 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 	if s.UID == "" {
 		return ctrl.Result{}, errors.New("missing Service UID")
 	}
+	store := r.storeFor(s, b)
 	if leaving {
-		return ctrl.Result{}, newReconcilePass(r, s, b).cleanupExit(ctx)
+		return ctrl.Result{}, newReconcilePass(r, store, s, b).cleanupExit(ctx)
 	}
-	recovery := r.recoverBinding(ctx, s, b)
-	run := newReconcilePass(r, s, b)
+	recovery := r.recoverBinding(ctx, store, s, b)
+	run := newReconcilePass(r, store, s, b)
 	for _, addr := range recovery.lostPublications {
 		run.tracked[addr] = true
 		run.forgetPublication(addressFamily(addr), addr)
@@ -154,7 +145,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 	requested, requestErr := RequestedVIPs(s, r.Allowed)
 	var recoveryErr error // Report the failed family after advancing a healthy sibling.
 	if run.needsFreshInventory(ctx, requested, shutdown || recovery.changed || recovery.err != nil) {
-		inventoryErr := run.discoverUnrecorded(ctx)
+		inventoryErr := run.discoverUnrecorded(run.store.inventory(ctx))
 		var blockingErr error
 		if inventoryErr == nil && recovery.err == nil {
 			b.InventoryPending = len(run.unrecorded) != 0
@@ -234,7 +225,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		if shutdown {
 			// Closing owned listeners does not depend on publishing the
 			// candidate-to-current checkpoint or any Service metadata write.
-			err = errors.Join(err, newReconcilePass(r, s, run.b).disable(ctx))
+			err = errors.Join(err, newReconcilePass(r, store, s, run.b).disable(ctx))
 		}
 		return ctrl.Result{RequeueAfter: time.Millisecond}, errors.Join(err, unrecordedErr, recoveryErr)
 	}
@@ -246,6 +237,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 
 type reconcilePass struct {
 	*Reconciler
+	store                     serviceStore
 	s                         *corev1.Service
 	b                         *binding
 	request                   map[corev1.IPFamily]netip.Addr
@@ -259,8 +251,8 @@ type reconcilePass struct {
 	blockCandidate            map[corev1.IPFamily]bool
 }
 
-func newReconcilePass(r *Reconciler, s *corev1.Service, b *binding) *reconcilePass {
-	p := &reconcilePass{Reconciler: r, s: s, b: b, tracked: map[netip.Addr]bool{}, published: map[corev1.IPFamily]netip.Addr{}, acknowledged: map[corev1.IPFamily]netip.Addr{}}
+func newReconcilePass(r *Reconciler, store serviceStore, s *corev1.Service, b *binding) *reconcilePass {
+	p := &reconcilePass{Reconciler: r, store: store, s: s, b: b, tracked: map[netip.Addr]bool{}, published: map[corev1.IPFamily]netip.Addr{}, acknowledged: map[corev1.IPFamily]netip.Addr{}}
 	if b != nil {
 		records := publicationRecords(s)
 		for f, fb := range b.Families {

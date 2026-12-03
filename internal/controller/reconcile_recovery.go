@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	corev1 "k8s.io/api/core/v1"
 	"net/netip"
 	"slices"
+
+	corev1 "k8s.io/api/core/v1"
 )
 
 type bindingRecovery struct {
@@ -16,7 +17,7 @@ type bindingRecovery struct {
 	err              error
 }
 
-func (r *Reconciler) recoverBinding(ctx context.Context, s *corev1.Service, b *binding) bindingRecovery {
+func (r *Reconciler) recoverBinding(ctx context.Context, store serviceStore, s *corev1.Service, b *binding) bindingRecovery {
 	var result bindingRecovery
 	if b == nil {
 		return result
@@ -29,7 +30,7 @@ func (r *Reconciler) recoverBinding(ctx context.Context, s *corev1.Service, b *b
 			copy := *original
 			b.Families[f] = &copy
 		}
-		familyResult, familyErr := r.recoverPublishedFamily(ctx, s, b, f)
+		familyResult, familyErr := r.recoverPublishedFamily(ctx, store, s, b, f)
 		if familyResult.lostPublication.IsValid() {
 			result.lostPublications = append(result.lostPublications, familyResult.lostPublication)
 		}
@@ -56,11 +57,11 @@ type familyRecovery struct {
 // A Service may be restored with an older copy of its binding annotation.
 // Reconstruct missing published addresses only when Incus confirms this UID owns
 // them. A status entry alone is never permission to update or delete an LB.
-func (r *Reconciler) recoverPublishedFamily(ctx context.Context, s *corev1.Service, b *binding, family corev1.IPFamily) (familyRecovery, error) {
+func (r *Reconciler) recoverPublishedFamily(ctx context.Context, store serviceStore, s *corev1.Service, b *binding, family corev1.IPFamily) (familyRecovery, error) {
 	var result familyRecovery
 	if fb := b.Families[family]; fb != nil {
 		if !fb.PreexistingIngress && hasIngress(s, fb.Current) && fb.externalCandidate(s) {
-			owned, err := r.Store.Owns(ctx, b.UID, fb.Candidate)
+			owned, err := store.owns(ctx, fb.Candidate)
 			if err != nil {
 				return result, fmt.Errorf("check ownership of published candidate %s: %w", fb.Candidate, err)
 			}
@@ -73,7 +74,7 @@ func (r *Reconciler) recoverPublishedFamily(ctx context.Context, s *corev1.Servi
 			result.changed = true
 		}
 		if hasIngress(s, fb.Retiring) {
-			owned, err := r.Store.Owns(ctx, b.UID, fb.Retiring)
+			owned, err := store.owns(ctx, fb.Retiring)
 			if err != nil {
 				return result, fmt.Errorf("check ownership of published retiring VIP %s: %w", fb.Retiring, err)
 			}
@@ -88,13 +89,13 @@ func (r *Reconciler) recoverPublishedFamily(ctx context.Context, s *corev1.Servi
 	published := publicationRecords(s)[family]
 	before := b.Families[family]
 	if r.allowedAddress(published) && (before == nil || !slices.Contains(before.addresses(), published)) {
-		owned, err := r.Store.Owns(ctx, b.UID, published)
+		owned, err := store.owns(ctx, published)
 		if err != nil {
 			return result, fmt.Errorf("check ownership of published %s VIP %s: %w", family, published, err)
 		}
 		// A newer publication supersedes an older checkpoint even if its
 		// listener was reassigned. Only a currently requested VIP can be
-		// created; the old listener is maintained through UpdateOwned.
+		// created; updating the old listener must never recreate it.
 		if !owned {
 			result.lostPublication = published
 			if before == nil {
@@ -104,7 +105,7 @@ func (r *Reconciler) recoverPublishedFamily(ctx context.Context, s *corev1.Servi
 		recovered := &familyBinding{Current: published}
 		if before != nil {
 			for _, old := range before.addresses() {
-				owned, err := r.Store.Owns(ctx, b.UID, old)
+				owned, err := store.owns(ctx, old)
 				if err != nil {
 					return result, fmt.Errorf("check ownership of recorded %s VIP %s: %w", family, old, err)
 				}
@@ -129,7 +130,7 @@ func (r *Reconciler) recoverPublishedFamily(ctx context.Context, s *corev1.Servi
 		if addressFamily(addr) != family || !r.allowedAddress(addr) || slices.Contains(fb.addresses(), addr) || addr == published {
 			continue
 		}
-		owned, err := r.Store.Owns(ctx, b.UID, addr)
+		owned, err := store.owns(ctx, addr)
 		if err != nil {
 			return result, fmt.Errorf("check ownership of additional %s ingress %s: %w", family, addr, err)
 		}
@@ -162,7 +163,7 @@ func (p *reconcilePass) needsFreshInventory(ctx context.Context, requested map[c
 			return true
 		}
 	}
-	observed, err := p.Store.ObservedVIPs(ctx, p.b.UID)
+	observed, err := p.store.observed(ctx)
 	if err != nil {
 		p.warn(p.s, "InventoryScanFailed", err.Error())
 		if requested != nil {

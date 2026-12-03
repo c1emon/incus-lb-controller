@@ -128,7 +128,7 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 			// A leader may have saved a recovered Current and then lost its
 			// status write. Verify that publication even while discovery is down.
 			if current := fb.Current; current.IsValid() && p.acknowledged[f] == current {
-				owned, err := p.Store.Owns(ctx, p.b.UID, current)
+				owned, err := p.store.owns(ctx, current)
 				if err != nil {
 					result = errors.Join(result, p.failure(f, current, err))
 				} else if !owned {
@@ -168,10 +168,9 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 func (p *reconcilePass) ensure(ctx context.Context, f corev1.IPFamily, addr netip.Addr, rules incus.Rules, allowCreate bool) error {
 	var err error
 	if allowCreate && p.request[f] == addr {
-		owner := incus.ServiceOwner{DeploymentUID: p.DeploymentUID, Namespace: p.s.Namespace, Name: p.s.Name, UID: p.b.UID}
-		err = p.Store.Ensure(ctx, owner, addr, rules)
+		err = p.store.ensure(ctx, addr, rules)
 	} else {
-		err = p.Store.UpdateOwned(ctx, p.b.UID, addr, rules)
+		err = p.store.update(ctx, addr, rules)
 	}
 	if err != nil {
 		if errors.Is(err, incus.ErrConflict) || errors.Is(err, incus.ErrNotFound) {

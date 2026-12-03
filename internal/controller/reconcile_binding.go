@@ -133,8 +133,7 @@ func addressFamily(addr netip.Addr) corev1.IPFamily {
 // The ownership inventory is durable even when a stale annotation loses an
 // unpublished candidate or several retiring addresses. A pending inventory
 // keeps recovery active across restarts until every extra address is accounted for.
-func (p *reconcilePass) discoverUnrecorded(ctx context.Context) error {
-	owned, err := p.Store.OwnedVIPs(ctx, p.b.UID)
+func (p *reconcilePass) discoverUnrecorded(owned []netip.Addr, err error) error {
 	if err != nil {
 		return fmt.Errorf("list owned VIPs: %w", err)
 	}

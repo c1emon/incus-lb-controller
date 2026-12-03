@@ -14,13 +14,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-type reservationStore interface {
-	Reservations(context.Context, string, string) ([]incus.Reservation, error)
-	DeleteReservation(context.Context, incus.Reservation) error
-}
-
 func (c *Reconciler) disableUnboundReservations(ctx context.Context, s *corev1.Service) (bool, error) {
-	owner := incus.ServiceOwner{DeploymentUID: c.DeploymentUID, Namespace: s.Namespace, Name: s.Name, UID: string(s.UID)}
+	owner := c.serviceOwner(s)
 	if owner.DeploymentUID == "" || owner.Namespace == "" || owner.Name == "" || owner.UID == "" {
 		return false, errors.New("missing reservation scope")
 	}

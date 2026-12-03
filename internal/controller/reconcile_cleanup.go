@@ -30,7 +30,7 @@ func (p *reconcilePass) boundAndDiscoveredVIPs() map[netip.Addr]bool {
 // Exiting a Service requires proof of ownership, but no choice of a current
 // VIP. Even two published, owned IPs of the same family can be retired.
 func (p *reconcilePass) cleanupExit(ctx context.Context) error {
-	if err := p.discoverUnrecorded(ctx); err != nil {
+	if err := p.discoverUnrecorded(p.store.exitInventory(ctx)); err != nil {
 		return errors.Join(errOwnership, err, p.disableForRecovery(ctx))
 	}
 	targets := p.boundAndDiscoveredVIPs()
@@ -44,7 +44,7 @@ func (p *reconcilePass) cleanupExit(ctx context.Context) error {
 		if !p.allowedAddress(addr) {
 			continue
 		}
-		owned, err := p.Store.Owns(ctx, p.b.UID, addr)
+		owned, err := p.store.owns(ctx, addr)
 		if err != nil {
 			return errors.Join(errOwnership, p.failure(addressFamily(addr), addr, err), p.disableForRecovery(ctx))
 		}
@@ -87,7 +87,7 @@ func (p *reconcilePass) cleanupExit(ctx context.Context) error {
 // operations independently re-read ownership, including after an ambiguous
 // delete response. Keep the binding and retry until deletion is confirmed.
 func (p *reconcilePass) retire(ctx context.Context, f corev1.IPFamily, addr netip.Addr) error {
-	if err := p.Store.Delete(ctx, p.b.UID, addr); err != nil {
+	if err := p.store.delete(ctx, addr); err != nil {
 		return errors.Join(errRetirement, p.failure(f, addr, err), p.disableAddress(ctx, f, addr))
 	}
 	p.forgetPublication(f, addr)
@@ -184,7 +184,7 @@ func (p *reconcilePass) disableForRecovery(ctx context.Context) error {
 // Disable only verified, owned objects. An absent or foreign address already
 // satisfies the shutdown request. Keep its binding for subsequent recovery.
 func (p *reconcilePass) disableAddress(ctx context.Context, f corev1.IPFamily, addr netip.Addr) error {
-	err := p.Store.Disable(ctx, p.b.UID, addr)
+	err := p.store.disable(ctx, addr)
 	if errors.Is(err, incus.ErrNotFound) || errors.Is(err, incus.ErrConflict) {
 		p.forgetPublication(f, addr)
 		if errors.Is(err, incus.ErrConflict) {

@@ -56,7 +56,6 @@ type Client struct {
 	server            *sdk.ProtocolIncus
 	project, network  string
 	inventoryMu       sync.Mutex
-	observed          map[string][]netip.Addr
 	scopedObservation map[ServiceOwner][]netip.Addr
 	refreshAfter      time.Time
 	observationErr    error
@@ -221,7 +220,8 @@ func family(vip netip.Addr) string {
 	return "IPv6"
 }
 
-func (c *Client) readOwned(server sdk.InstanceServer, uid string, vip netip.Addr) (*api.NetworkLoadBalancer, string, error) {
+func (c *Client) readReservation(server sdk.InstanceServer, res Reservation) (*api.NetworkLoadBalancer, string, error) {
+	uid, vip := res.Owner.UID, res.VIP
 	if uid == "" || !vip.IsValid() || vip.Is4In6() || vip.Zone() != "" {
 		return nil, "", errors.New("invalid VIP or Service UID")
 	}
@@ -250,52 +250,33 @@ func (c *Client) readOwned(server sdk.InstanceServer, uid string, vip netip.Addr
 	if lb.Config[familyKey] != family(vip) {
 		return nil, "", errors.New("inconsistent address family on owned load balancer")
 	}
-	return lb, tag, nil
-}
-
-// readIdentity verifies the optional reservation markers on the same read that
-// provides the object and ETag for the following operation.
-func (c *Client) readIdentity(server sdk.InstanceServer, uid string, vip netip.Addr, expected *Reservation) (*api.NetworkLoadBalancer, string, error) {
-	lb, etag, err := c.readOwned(server, uid, vip)
-	if err != nil || expected == nil {
-		return lb, etag, err
-	}
 	current := reservationOwner(lb)
-	if expected.AllowUnmarked {
+	if res.AllowUnmarked {
 		_, deployment := lb.Config[deploymentKey]
 		_, namespace := lb.Config[namespaceKey]
 		_, name := lb.Config[nameKey]
 		if !deployment && !namespace && !name {
-			return lb, etag, nil
+			return lb, tag, nil
 		}
 	}
 	if current.DeploymentUID == "" || current.Namespace == "" || current.Name == "" {
 		return nil, "", errors.New("incomplete Service reservation identity")
 	}
-	if current != expected.Owner {
+	if current != res.Owner {
 		return nil, "", ErrConflict
 	}
-	return lb, etag, nil
-}
-
-// Owns reports whether the configured network contains this Service's VIP.
-func (c *Client) Owns(ctx context.Context, uid string, vip netip.Addr) (bool, error) {
-	return c.owns(ctx, uid, vip, nil)
+	return lb, tag, nil
 }
 
 func (c *Client) OwnsReservation(ctx context.Context, res Reservation) (bool, error) {
 	if res.Owner.DeploymentUID == "" || res.Owner.Namespace == "" || res.Owner.Name == "" {
 		return false, errors.New("missing reservation scope")
 	}
-	return c.owns(ctx, res.Owner.UID, res.VIP, &res)
-}
-
-func (c *Client) owns(ctx context.Context, uid string, vip netip.Addr, expected *Reservation) (bool, error) {
 	server := c.server.WithContext(ctx)
 	if _, err := c.target(server); err != nil {
 		return false, err
 	}
-	_, _, err := c.readIdentity(server, uid, vip, expected)
+	_, _, err := c.readReservation(server, res)
 	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
 		return false, nil
 	}
@@ -308,8 +289,6 @@ func (c *Client) OwnedVIPs(ctx context.Context, uid string) ([]netip.Addr, error
 	if uid == "" {
 		return nil, errors.New("missing Service UID")
 	}
-	c.inventoryMu.Lock()
-	defer c.inventoryMu.Unlock()
 	objects, err := c.listLoadBalancers(ctx)
 	if err != nil {
 		return nil, err
@@ -326,21 +305,10 @@ func (c *Client) OwnedVIPs(ctx context.Context, uid string) ([]netip.Addr, error
 		owned = append(owned, addr)
 	}
 	slices.SortFunc(owned, netip.Addr.Compare)
-	if c.observed != nil {
-		c.observed[uid] = owned
-	}
 	return owned, nil
 }
 
-// ObservedVIPs shares a periodic network snapshot across Services. It only
-// signals when recovery needs a fresh OwnedVIPs read.
-func (c *Client) ObservedVIPs(ctx context.Context, uid string) ([]netip.Addr, error) {
-	c.inventoryMu.Lock()
-	defer c.inventoryMu.Unlock()
-	c.refreshObservation(ctx)
-	return c.observed[uid], c.observationErr
-}
-
+// ObservedReservations shares a periodic snapshot across Services to signal when recovery is needed.
 func (c *Client) ObservedReservations(ctx context.Context, owner ServiceOwner) ([]netip.Addr, error) {
 	c.inventoryMu.Lock()
 	defer c.inventoryMu.Unlock()
@@ -355,11 +323,10 @@ func (c *Client) refreshObservation(ctx context.Context) {
 	objects, err := c.listLoadBalancers(ctx)
 	c.observationErr = err
 	c.refreshAfter = time.Now().Add(time.Minute)
-	c.observed, c.scopedObservation = nil, nil
+	c.scopedObservation = nil
 	if err != nil {
 		return
 	}
-	c.observed = make(map[string][]netip.Addr)
 	c.scopedObservation = make(map[ServiceOwner][]netip.Addr)
 	for _, lb := range objects {
 		owner := reservationOwner(&lb)
@@ -367,7 +334,6 @@ func (c *Client) refreshObservation(ctx context.Context) {
 			continue
 		}
 		addr := netip.MustParseAddr(lb.ListenAddress)
-		c.observed[owner.UID] = append(c.observed[owner.UID], addr)
 		if owner.DeploymentUID != "" && owner.Namespace != "" && owner.Name != "" && lb.Config[familyKey] == family(addr) {
 			c.scopedObservation[owner] = append(c.scopedObservation[owner], addr)
 		}
@@ -406,15 +372,8 @@ func (c *Client) listLoadBalancers(ctx context.Context) ([]api.NetworkLoadBalanc
 	return objects, nil
 }
 
-func (c *Client) Ensure(ctx context.Context, owner ServiceOwner, vip netip.Addr, rules Rules) error {
-	return c.ensure(ctx, owner, vip, rules, nil)
-}
-
 func (c *Client) EnsureReservation(ctx context.Context, res Reservation, rules Rules) error {
-	return c.ensure(ctx, res.Owner, res.VIP, rules, &res)
-}
-
-func (c *Client) ensure(ctx context.Context, owner ServiceOwner, vip netip.Addr, rules Rules, expected *Reservation) error {
+	owner, vip := res.Owner, res.VIP
 	if owner.DeploymentUID == "" || owner.Namespace == "" || owner.Name == "" {
 		return errors.New("missing Service ownership scope")
 	}
@@ -423,20 +382,18 @@ func (c *Client) ensure(ctx context.Context, owner ServiceOwner, vip netip.Addr,
 	if _, err := c.target(server); err != nil {
 		return err
 	}
-	lb, etag, err := c.readIdentity(server, uid, vip, expected)
+	lb, etag, err := c.readReservation(server, res)
 	if errors.Is(err, ErrNotFound) {
 		post := api.NetworkLoadBalancersPost{ListenAddress: vip.String(), NetworkLoadBalancerPut: api.NetworkLoadBalancerPut{
 			Config: api.ConfigMap{uidKey: uid, familyKey: family(vip), deploymentKey: owner.DeploymentUID, namespaceKey: owner.Namespace, nameKey: owner.Name},
 		}}
 		// This POST creates a fully marked reservation. Neither success nor a
 		// rejected create authorizes a newly appeared markerless object.
-		if expected != nil {
-			expected = &Reservation{Owner: owner, VIP: vip}
-		}
+		res.AllowUnmarked = false
 		err = server.CreateNetworkLoadBalancer(c.network, post)
 		if err == nil {
 			// A delayed reservation can survive a cancelled request. Begin forwarding only after a fresh ownership read.
-			lb, etag, err = c.readIdentity(server, uid, vip, expected)
+			lb, etag, err = c.readReservation(server, res)
 			if err != nil {
 				return err
 			}
@@ -466,7 +423,7 @@ func (c *Client) ensure(ctx context.Context, owner ServiceOwner, vip netip.Addr,
 		}
 		// Confirm the current state after rejection. An earlier GET cannot establish
 		// absence when another writer may have claimed the VIP in the meantime.
-		lb, etag, err = c.readIdentity(server, uid, vip, expected)
+		lb, etag, err = c.readReservation(server, res)
 		if err != nil {
 			if status == http.StatusConflict && errors.Is(err, ErrNotFound) {
 				// A forward or another network can occupy a VIP without an LB at this path.
@@ -489,24 +446,11 @@ func (c *Client) UpdateReservation(ctx context.Context, res Reservation, rules R
 	if res.Owner.DeploymentUID == "" || res.Owner.Namespace == "" || res.Owner.Name == "" {
 		return errors.New("missing reservation scope")
 	}
-	return c.updateOwned(ctx, res.Owner.UID, res.VIP, &res, rules)
-}
-
-func (c *Client) Disable(ctx context.Context, uid string, vip netip.Addr) error {
-	return c.UpdateOwned(ctx, uid, vip, Rules{})
-}
-
-// UpdateOwned never creates a missing address while maintaining an old listener.
-func (c *Client) UpdateOwned(ctx context.Context, uid string, vip netip.Addr, rules Rules) error {
-	return c.updateOwned(ctx, uid, vip, nil, rules)
-}
-
-func (c *Client) updateOwned(ctx context.Context, uid string, vip netip.Addr, expected *Reservation, rules Rules) error {
 	server := c.server.WithContext(ctx)
 	if _, err := c.target(server); err != nil {
 		return err
 	}
-	lb, etag, err := c.readIdentity(server, uid, vip, expected)
+	lb, etag, err := c.readReservation(server, res)
 	if err != nil {
 		return err
 	}
@@ -563,29 +507,21 @@ func (c *Client) DeleteReservation(ctx context.Context, res Reservation) error {
 	if res.Owner.DeploymentUID == "" || res.Owner.Name == "" || res.Owner.Namespace == "" {
 		return errors.New("missing reservation scope")
 	}
-	return c.delete(ctx, res.Owner.UID, res.VIP, &res)
-}
-
-func (c *Client) Delete(ctx context.Context, uid string, vip netip.Addr) error {
-	return c.delete(ctx, uid, vip, nil)
-}
-
-func (c *Client) delete(ctx context.Context, uid string, vip netip.Addr, expected *Reservation) error {
 	server := c.server.WithContext(ctx)
 	if _, err := c.target(server); err != nil {
 		return err
 	}
-	_, _, err := c.readIdentity(server, uid, vip, expected)
+	_, _, err := c.readReservation(server, res)
 	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if err = server.DeleteNetworkLoadBalancer(c.network, vip.String()); err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) {
+	if err = server.DeleteNetworkLoadBalancer(c.network, res.VIP.String()); err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) {
 		return requestError("delete load balancer", err)
 	}
-	_, _, err = c.readIdentity(server, uid, vip, expected)
+	_, _, err = c.readReservation(server, res)
 	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
 		return nil
 	}

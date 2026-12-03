@@ -16,15 +16,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func (m *testLBStore) Owns(_ context.Context, uid string, addr netip.Addr) (bool, error) {
-	obj, found := m.lbs[addr]
-	return found && obj.uid == uid, nil
-}
-
-func (m *testLBStore) ObservedVIPs(ctx context.Context, uid string) ([]netip.Addr, error) {
-	return m.OwnedVIPs(ctx, uid)
-}
-
 func (m *testLBStore) OwnedVIPs(_ context.Context, uid string) ([]netip.Addr, error) {
 	var addresses []netip.Addr
 	for addr, obj := range m.lbs {
@@ -38,13 +29,6 @@ func (m *testLBStore) OwnedVIPs(_ context.Context, uid string) ([]netip.Addr, er
 type ownershipReadFailure struct {
 	*testLBStore
 	address netip.Addr
-}
-
-func (s ownershipReadFailure) Owns(ctx context.Context, uid string, addr netip.Addr) (bool, error) {
-	if addr == s.address {
-		return false, context.DeadlineExceeded
-	}
-	return s.testLBStore.Owns(ctx, uid, addr)
 }
 
 func (s ownershipReadFailure) OwnsReservation(ctx context.Context, res incus.Reservation) (bool, error) {

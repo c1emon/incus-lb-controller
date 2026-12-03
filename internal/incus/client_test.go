@@ -221,7 +221,7 @@ func TestAPILifecycle(t *testing.T) {
 	vip := netip.MustParseAddr("192.0.2.17")
 	rules := Rules{Ports: []api.NetworkLoadBalancerPort{{ListenPort: "80", Protocol: "tcp", TargetBackend: []string{"n1"}}}, Backends: []api.NetworkLoadBalancerBackend{{Name: "n1", TargetPort: "30080", TargetAddress: "10.78.0.2"}}}
 	for range 2 {
-		if err = c.Ensure(ctx, testOwner("owner"), vip, rules); err != nil {
+		if err = c.EnsureReservation(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}, rules); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -230,35 +230,35 @@ func TestAPILifecycle(t *testing.T) {
 	}
 	f.object.Config["user.other"] = "test"
 	f.staleTag = true
-	if err = c.Disable(ctx, "owner", vip); err == nil || strings.Contains(err.Error(), "private") || errors.Is(err, ErrConflict) {
+	if err = c.DisableReservation(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}); err == nil || strings.Contains(err.Error(), "private") || errors.Is(err, ErrConflict) {
 		t.Fatalf("stale ETag classification: %v", err)
 	}
 	if len(f.object.Ports) != 1 {
 		t.Fatal("conflicting update overwrote ports")
 	}
-	if err = c.Disable(ctx, "owner", vip); err != nil {
+	if err = c.DisableReservation(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}); err != nil {
 		t.Fatal(err)
 	}
 	if f.object.ListenAddress != vip.String() || f.object.Config["user.other"] != "test" || len(f.object.Backends)+len(f.object.Ports) != 0 {
 		t.Fatal("disable lost reservation or retained rules")
 	}
-	if err = c.Ensure(ctx, testOwner("owner"), vip, rules); err != nil {
+	if err = c.EnsureReservation(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}, rules); err != nil {
 		t.Fatal(err)
 	}
 	if f.posts != 1 || f.puts != 3 || len(f.object.Ports) != 1 || len(f.object.Backends) != 1 {
 		t.Fatal("recovery did not restore original object")
 	}
 	f.networkProject = "default"
-	if err = c.Delete(ctx, "owner", vip); err == nil || f.deletes != 0 {
+	if err = c.DeleteReservation(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}); err == nil || f.deletes != 0 {
 		t.Fatal("cleanup crossed effective project")
 	}
 	f.networkProject = "test-project"
 	f.object.Config[familyKey] = "IPv6"
-	if err = c.Delete(ctx, "owner", vip); err == nil || f.deletes != 0 {
+	if err = c.DeleteReservation(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}); err == nil || f.deletes != 0 {
 		t.Fatal("accepted inconsistent family marker")
 	}
 	f.object.Config[familyKey] = "IPv4"
-	if err = c.Delete(ctx, "owner", vip); err != nil || f.deletes != 1 {
+	if err = c.DeleteReservation(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}); err != nil || f.deletes != 1 {
 		t.Fatalf("delete: %v", err)
 	}
 }
@@ -271,19 +271,19 @@ func TestAPICreateRaceAndForeignOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	vip := netip.MustParseAddr("192.0.2.17")
-	if err = c.Disable(ctx, "owner", vip); !errors.Is(err, ErrNotFound) {
+	if err = c.DisableReservation(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("absent: %v", err)
 	}
 	f.replaceOnCreate = true
 	for range 2 {
-		if err = c.Ensure(ctx, testOwner("owner"), vip, Rules{}); !errors.Is(err, ErrConflict) {
+		if err = c.EnsureReservation(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}, Rules{}); !errors.Is(err, ErrConflict) {
 			t.Fatalf("foreign: %v", err)
 		}
 	}
-	if err = c.Disable(ctx, "owner", vip); !errors.Is(err, ErrConflict) {
+	if err = c.DisableReservation(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("disable foreign: %v", err)
 	}
-	if err = c.Delete(ctx, "owner", vip); err != nil {
+	if err = c.DeleteReservation(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}); err != nil {
 		t.Fatal(err)
 	}
 	if f.posts != 1 || f.puts != 0 || f.deletes != 0 || f.object.Config[uidKey] != "foreign" {
@@ -371,7 +371,7 @@ func TestAPICreateFailureOwnership(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = c.Ensure(t.Context(), testOwner("owner"), netip.MustParseAddr("192.0.2.17"), Rules{})
+			err = c.EnsureReservation(t.Context(), Reservation{Owner: testOwner("owner"), VIP: netip.MustParseAddr("192.0.2.17")}, Rules{})
 			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("create load balancer: HTTP %d", tc.post)) ||
 				strings.Contains(err.Error(), "private") || errors.Is(err, ErrNotFound) != tc.notFound || errors.Is(err, ErrConflict) != tc.conflict {
 				t.Fatalf("unexpected create result: %v", err)
@@ -430,25 +430,25 @@ func TestAPINonIncusErrors(t *testing.T) {
 		}
 	}
 	f.proxyMethod, f.proxyStatus = "POST", 503
-	check(c.Ensure(ctx, testOwner("owner"), vip, Rules{}), 503)
+	check(c.EnsureReservation(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}, Rules{}), 503)
 	f.proxyStatus = 200
-	check(c.Ensure(ctx, testOwner("owner"), vip, Rules{}), 200)
+	check(c.EnsureReservation(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}, Rules{}), 200)
 	if f.object != nil {
 		t.Fatal("proxy response created an LB")
 	}
 	f.proxyStatus = 409
-	check(c.Ensure(ctx, testOwner("owner"), vip, Rules{}), 409)
+	check(c.EnsureReservation(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}, Rules{}), 409)
 	f.proxyMethod = ""
 	rules := Rules{Ports: []api.NetworkLoadBalancerPort{{Protocol: "tcp", ListenPort: "80"}}}
-	if err := c.Ensure(ctx, testOwner("owner"), vip, rules); err != nil {
+	if err := c.EnsureReservation(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}, rules); err != nil {
 		t.Fatal(err)
 	}
 	f.proxyMethod, f.proxyStatus = "PUT", 503
-	check(c.Disable(ctx, "owner", vip), 503)
+	check(c.DisableReservation(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}), 503)
 	f.proxyStatus = 200
-	check(c.Disable(ctx, "owner", vip), 200)
+	check(c.DisableReservation(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}), 200)
 	f.proxyMethod, f.proxyStatus = "GET", 404
-	check(c.Delete(ctx, "owner", vip), 404)
+	check(c.DeleteReservation(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}), 404)
 	if f.object == nil || len(f.object.Ports) != 1 || f.deletes != 0 {
 		t.Fatal("unexpected mutation on failed operations")
 	}
@@ -462,10 +462,10 @@ func TestAPIReadAfterLostCreateResponse(t *testing.T) {
 	}
 	vip := netip.MustParseAddr("192.0.2.17")
 	f.loseResponseFor = http.MethodPost
-	if err = c.Ensure(t.Context(), testOwner("owner"), vip, Rules{}); err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
+	if err = c.EnsureReservation(t.Context(), Reservation{Owner: testOwner("owner"), VIP: vip}, Rules{}); err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
 		t.Fatalf("lost response: %v", err)
 	}
-	if err = c.Ensure(t.Context(), testOwner("owner"), vip, Rules{}); err != nil || f.posts != 1 || f.puts != 0 || f.object.Config[uidKey] != "owner" {
+	if err = c.EnsureReservation(t.Context(), Reservation{Owner: testOwner("owner"), VIP: vip}, Rules{}); err != nil || f.posts != 1 || f.puts != 0 || f.object.Config[uidKey] != "owner" {
 		t.Fatalf("did not recover the committed create: %v", err)
 	}
 }
@@ -482,7 +482,7 @@ func activeLBForRetry(t *testing.T) (*Client, *apiDouble, netip.Addr, Rules) {
 		Ports:    []api.NetworkLoadBalancerPort{{Protocol: "tcp", ListenPort: "80", TargetBackend: []string{"web"}}},
 		Backends: []api.NetworkLoadBalancerBackend{{Name: "web", TargetAddress: "10.78.0.2", TargetPort: "30080"}},
 	}
-	if err := c.Ensure(t.Context(), testOwner("owner"), vip, rules); err != nil {
+	if err := c.EnsureReservation(t.Context(), Reservation{Owner: testOwner("owner"), VIP: vip}, rules); err != nil {
 		t.Fatal(err)
 	}
 	return c, f, vip, rules
@@ -491,11 +491,11 @@ func activeLBForRetry(t *testing.T) (*Client, *apiDouble, netip.Addr, Rules) {
 func TestAPIRetryAfterLostDisableResponse(t *testing.T) {
 	c, f, vip, _ := activeLBForRetry(t)
 	f.loseResponseFor = http.MethodPut
-	if err := c.Disable(t.Context(), "owner", vip); err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
+	if err := c.DisableReservation(t.Context(), Reservation{Owner: testOwner("owner"), VIP: vip}); err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
 		t.Fatalf("expected ambiguous update after losing the acknowledgment, got %v", err)
 	}
 	reads := f.gets
-	if err := c.Disable(t.Context(), "owner", vip); err != nil || f.gets == reads {
+	if err := c.DisableReservation(t.Context(), Reservation{Owner: testOwner("owner"), VIP: vip}); err != nil || f.gets == reads {
 		t.Fatalf("expected retry to confirm the disabled listener, got %v", err)
 	}
 	if f.object == nil || f.object.Config[uidKey] != "owner" || len(f.object.Ports)+len(f.object.Backends) != 0 || f.puts != 2 {
@@ -506,17 +506,17 @@ func TestAPIRetryAfterLostDisableResponse(t *testing.T) {
 func TestAPIRetryAfterLostDeleteResponse(t *testing.T) {
 	c, f, vip, rules := activeLBForRetry(t)
 	f.loseResponseFor = http.MethodDelete
-	if err := c.Delete(t.Context(), "owner", vip); err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
+	if err := c.DeleteReservation(t.Context(), Reservation{Owner: testOwner("owner"), VIP: vip}); err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
 		t.Fatalf("expected ambiguous deletion after losing the acknowledgment, got %v", err)
 	}
 	if f.object != nil || f.deletes != 1 {
 		t.Fatal("deletion did not take effect before losing the response")
 	}
-	if err := c.Ensure(t.Context(), testOwner("new-owner"), vip, rules); err != nil {
+	if err := c.EnsureReservation(t.Context(), Reservation{Owner: testOwner("new-owner"), VIP: vip}, rules); err != nil {
 		t.Fatal(err)
 	}
 	reads := f.gets
-	if err := c.Delete(t.Context(), "owner", vip); err != nil || f.gets == reads {
+	if err := c.DeleteReservation(t.Context(), Reservation{Owner: testOwner("owner"), VIP: vip}); err != nil || f.gets == reads {
 		t.Fatalf("expected retry to confirm foreign ownership, got %v", err)
 	}
 	if f.object == nil || f.object.Config[uidKey] != "new-owner" || len(f.object.Ports) != 1 || len(f.object.Backends) != 1 || f.deletes != 1 || f.puts != 2 {
@@ -534,22 +534,22 @@ func TestAPIOwnershipAndNetworkDisappearance(t *testing.T) {
 	vip := netip.MustParseAddr("192.0.2.17")
 	check := func(uid string, want bool) {
 		t.Helper()
-		if owned, err := c.Owns(ctx, uid, vip); err != nil || owned != want {
+		if owned, err := c.OwnsReservation(ctx, Reservation{Owner: testOwner(uid), VIP: vip}); err != nil || owned != want {
 			t.Fatalf("ownership for %s: %v %v", uid, owned, err)
 		}
 	}
 	check("owner", false)
-	if err := c.Ensure(ctx, testOwner("owner"), vip, Rules{}); err != nil {
+	if err := c.EnsureReservation(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}, Rules{}); err != nil {
 		t.Fatal(err)
 	}
 	check("owner", true)
 	check("foreign", false)
 	f.hideNetworkOnVIPRead = true
-	if err := c.Delete(ctx, "owner", vip); err == nil || errors.Is(err, ErrNotFound) || f.deletes != 0 {
+	if err := c.DeleteReservation(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}); err == nil || errors.Is(err, ErrNotFound) || f.deletes != 0 {
 		t.Fatalf("cleanup accepted inaccessible network: %v", err)
 	}
 	f.networkHidden = false
-	if owned, err := c.Owns(ctx, "owner", vip); err == nil || owned || errors.Is(err, ErrNotFound) {
+	if owned, err := c.OwnsReservation(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}); err == nil || owned || errors.Is(err, ErrNotFound) {
 		t.Fatalf("ownership accepted inaccessible network: %v %v", owned, err)
 	}
 }
@@ -575,7 +575,7 @@ func TestAPIConfirmForwardAfterCreate500(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = c.Ensure(t.Context(), testOwner("owner"), netip.MustParseAddr("192.0.2.17"), Rules{})
+			err = c.EnsureReservation(t.Context(), Reservation{Owner: testOwner("owner"), VIP: netip.MustParseAddr("192.0.2.17")}, Rules{})
 			if err == nil || !strings.Contains(err.Error(), "create load balancer: HTTP 500") ||
 				errors.Is(err, ErrConflict) != tc.conflict || errors.Is(err, ErrNotFound) {
 				t.Fatalf("unexpected conflict classification: %v", err)
@@ -603,7 +603,7 @@ func TestAPIOwnershipRequiresConfigObject(t *testing.T) {
 			f.objectResponse = json.RawMessage(tt.object)
 			f.listResponse = fmt.Sprintf(`{"type":"sync","status_code":200,"metadata":[%s]}`, tt.object)
 			vip := netip.MustParseAddr("192.0.2.17")
-			if owned, err := c.Owns(ctx, "owner", vip); owned || (err != nil) != tt.wantErr {
+			if owned, err := c.OwnsReservation(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}); owned || (err != nil) != tt.wantErr {
 				t.Errorf("single object: owned=%v, err=%v", owned, err)
 			}
 			if owned, err := c.OwnedVIPs(ctx, "owner"); len(owned) != 0 || (err != nil) != tt.wantErr {
@@ -667,6 +667,15 @@ func TestAPIOwnedVIPInventory(t *testing.T) {
 	}
 }
 
+func observationConfig(t *testing.T, owner ServiceOwner) []byte {
+	t.Helper()
+	config, err := json.Marshal(api.ConfigMap{uidKey: owner.UID, nameKey: owner.Name, namespaceKey: owner.Namespace, deploymentKey: owner.DeploymentUID, familyKey: "IPv4"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return config
+}
+
 func TestPeriodicInventoryIsSharedAndNeverAuthorizesCleanup(t *testing.T) {
 	f, s, cert := testAPI(t)
 	ctx := t.Context()
@@ -674,13 +683,14 @@ func TestPeriodicInventoryIsSharedAndNeverAuthorizesCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.listResponse = `{"type":"sync","status_code":200,"metadata":[{"listen_address":"192.0.2.17","config":{"user.incus-lb-controller.uid":"first"}},{"listen_address":"192.0.2.18","config":{"user.incus-lb-controller.uid":"second"}}]}`
-	got, err := c.ObservedVIPs(ctx, "first")
+	first, second := testOwner("first"), testOwner("second")
+	f.listResponse = fmt.Sprintf(`{"type":"sync","status_code":200,"metadata":[{"listen_address":"192.0.2.17","config":%s},{"listen_address":"192.0.2.18","config":%s}]}`, observationConfig(t, first), observationConfig(t, second))
+	got, err := c.ObservedReservations(ctx, first)
 	if err != nil || !slices.Equal(got, []netip.Addr{netip.MustParseAddr("192.0.2.17")}) {
 		t.Fatalf("first observation: %v %v", got, err)
 	}
 	f.listResponse = `{"message":"unavailable"}`
-	got, err = c.ObservedVIPs(ctx, "second")
+	got, err = c.ObservedReservations(ctx, second)
 	if err != nil || !slices.Equal(got, []netip.Addr{netip.MustParseAddr("192.0.2.18")}) {
 		t.Fatalf("second Service did not reuse the snapshot: %v %v", got, err)
 	}
@@ -688,7 +698,7 @@ func TestPeriodicInventoryIsSharedAndNeverAuthorizesCleanup(t *testing.T) {
 		t.Fatal("recovery accepted stale ownership evidence")
 	}
 	c.refreshAfter = time.Time{}
-	if _, err := c.ObservedVIPs(ctx, "first"); err == nil {
+	if _, err := c.ObservedReservations(ctx, first); err == nil {
 		t.Fatal("expired snapshot did not refresh")
 	}
 }
@@ -703,7 +713,7 @@ func TestClosedReservationAndScopedCleanup(t *testing.T) {
 	owner := testOwner("service-uid")
 	rules := Rules{Ports: []api.NetworkLoadBalancerPort{{Protocol: "tcp", ListenPort: "80"}}}
 	f.loseResponseFor = http.MethodPost
-	if err := c.Ensure(t.Context(), owner, vip, rules); err == nil {
+	if err := c.EnsureReservation(t.Context(), Reservation{Owner: owner, VIP: vip}, rules); err == nil {
 		t.Fatal("expected ambiguous submission")
 	}
 	if f.object == nil || len(f.object.Ports)+len(f.object.Backends) != 0 || reservationOwner(f.object) != owner {

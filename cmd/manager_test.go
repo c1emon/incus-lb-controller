@@ -68,17 +68,6 @@ func (r replicaLB) Subnets(ctx context.Context) (map[bool]netip.Prefix, error) {
 	return map[bool]netip.Prefix{true: netip.MustParsePrefix("10.42.0.0/24")}, nil
 }
 
-func (r replicaLB) Owns(_ context.Context, uid string, a netip.Addr) (bool, error) {
-	r.state.Lock()
-	defer r.state.Unlock()
-	obj, ok := r.state.objects[a]
-	return ok && obj.owner == uid, nil
-}
-
-func (r replicaLB) ObservedVIPs(ctx context.Context, uid string) ([]netip.Addr, error) {
-	return r.OwnedVIPs(ctx, uid)
-}
-
 func (r replicaLB) OwnedVIPs(_ context.Context, uid string) ([]netip.Addr, error) {
 	r.state.Lock()
 	defer r.state.Unlock()
@@ -118,30 +107,11 @@ func (r replicaLB) OwnsReservation(_ context.Context, res incus.Reservation) (bo
 	obj, ok := r.state.objects[res.VIP]
 	return ok && obj.identity == res.Owner, nil
 }
-func (r replicaLB) EnsureReservation(ctx context.Context, res incus.Reservation, rules incus.Rules) error {
-	return r.Ensure(ctx, res.Owner, res.VIP, rules)
-}
-func (r replicaLB) UpdateReservation(ctx context.Context, res incus.Reservation, rules incus.Rules) error {
-	ok, err := r.OwnsReservation(ctx, res)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return incus.ErrConflict
-	}
-	return r.UpdateOwned(ctx, res.Owner.UID, res.VIP, rules)
-}
 func (r replicaLB) DisableReservation(ctx context.Context, res incus.Reservation) error {
 	return r.UpdateReservation(ctx, res, incus.Rules{})
 }
-func (r replicaLB) DeleteReservation(ctx context.Context, res incus.Reservation) error {
-	ok, err := r.OwnsReservation(ctx, res)
-	if err != nil || !ok {
-		return err
-	}
-	return r.Delete(ctx, res.Owner.UID, res.VIP)
-}
-func (r replicaLB) Ensure(_ context.Context, owner incus.ServiceOwner, a netip.Addr, v incus.Rules) error {
+func (r replicaLB) EnsureReservation(_ context.Context, res incus.Reservation, rules incus.Rules) error {
+	owner, a := res.Owner, res.VIP
 	uid := owner.UID
 	s := r.state
 	s.Lock()
@@ -155,18 +125,16 @@ func (r replicaLB) Ensure(_ context.Context, owner incus.ServiceOwner, a netip.A
 	} else if !ok {
 		s.creates[a]++
 	}
-	s.objects[a] = replicaObject{owner: uid, rules: v, identity: owner}
+	s.objects[a] = replicaObject{owner: uid, rules: rules, identity: owner}
 	return nil
 }
 
-func (r replicaLB) UpdateOwned(_ context.Context, uid string, a netip.Addr, rules incus.Rules) error {
+func (r replicaLB) UpdateReservation(_ context.Context, res incus.Reservation, rules incus.Rules) error {
+	a := res.VIP
 	r.state.Lock()
 	defer r.state.Unlock()
 	obj, exists := r.state.objects[a]
-	if !exists {
-		return incus.ErrNotFound
-	}
-	if obj.owner != uid {
+	if !exists || obj.identity != res.Owner {
 		return incus.ErrConflict
 	}
 	obj.rules = rules
@@ -174,29 +142,13 @@ func (r replicaLB) UpdateOwned(_ context.Context, uid string, a netip.Addr, rule
 	return nil
 }
 
-func (r replicaLB) Disable(_ context.Context, uid string, a netip.Addr) error {
+func (r replicaLB) DeleteReservation(_ context.Context, res incus.Reservation) error {
+	a := res.VIP
 	s := r.state
 	s.Lock()
 	defer s.Unlock()
 	s.calls[r.replica]++
-	obj, ok := s.objects[a]
-	if !ok {
-		return incus.ErrNotFound
-	}
-	if obj.owner != uid {
-		return incus.ErrConflict
-	}
-	obj.rules = incus.Rules{}
-	s.objects[a] = obj
-	return nil
-}
-
-func (r replicaLB) Delete(_ context.Context, uid string, a netip.Addr) error {
-	s := r.state
-	s.Lock()
-	defer s.Unlock()
-	s.calls[r.replica]++
-	if obj, ok := s.objects[a]; !ok || obj.owner != uid {
+	if obj, ok := s.objects[a]; !ok || obj.identity != res.Owner {
 		return nil
 	}
 	if r.replica == 0 {

@@ -2,62 +2,39 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
 
 	"github.com/c1emon/incus-lb-controller/internal/incus"
+	corev1 "k8s.io/api/core/v1"
 )
 
-// A recovered binding must keep using the deployment and Service identity that
-// established it, including when a later pass discovers another VIP.
-type reservationIdentityStore struct {
-	LBStore
+// serviceStore captures the identity and legacy addresses authorized by this binding.
+type serviceStore struct {
+	raw        LBStore
 	owner      incus.ServiceOwner
-	cleanup    bool
 	legacyVIPs []netip.Addr
 }
 
-func (s reservationIdentityStore) reservation(uid string, vip netip.Addr) (incus.Reservation, error) {
-	if uid == "" || uid != s.owner.UID {
-		return incus.Reservation{}, errors.New("unexpected Service UID for recovered binding")
+func (r *Reconciler) storeFor(s *corev1.Service, b *binding) serviceStore {
+	store := serviceStore{raw: r.Store, owner: r.serviceOwner(s)}
+	if b != nil {
+		store.legacyVIPs = b.LegacyVIPs
 	}
-	return incus.Reservation{VIP: vip, Owner: s.owner, AllowUnmarked: slices.Contains(s.legacyVIPs, vip)}, nil
+	return store
 }
 
-func (s reservationIdentityStore) Owns(ctx context.Context, uid string, vip netip.Addr) (bool, error) {
-	res, err := s.reservation(uid, vip)
-	if err != nil {
-		return false, err
-	}
-	return s.OwnsReservation(ctx, res)
+func (s serviceStore) reservation(vip netip.Addr) incus.Reservation {
+	return incus.Reservation{VIP: vip, Owner: s.owner, AllowUnmarked: slices.Contains(s.legacyVIPs, vip)}
 }
 
-func (s reservationIdentityStore) OwnedVIPs(ctx context.Context, uid string) ([]netip.Addr, error) {
-	if uid == "" || uid != s.owner.UID {
-		return nil, errors.New("unexpected Service UID for recovered binding")
-	}
-	if s.cleanup {
-		// Finalizer release needs a complete inventory. An unrecorded object
-		// with this UID but incomplete scope markers cannot prove cleanup.
-		addresses, err := s.LBStore.OwnedVIPs(ctx, uid)
-		if err != nil {
-			return nil, err
-		}
-		var owned []netip.Addr
-		for _, addr := range addresses {
-			ok, err := s.Owns(ctx, uid, addr)
-			if err != nil {
-				return nil, fmt.Errorf("check reservation %s: %w", addr, err)
-			}
-			if ok {
-				owned = append(owned, addr)
-			}
-		}
-		return owned, nil
-	}
-	reservations, err := s.Reservations(ctx, s.owner.DeploymentUID, s.owner.Namespace)
+func (s serviceStore) owns(ctx context.Context, vip netip.Addr) (bool, error) {
+	return s.raw.OwnsReservation(ctx, s.reservation(vip))
+}
+
+func (s serviceStore) inventory(ctx context.Context) ([]netip.Addr, error) {
+	reservations, err := s.raw.Reservations(ctx, s.owner.DeploymentUID, s.owner.Namespace)
 	if err != nil {
 		return nil, err
 	}
@@ -70,44 +47,42 @@ func (s reservationIdentityStore) OwnedVIPs(ctx context.Context, uid string) ([]
 	return owned, nil
 }
 
-func (s reservationIdentityStore) ObservedVIPs(ctx context.Context, uid string) ([]netip.Addr, error) {
-	if uid == "" || uid != s.owner.UID {
-		return nil, errors.New("unexpected Service UID for binding")
+// Finalizer release needs a fresh UID inventory. An unrecorded object with
+// this UID but incomplete scope markers cannot prove cleanup.
+func (s serviceStore) exitInventory(ctx context.Context) ([]netip.Addr, error) {
+	addresses, err := s.raw.OwnedVIPs(ctx, s.owner.UID)
+	if err != nil {
+		return nil, err
 	}
-	return s.ObservedReservations(ctx, s.owner)
+	var owned []netip.Addr
+	for _, addr := range addresses {
+		ok, err := s.owns(ctx, addr)
+		if err != nil {
+			return nil, fmt.Errorf("check reservation %s: %w", addr, err)
+		}
+		if ok {
+			owned = append(owned, addr)
+		}
+	}
+	return owned, nil
 }
 
-func (s reservationIdentityStore) Ensure(ctx context.Context, owner incus.ServiceOwner, vip netip.Addr, rules incus.Rules) error {
-	if owner != s.owner {
-		return errors.New("unexpected Service owner for recovered binding")
-	}
-	res, err := s.reservation(owner.UID, vip)
-	if err != nil {
-		return err
-	}
-	return s.EnsureReservation(ctx, res, rules)
+func (s serviceStore) observed(ctx context.Context) ([]netip.Addr, error) {
+	return s.raw.ObservedReservations(ctx, s.owner)
 }
 
-func (s reservationIdentityStore) UpdateOwned(ctx context.Context, uid string, vip netip.Addr, rules incus.Rules) error {
-	res, err := s.reservation(uid, vip)
-	if err != nil {
-		return err
-	}
-	return s.UpdateReservation(ctx, res, rules)
+func (s serviceStore) ensure(ctx context.Context, vip netip.Addr, rules incus.Rules) error {
+	return s.raw.EnsureReservation(ctx, s.reservation(vip), rules)
 }
 
-func (s reservationIdentityStore) Delete(ctx context.Context, uid string, vip netip.Addr) error {
-	res, err := s.reservation(uid, vip)
-	if err != nil {
-		return err
-	}
-	return s.DeleteReservation(ctx, res)
+func (s serviceStore) update(ctx context.Context, vip netip.Addr, rules incus.Rules) error {
+	return s.raw.UpdateReservation(ctx, s.reservation(vip), rules)
 }
 
-func (s reservationIdentityStore) Disable(ctx context.Context, uid string, vip netip.Addr) error {
-	res, err := s.reservation(uid, vip)
-	if err != nil {
-		return err
-	}
-	return s.DisableReservation(ctx, res)
+func (s serviceStore) delete(ctx context.Context, vip netip.Addr) error {
+	return s.raw.DeleteReservation(ctx, s.reservation(vip))
+}
+
+func (s serviceStore) disable(ctx context.Context, vip netip.Addr) error {
+	return s.raw.DisableReservation(ctx, s.reservation(vip))
 }
