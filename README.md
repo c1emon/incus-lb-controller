@@ -37,7 +37,7 @@ Kubernetes 事件用于定位地址冲突、端口错误、无可用后端和外
 ./hack/test-envtest.sh
 ```
 
-集成测试启动本地 API server 和 etcd，使用共享 Lease 和可注入清理失败的 Incus 替身。2026-12-02 在 sea 使用单副本 controller、双栈 Local Service 和真实 LAN 客户端，验证了按族更新 OVN 转发、保留客户端源地址、IPv6 精确路由撤告与恢复。观测时间与清理结果见 [现场验收记录](openspec/changes/add-incus-service-load-balancer/tasks.md)。
+集成测试启动本地 API server 和 etcd，使用共享 Lease 和可注入清理失败的 Incus 替身。2026-12-02 在 sea 使用单副本 controller、双栈 Local Service 和真实 LAN 客户端，验证了按族更新 OVN 转发、保留客户端源地址、IPv6 精确路由撤告与恢复。2026-12-03 使用双副本验证了换址中途的 leader 接管和两个 Service 之间的同址交接。观测时间与清理结果见 [现场验收记录](openspec/changes/add-incus-service-load-balancer/tasks.md)。
 
 本次首版本地验证使用 Go 1.27.4 和 Kubernetes 1.37.0 envtest。双 manager 测试使用示例 RBAC 对应的 ServiceAccount 身份，通过 API server 验证启动同步、端点迁移、Lease 接管和未完成的旧地址清理。已通过完整 Go 测试、内部包竞态检查、构建、go vet 及 Kustomize 渲染。linux/arm64 镜像已在本地构建，并在隔离网络下验证了帮助入口和缺少配置时的失败退出。
 

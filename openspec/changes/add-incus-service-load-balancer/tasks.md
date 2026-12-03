@@ -48,3 +48,16 @@
 时间为单次观测值，包含 kubectl、SSH 查询或 LAN 请求耗时。测试只操作 EndpointSlice 和 Service，LB 变更全部由 controller 执行。多副本接管另由本地 envtest 覆盖。
 
 验收后已删除测试 namespace、临时集群 RBAC、节点标签、测试镜像和专用 Incus 信任项。edge-b 的临时监听及回程规则已撤除，Nginx 原配置经比对恢复，原有 API 的双栈连通已复核。
+
+### 2026-12-03 sea 双副本换址与 Service 交接验收
+
+在 sea K3s v1.36.6+k3s1 的两台 worker 各运行一个从 `57cb9b8` 构建的 linux/amd64 controller 副本。通过 edge-b 临时 TCP 透传和仅限 sea 项目的客户端证书访问 Incus。用独立 EndpointSlice 指定双栈 Local Service 的实际后端，从 LAN 对 8080/TCP 发起新连接，在 OPNsense 只读核对精确 BGP 前缀。IPv4 A、B 分别为 `172.24.33.10`、`172.24.33.11`，IPv6 为 `fdef:45aa:4b75:1021::10`。
+
+| 操作 | Service 和 Incus 观测 | 路由和 LAN 观测 |
+| --- | --- | --- |
+| 建立基线，临时 Service 占住 B | 双栈 Service 发布 A 和 IPv6，临时 Service 取得 B，B 没有后端 | A 和 IPv6 各有 3 条有效路径，B 无精确前缀。两族请求分别返回 echo-01、echo-02 |
+| 将 IPv4 请求从 A 改为 B，删除持有 Lease 的 Pod | 删 Pod 前已观测到绑定 current=A、candidate=B、VIPConflict，原双栈 ingress 保留。原备用 Pod 接手 Lease 后删除占位 Service。新 leader 完成发布与退役，绑定仅余 B 和 IPv6，两项 Condition 均为 True，Incus 仅余两个对应 LB | A 的 /32 撤告，B 的 /32 和 IPv6 的 /128 各有 3 条有效路径；B 返回 echo-01。从变更请求前至换址完成的约 21 秒中，81 次 IPv6 新连接均返回 echo-02 |
+| 第二个 Service 申请 B，确认 VIPConflict 后删除持有者 | 原 Service 完成 finalizer 清理并消失。等待方发布 B，ipMode 为 Proxy，两项 Condition 均为 True。目标网络仅余一个 LB，UID 与等待方一致，后端为 sea-worker-02 | 仅 B 有精确前缀（3 条有效路径），同一 B 上的新连接改为返回 echo-02 |
+| 删除等待方 | finalizer 完成，目标网络 LB 数为 0 | A、B、IPv6 精确路径数均为 0，最长前缀查找分别命中 IPv4 或 IPv6 默认路由 |
+
+本次通过删除 leader Pod 验证副本接管，采样结果限于本次窗口。已清除测试 namespace、集群级 RBAC、节点标签、专用信任项、edge-b 临时监听与单条策略路由。未修改 OPNsense 配置。两台 worker 和本机的测试镜像标签均已清理。清场后使用原有 IPv4、IPv6 API VIP 分别访问 Kubernetes `/readyz`，两者均返回 `ok`。
