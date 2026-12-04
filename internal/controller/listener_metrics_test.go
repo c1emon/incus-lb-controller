@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 	"testing"
 	"time"
 
@@ -166,8 +167,17 @@ func TestDiscoveryWarningsSurviveAggregation(t *testing.T) {
 			t.Fatal(err)
 		}
 		previousVersion := node.ResourceVersion
-		node.Annotations = map[string]string{"example.com/updated": "true"}
-		if err := f.k.Update(f.ctx, &node); err != nil {
+		if name == "no-ip-a" {
+			node.Annotations = map[string]string{"example.com/updated": "true"}
+			err = f.k.Update(f.ctx, &node)
+		} else {
+			node.Status.Addresses = []corev1.NodeAddress{
+				{Type: corev1.NodeInternalIP, Address: "10.20.0.11"},
+				{Type: corev1.NodeInternalIP, Address: "10.20.0.12"},
+			}
+			err = f.k.Status().Update(f.ctx, &node)
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 		if node.ResourceVersion == previousVersion {
@@ -175,23 +185,38 @@ func TestDiscoveryWarningsSurviveAggregation(t *testing.T) {
 		}
 	}
 	f.steps(1)
+	wantCounts := map[string]int32{
+		fmt.Sprintf("IPv4 VIP %s: node no-ip-a has 0 matching IPv4 InternalIPs in 10.20.0.0/16", vipA): 2,
+		fmt.Sprintf("IPv6 VIP %s: node no-ip-a has 0 matching IPv6 InternalIPs in fd42::/64", vip6):    2,
+		fmt.Sprintf("IPv4 VIP %s: node no-ip-b has 0 matching IPv4 InternalIPs in 10.20.0.0/16", vipA): 1,
+		fmt.Sprintf("IPv4 VIP %s: node no-ip-b has 2 matching IPv4 InternalIPs in 10.20.0.0/16", vipA): 1,
+		fmt.Sprintf("IPv6 VIP %s: node no-ip-b has 0 matching IPv6 InternalIPs in fd42::/64", vip6):    2,
+	}
 	err = wait.PollUntilContextTimeout(t.Context(), 10*time.Millisecond, 3*time.Second, true, func(ctx context.Context) (bool, error) {
 		list, err := api.Events(f.req.Namespace).List(ctx, metav1.ListOptions{})
 		if err != nil {
 			return false, err
 		}
-		series := 0
+		counts := make(map[string]int32)
 		for _, e := range list.Items {
-			if e.Reason == "NodeAddressMismatch" && e.Series != nil && e.Series.Count == 2 {
-				if e.Related == nil || e.Related.Kind != "Node" || e.Related.APIVersion != "v1" || e.Related.UID != types.UID(e.Related.Name+"-uid") {
-					t.Fatalf("unexpected related Node reference: %+v", e.Related)
-				}
-				series++
+			if e.Reason != "NodeAddressMismatch" {
+				continue
 			}
+			if e.Related == nil || e.Related.Kind != "Node" || e.Related.APIVersion != "v1" || e.Related.UID != types.UID(e.Related.Name+"-uid") {
+				t.Fatalf("unexpected related Node reference: %+v", e.Related)
+			}
+			count := int32(1)
+			if e.Series != nil {
+				count = e.Series.Count
+			}
+			if _, exists := counts[e.Note]; exists {
+				t.Fatalf("duplicate Node warning series for %s", e.Note)
+			}
+			counts[e.Note] = count
 		}
-		return series == 4, nil // Two nodes, each with one series per family.
+		return maps.Equal(counts, wantCounts), nil
 	})
 	if err != nil {
-		t.Fatalf("Node version change split repeated mismatch warnings: %v", err)
+		t.Fatalf("Node warning notes or counts did not converge to %v: %v", wantCounts, err)
 	}
 }
