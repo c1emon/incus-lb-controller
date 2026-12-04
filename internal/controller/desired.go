@@ -123,9 +123,14 @@ func localNodes(s *corev1.Service, family corev1.IPFamily, port corev1.ServicePo
 	return nodes
 }
 
-func DesiredRules(s *corev1.Service, family corev1.IPFamily, subnet netip.Prefix, selector map[string]string, nodes []corev1.Node, endpointSlices []discoveryv1.EndpointSlice) (incus.Rules, []string, []listenerPort) {
+type nodeAddressMismatch struct {
+	node     *corev1.Node
+	matching int
+}
+
+func DesiredRules(s *corev1.Service, family corev1.IPFamily, subnet netip.Prefix, selector map[string]string, nodes []corev1.Node, endpointSlices []discoveryv1.EndpointSlice) (incus.Rules, []nodeAddressMismatch, []listenerPort) {
 	var rules incus.Rules
-	var warnings []string
+	var warnings []nodeAddressMismatch
 	targets := make(map[string]netip.Addr)
 	match := labels.SelectorFromSet(selector)
 	for i := range nodes {
@@ -142,14 +147,14 @@ func DesiredRules(s *corev1.Service, family corev1.IPFamily, subnet netip.Prefix
 			}
 		}
 		if len(addresses) != 1 {
-			warnings = append(warnings, fmt.Sprintf("node %s has %d matching %s InternalIPs in %s", node.Name, len(addresses), family, subnet))
+			warnings = append(warnings, nodeAddressMismatch{node: node, matching: len(addresses)})
 			continue
 		}
 		for address := range addresses {
 			targets[node.Name] = address
 		}
 	}
-	slices.Sort(warnings)
+	slices.SortFunc(warnings, func(a, b nodeAddressMismatch) int { return cmp.Compare(a.node.Name, b.node.Name) })
 	nodeNames := slices.Sorted(maps.Keys(targets))
 	ports := slices.Clone(s.Spec.Ports)
 	slices.SortFunc(ports, func(a, b corev1.ServicePort) int {

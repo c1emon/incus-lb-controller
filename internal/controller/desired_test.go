@@ -103,7 +103,7 @@ func TestDesiredRulesByFamilyAndPort(t *testing.T) {
 		{Name: "http", Port: 80, NodePort: 30123, Protocol: corev1.ProtocolTCP}, {Name: "metrics", Port: 9090, NodePort: 31456, Protocol: corev1.ProtocolTCP}}}}
 	nodes := []corev1.Node{desiredTestNode("b", "10.9.0.3", "2001:db8:9::3"), desiredTestNode("a", "10.9.0.2", "2001:db8:9::2", "10.10.0.2", "10.9.0.2")}
 	inputs := []discoveryv1.EndpointSlice{desiredTestSlice(discoveryv1.AddressTypeIPv4, "http", "a"), desiredTestSlice(discoveryv1.AddressTypeIPv4, "metrics", "b"), desiredTestSlice(discoveryv1.AddressTypeIPv6, "http", "a")}
-	build := func(f corev1.IPFamily) (incus.Rules, []string) {
+	build := func(f corev1.IPFamily) (incus.Rules, []nodeAddressMismatch) {
 		prefix := "10.9.0.0/24"
 		if f == corev1.IPv6Protocol {
 			prefix = "2001:db8:9::/64"
@@ -167,13 +167,13 @@ func TestDesiredInternalIPsAndUnnamedPort(t *testing.T) {
 	s.UID = "new-service"
 	slice.Ports[0].Name = nil
 	slice.Ports[0].Protocol = ptr.To(corev1.ProtocolUDP)
-	build := func() (incus.Rules, []string) {
+	build := func() (incus.Rules, []nodeAddressMismatch) {
 		rules, warnings, _ := DesiredRules(&s, corev1.IPv4Protocol, netip.MustParsePrefix("10.9.0.0/24"), map[string]string{"ingress": "yes"}, nodes, []discoveryv1.EndpointSlice{slice})
 		return rules, warnings
 	}
 	rules, warnings := build()
 	if len(rules.Backends) != 1 || rules.Backends[0].TargetAddress != "10.9.0.2" || rules.Ports[0].Protocol != "udp" || len(warnings) != 2 ||
-		!strings.Contains(warnings[0], "b has 2") || !strings.Contains(warnings[1], "c has 0") {
+		warnings[0].node.Name != "b" || warnings[0].matching != 2 || warnings[1].node.Name != "c" || warnings[1].matching != 0 {
 		t.Fatalf("got %+v %v", rules, warnings)
 	}
 	slice.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "Service", Name: s.Name, UID: s.UID}}

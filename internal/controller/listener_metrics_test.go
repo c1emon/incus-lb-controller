@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -103,13 +104,23 @@ func TestListenerMetricsClearPreviousServiceIdentity(t *testing.T) {
 	}
 }
 
-func TestMissingListenerEventsSurviveAggregation(t *testing.T) {
+func TestDiscoveryWarningsSurviveAggregation(t *testing.T) {
 	f := newReconcileFixture(t)
+	f.edit(func(s *corev1.Service) {
+		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
+		s.Annotations[VIPsAnnotation] = vipA.String() + "," + vip6.String()
+	})
 	f.steps(4)
 	f.edit(func(s *corev1.Service) {
 		s.Spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyLocal
 		s.Spec.Ports = append(s.Spec.Ports, corev1.ServicePort{Name: "https", Protocol: corev1.ProtocolTCP, Port: 443, NodePort: 31443})
 	})
+	for _, name := range []string{"no-ip-a", "no-ip-b"} {
+		node := desiredTestNode(name)
+		if err := f.k.Create(f.ctx, &node); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	api := fake.NewClientset().EventsV1()
 	broadcaster := events.NewBroadcaster(&events.EventSinkImpl{Interface: api})
@@ -118,11 +129,18 @@ func TestMissingListenerEventsSurviveAggregation(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.r.Recorder = broadcaster.NewRecorder(scheme.Scheme, LeaseName)
-	f.steps(1) // Both listener warnings use the same Service resourceVersion.
+	f.steps(1) // All warnings use the same Service resourceVersion.
 
-	missing := map[string]bool{
-		"IPv4 TCP/80 has no eligible backends":  true,
-		"IPv4 TCP/443 has no eligible backends": true,
+	want := map[string]string{}
+	for _, family := range []struct{ name, vip, subnet string }{
+		{"IPv4", vipA.String(), "10.20.0.0/16"}, {"IPv6", vip6.String(), "fd42::/64"},
+	} {
+		for _, port := range []int{80, 443} {
+			want[fmt.Sprintf("%s TCP/%d has no eligible backends", family.name, port)] = "NoEligibleBackends"
+		}
+		for _, node := range []string{"no-ip-a", "no-ip-b"} {
+			want[fmt.Sprintf("%s VIP %s: node %s has 0 matching %s InternalIPs in %s", family.name, family.vip, node, family.name, family.subnet)] = "NodeAddressMismatch"
+		}
 	}
 	err := wait.PollUntilContextTimeout(t.Context(), 10*time.Millisecond, 3*time.Second, true, func(ctx context.Context) (bool, error) {
 		list, err := api.Events(f.req.Namespace).List(ctx, metav1.ListOptions{})
@@ -130,13 +148,13 @@ func TestMissingListenerEventsSurviveAggregation(t *testing.T) {
 			return false, err
 		}
 		for _, e := range list.Items {
-			if e.Regarding.Name == f.req.Name && e.Type == corev1.EventTypeWarning && e.Reason == "NoEligibleBackends" {
-				delete(missing, e.Note)
+			if e.Regarding.Name == f.req.Name && e.Type == corev1.EventTypeWarning && want[e.Note] == e.Reason {
+				delete(want, e.Note)
 			}
 		}
-		return len(missing) == 0, nil
+		return len(want) == 0, nil
 	})
 	if err != nil {
-		t.Fatalf("missing listener events %v: %v", missing, err)
+		t.Fatalf("missing discovery warnings %v: %v", want, err)
 	}
 }

@@ -61,9 +61,10 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 			subnet := subnets[f == corev1.IPv4Protocol]
 			rules, warnings, missing := DesiredRules(p.s, f, subnet, p.Selector, nodes.Items, endpoints.Items)
 			rulesByFamily[f] = rules
-			if subnet.IsValid() {
+			if subnet.IsValid() && p.Recorder != nil {
 				for _, warning := range warnings {
-					p.warn(p.s, "NodeAddressMismatch", fmt.Sprintf("%s VIP %s: %s", f, vip, warning))
+					p.Recorder.Eventf(p.s, warning.node, corev1.EventTypeWarning, "NodeAddressMismatch", "ReconcileNodeAddress-"+string(f),
+						"%s VIP %s: node %s has %d matching %s InternalIPs in %s", f, vip, warning.node.Name, warning.matching, f, subnet)
 				}
 			}
 			if p.Recorder != nil {
