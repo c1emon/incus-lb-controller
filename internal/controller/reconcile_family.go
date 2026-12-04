@@ -66,9 +66,7 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 					// The broadcaster keys series by the entire related reference.
 					// Keep Node identity stable across unrelated resourceVersion changes.
 					related := &corev1.ObjectReference{APIVersion: "v1", Kind: "Node", Name: warning.node.Name, UID: warning.node.UID}
-					// Repeated events retain their initial note. Start a new
-					// series when the observed address count changes.
-					action := fmt.Sprintf("ReconcileNodeAddress-%s-%d", f, warning.matching)
+					action := nodeAddressAction(vip, subnet, warning.matching)
 					p.Recorder.Eventf(p.s, related, corev1.EventTypeWarning, "NodeAddressMismatch", action,
 						"%s VIP %s: node %s has %d matching %s InternalIPs in %s", f, vip, warning.node.Name, warning.matching, f, subnet)
 				}
@@ -192,6 +190,12 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 		}
 	}
 	return result
+}
+
+// The broadcaster keeps the initial note for a series. The related reference
+// identifies the Node; the VIP, subnet and count distinguish its diagnoses.
+func nodeAddressAction(vip netip.Addr, subnet netip.Prefix, count int) string {
+	return fmt.Sprintf("CheckNodeIPs-%s-in-%s-count-%d", vip, subnet, count)
 }
 
 func (p *reconcilePass) ensure(ctx context.Context, f corev1.IPFamily, addr netip.Addr, rules incus.Rules, allowCreate bool) error {

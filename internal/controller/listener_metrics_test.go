@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -102,6 +104,26 @@ func TestListenerMetricsClearPreviousServiceIdentity(t *testing.T) {
 		if len(m.listeners)+len(m.listenerWaiting)+len(m.cleanupWaiting) != 0 {
 			t.Fatal("previous Service still contributes after direct read")
 		}
+	}
+}
+
+type changedSubnetStore struct{ *testLBStore }
+
+func (m changedSubnetStore) Subnets(ctx context.Context) (map[bool]netip.Prefix, error) {
+	subnets, err := m.testLBStore.Subnets(ctx)
+	subnets[true] = netip.MustParsePrefix("10.20.0.0/24")
+	return subnets, err
+}
+
+func TestNodeAddressAction(t *testing.T) {
+	subnet := netip.MustParsePrefix("10.20.0.0/16")
+	if nodeAddressAction(vipA, subnet, 0) == nodeAddressAction(vipB, subnet, 0) {
+		t.Fatal("distinct VIPs share a Node address warning series")
+	}
+	longestIP := netip.MustParseAddr("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")
+	action := nodeAddressAction(longestIP, netip.PrefixFrom(longestIP, 128), math.MaxInt)
+	if len(action) > 128 {
+		t.Fatalf("action exceeds the Event limit: %d bytes", len(action))
 	}
 }
 
@@ -218,5 +240,28 @@ func TestDiscoveryWarningsSurviveAggregation(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Node warning notes or counts did not converge to %v: %v", wantCounts, err)
+	}
+
+	rv := f.get().ResourceVersion
+	f.r.Store = changedSubnetStore{f.store}
+	f.steps(1)
+	if f.get().ResourceVersion != rv {
+		t.Fatal("subnet change unexpectedly updated the Service")
+	}
+	wantSubnet := fmt.Sprintf("IPv4 VIP %s: node no-ip-a has 0 matching IPv4 InternalIPs in 10.20.0.0/24", vipA)
+	err = wait.PollUntilContextTimeout(t.Context(), 10*time.Millisecond, 3*time.Second, true, func(ctx context.Context) (bool, error) {
+		list, err := api.Events(f.req.Namespace).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return false, err
+		}
+		for _, e := range list.Items {
+			if e.Reason == "NodeAddressMismatch" && e.Note == wantSubnet {
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+	if err != nil {
+		t.Fatalf("missing refreshed subnet warning %q: %v", wantSubnet, err)
 	}
 }
