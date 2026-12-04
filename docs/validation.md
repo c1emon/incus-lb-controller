@@ -29,3 +29,26 @@
 本轮在真实集群制造了状态写入拒绝和测试链路中断。创建后立即回读 404、DELETE 超时但服务端已删除的精确时序，证据来自本地 Incus HTTP 替身及定向回归。
 
 00:14 清场复核完成。sea-node-net 的 LB 和 forward 数均为 0，三个测试前缀的精确路径均为 0。两个测试 namespace、集群级测试 RBAC、节点标签、临时 Incus 信任项、edge-b 透传及回程规则和两台 worker 的候选镜像引用均已清除。5 个节点全部 Ready，原有双栈 API VIP 的 `/readyz` 均返回 `ok`。
+
+## 2026-12-04 sea 多 namespace、清理指标与节点告警验收
+
+北京时间 19:34–19:39，测试提交为 `957d38fcd7a879586e6c9c9e794b19186d6a5a25`。在开发机上用 `CGO_ENABLED=0 GOOS=linux GOARCH=amd64` 交叉编译，按仓库的 scratch 运行阶段打包。两个 sea worker 均从本次本地归档导入镜像，控制器 Pod 分置两台 worker，使用 `imagePullPolicy: Never`。两个 Pod 的 imageID 与归档中的 config digest 一致，均为 `sha256:fa25226c275b83bd481f9a45900fa262067e80ec5448bbbec4aa9d17097506a8`。
+
+现场使用受限模式、两个业务 namespace、sea 项目专用临时证书和 sea-node-net。测试地址为 A（172.24.33.10）、B（172.24.33.11）和 V6（fdef:45aa:4b75:1021::10）。转发检查从 VLAN 99 发起，并在 OPNsense 独立读取精确 BGP 路径。以下为本轮实测。
+
+| 场景 | 现场结果 |
+| --- | --- |
+| 跨 namespace 同名 Service | blue、green 各建一个名为 web 的 Service。不同 VIP 分别返回对应颜色，Incus 归属 UID、namespace、实际 NodePort 和 worker 一致。删除 blue 后，green 的 LB 对象及 LAN 回显保持原值。 |
+| 共享 VIP 冲突和交接 | 等待方显示 VIPConflict，ingress 为空。先删等待方，持有方继续转发；重建等待方再删持有方，等待方无需修改即获得 B，LAN 回显从 green 变为 blue，LB 所有者变为等待方 UID。 |
+| 双栈多端口与来源限制 | 两族的 8080、8443 均可访问；移除 IPv4 的 8443 后，缺后端计数为 IPv4=1、IPv6=0，并产生对应端口的 Warning。删除整个 IPv6 切片后只有 /128 撤告，IPv4 的 8080 继续转发。两个切片恢复后缺后端计数归零。设置非空 loadBalancerSourceRanges 后，两族 LB 保留归属、监听清空、精确路由均撤回。解除限制后遇到一次读取目标网络超时，约 31 秒后观察到两族重新宣告并返回 blue。 |
+| 未确认候选与接管 | green 竞争已归 blue 的 A；中断测试专用 Incus 透传后，将 green 的申请改为 B。Incus 中 green 的对象数为 0，原主的清理积压为 0。此时删除 leader，接管副本在 Incus 不可达期间省略积压指标，blue 的双栈 LAN 回显继续成功。恢复透传后，green 获得 B、返回 green，积压为 0。故障期间新启动的替补 Pod 因 Incus 连接被拒而重启，链路恢复后两个 worker 的副本均 Ready。 |
+| 已确认清理与接管 | 临时移除本次测试角色对 Service status 的 update 权限，再删除持有 B 的 green Service。B 的对象和 finalizer 均在，原主与接管副本先后报告积压 1。恢复权限后 Service 和 B 释放，积压降至 0，blue 的 IPv4、IPv6 各有 3 条有效精确路径。 |
+| 换址、缩族与切片改挂 | 同一 UID 的双栈 Service 从 A 换到 B，IPv6 保持可用。从 Local 改为 Cluster 后，IPv4 后端由 worker-01 扩到两个 worker，改回 Local 后只剩 worker-01。缩为 IPv4 单栈后只撤回 /128。将同一 IPv4 切片从旧 Service 改挂到新 Service 后，旧 VIP 的监听清空并撤告，新 VIP 两个端口均恢复，缺后端计数为 2。 |
+| 输入拒绝 | 将已发布 Service 改为请求 CIDR 外地址，观察到 InvalidVIPRequest，原 VIP 仍可访问，Incus 没有创建越界地址。使用相同镜像启动独立 Pod，配置中同时指定布尔键 true 和字符串键 'true'，控制器以退出码 1 拒绝启动。 |
+| UDP 与节点标签变动 | 从 LAN 向 A:8080 发送随机 UDP 内容并收到原样回包；Incus 将 UDP 流量转发到 worker-02 的实际 NodePort 32020。移除该节点的测试入口标签后，监听清空、/32 撤回，UDP 探测超时。加回标签后恢复 3 条有效路径和 UDP 回显。 |
+
+**节点告警使用单独的现场验证路径。** 在 sea-worker-01 运行由同一提交编译的定向测试程序，使用真实 client-go broadcaster 和 sea 的 events.k8s.io API。节点地址、Service 和 Incus 子网由测试夹具提供，测试账号仅有 blue namespace 的 Event 权限。实际读取到 7 条节点告警系列：无关 Node 版本更新继续累计，IPv4 匹配地址从 0 变成 2 时产生新正文，子网从 /16 改为 /24 时生成新系列，IPv6 保持独立。此次没有改写现有 sea 节点的 InternalIP 或 OVN 业务子网。
+
+本地使用 API server、etcd 和 Incus 替身运行全仓竞态测试，四个 Go 包均通过。现场接管用例观测了指标从省略到输出的变化；最后一个候选仅由后台点查确认、且前台尚未重试的精确先后顺序，由本地调度回归覆盖。
+
+19:41 清场复核：sea-node-net 的 LB 和 forward 均为 0，A、B、V6 的精确路径均为 0。三个测试 namespace、集群级测试 RBAC、worker 测试标签和测试镜像引用、Incus 临时信任、edge-b 的透传监听及两条回程规则均已清除，本地临时客户端私钥已删除。原有 5 个节点全部 Ready，控制面两个 API VIP 的 /readyz 均返回 ok。
