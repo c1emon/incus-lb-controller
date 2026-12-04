@@ -117,10 +117,12 @@ func TestDiscoveryWarningsSurviveAggregation(t *testing.T) {
 	})
 	for _, name := range []string{"no-ip-a", "no-ip-b"} {
 		node := desiredTestNode(name)
+		node.UID = types.UID(name + "-uid")
 		if err := f.k.Create(f.ctx, &node); err != nil {
 			t.Fatal(err)
 		}
 	}
+	f.steps(2) // Settle the Service status before observing repeated warnings.
 
 	api := fake.NewClientset().EventsV1()
 	broadcaster := events.NewBroadcaster(&events.EventSinkImpl{Interface: api})
@@ -156,5 +158,40 @@ func TestDiscoveryWarningsSurviveAggregation(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("missing discovery warnings %v: %v", want, err)
+	}
+
+	for _, name := range []string{"no-ip-a", "no-ip-b"} {
+		var node corev1.Node
+		if err := f.k.Get(f.ctx, client.ObjectKey{Name: name}, &node); err != nil {
+			t.Fatal(err)
+		}
+		previousVersion := node.ResourceVersion
+		node.Annotations = map[string]string{"example.com/updated": "true"}
+		if err := f.k.Update(f.ctx, &node); err != nil {
+			t.Fatal(err)
+		}
+		if node.ResourceVersion == previousVersion {
+			t.Fatal("Node update did not advance resourceVersion")
+		}
+	}
+	f.steps(1)
+	err = wait.PollUntilContextTimeout(t.Context(), 10*time.Millisecond, 3*time.Second, true, func(ctx context.Context) (bool, error) {
+		list, err := api.Events(f.req.Namespace).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return false, err
+		}
+		series := 0
+		for _, e := range list.Items {
+			if e.Reason == "NodeAddressMismatch" && e.Series != nil && e.Series.Count == 2 {
+				if e.Related == nil || e.Related.Kind != "Node" || e.Related.APIVersion != "v1" || e.Related.UID != types.UID(e.Related.Name+"-uid") {
+					t.Fatalf("unexpected related Node reference: %+v", e.Related)
+				}
+				series++
+			}
+		}
+		return series == 4, nil // Two nodes, each with one series per family.
+	})
+	if err != nil {
+		t.Fatalf("Node version change split repeated mismatch warnings: %v", err)
 	}
 }

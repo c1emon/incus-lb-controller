@@ -63,7 +63,10 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 			rulesByFamily[f] = rules
 			if subnet.IsValid() && p.Recorder != nil {
 				for _, warning := range warnings {
-					p.Recorder.Eventf(p.s, warning.node, corev1.EventTypeWarning, "NodeAddressMismatch", "ReconcileNodeAddress-"+string(f),
+					// The broadcaster keys series by the entire related reference.
+					// Keep Node identity stable across unrelated resourceVersion changes.
+					related := &corev1.ObjectReference{APIVersion: "v1", Kind: "Node", Name: warning.node.Name, UID: warning.node.UID}
+					p.Recorder.Eventf(p.s, related, corev1.EventTypeWarning, "NodeAddressMismatch", "ReconcileNodeAddress-"+string(f),
 						"%s VIP %s: node %s has %d matching %s InternalIPs in %s", f, vip, warning.node.Name, warning.matching, f, subnet)
 				}
 			}
