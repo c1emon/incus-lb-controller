@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"maps"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -79,6 +80,7 @@ nodes: {selector: {edge: "west"}}
 		strings.Replace(valid, selection, "", 1) + "---\nservices: {watchNamespaces: [backend]}\n",
 		strings.Replace(valid, selection, "", 1) + "---\nservices: {watchNamespace: confidential-team}\n",
 		valid + "---\nservices: [confidential-team",
+		strings.Replace(valid, "edge: \"west\"", "true: west, 'true': confidential-team", 1),
 	} {
 		write("config.yaml", []byte(input))
 		if _, _, _, err := Load(path, dir); err == nil || strings.Contains(err.Error(), "confidential-team") {
@@ -174,5 +176,25 @@ nodes: {selector: {edge: "west"}}
 	write("ca.crt", []byte("bad"))
 	if _, _, _, err = Load(path, dir); err == nil {
 		t.Fatal("accepted invalid CA")
+	}
+}
+
+func TestDecodeSelectorKeys(t *testing.T) {
+	for _, selector := range []string{
+		"true: west, 'true': east",
+		"'1': west, 1.0: east",
+		"1.0: west, 1: east",
+	} {
+		var c Config
+		if err := decodeConfig([]byte("Nodes: {Selector: {"+selector+"}}"), &c); err == nil {
+			t.Errorf("accepted colliding selector keys in %s", selector)
+		}
+	}
+	var c Config
+	if err := decodeConfig([]byte("nodes: {selector: {true: west, 1.0: east, Edge: north, edge: south}}"), &c); err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(c.Nodes.Selector, map[string]string{"true": "west", "1": "east", "Edge": "north", "edge": "south"}) {
+		t.Fatalf("distinct selector keys changed: %v", c.Nodes.Selector)
 	}
 }

@@ -96,9 +96,18 @@ func decodeConfig(data []byte, c *Config) error {
 	if duplicateConfigField(sections) {
 		return errors.New("duplicate configuration section")
 	}
-	for _, fields := range sections {
+	for section, fields := range sections {
 		if duplicateConfigField(fields) {
 			return errors.New("duplicate configuration field")
+		}
+		if strings.EqualFold(section, "nodes") {
+			for field, value := range fields {
+				// The raw YAML map preserves key types. Losing a key during
+				// JSON conversion would silently discard a selector constraint.
+				if raw, ok := value.(map[any]any); ok && strings.EqualFold(field, "selector") && len(raw) != len(c.Nodes.Selector) {
+					return errors.New("duplicate nodes.selector label key")
+				}
+			}
 		}
 	}
 	for {
