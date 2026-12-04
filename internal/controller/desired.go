@@ -123,7 +123,7 @@ func localNodes(s *corev1.Service, family corev1.IPFamily, port corev1.ServicePo
 	return nodes
 }
 
-func DesiredRules(s *corev1.Service, family corev1.IPFamily, subnet netip.Prefix, selector map[string]string, nodes []corev1.Node, endpointSlices []discoveryv1.EndpointSlice) (incus.Rules, []string) {
+func DesiredRules(s *corev1.Service, family corev1.IPFamily, subnet netip.Prefix, selector map[string]string, nodes []corev1.Node, endpointSlices []discoveryv1.EndpointSlice) (incus.Rules, []string, []listenerPort) {
 	var rules incus.Rules
 	var warnings []string
 	targets := make(map[string]netip.Addr)
@@ -155,6 +155,7 @@ func DesiredRules(s *corev1.Service, family corev1.IPFamily, subnet netip.Prefix
 	slices.SortFunc(ports, func(a, b corev1.ServicePort) int {
 		return cmp.Or(cmp.Compare(a.Protocol, b.Protocol), cmp.Compare(a.Port, b.Port))
 	})
+	seen := make(map[listenerPort]bool)
 	for _, port := range ports {
 		var local map[string]bool
 		if s.Spec.ExternalTrafficPolicy == corev1.ServiceExternalTrafficPolicyLocal {
@@ -175,7 +176,16 @@ func DesiredRules(s *corev1.Service, family corev1.IPFamily, subnet netip.Prefix
 		}
 		if len(listener.TargetBackend) > 0 {
 			rules.Ports = append(rules.Ports, listener)
+			seen[listenerPort{port.Protocol, port.Port}] = true
 		}
 	}
-	return rules, warnings
+	var missing []listenerPort
+	for _, port := range s.Spec.Ports {
+		key := listenerPort{port.Protocol, port.Port}
+		if !seen[key] {
+			missing = append(missing, key)
+			seen[key] = true
+		}
+	}
+	return rules, warnings, missing
 }

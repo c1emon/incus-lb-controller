@@ -59,8 +59,7 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 		missingByFamily := make(map[corev1.IPFamily][]listenerPort)
 		for f, vip := range listenerFamilies(p.s, p.request, p.b) {
 			subnet := subnets[f == corev1.IPv4Protocol]
-			rules, warnings := DesiredRules(p.s, f, subnet, p.Selector, nodes.Items, endpoints.Items)
-			missing := unservedPorts(p.s.Spec.Ports, rules)
+			rules, warnings, missing := DesiredRules(p.s, f, subnet, p.Selector, nodes.Items, endpoints.Items)
 			rulesByFamily[f] = rules
 			if subnet.IsValid() {
 				for _, warning := range warnings {

@@ -3,10 +3,7 @@ package controller
 import (
 	"net/netip"
 	"slices"
-	"strconv"
-	"strings"
 
-	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -34,24 +31,6 @@ func listenerFamilies(s *corev1.Service, requested map[corev1.IPFamily]netip.Add
 type listenerPort struct {
 	protocol corev1.Protocol
 	port     int32
-}
-
-// DesiredRules emits exactly the listeners with an eligible backend.
-func unservedPorts(configured []corev1.ServicePort, rules incus.Rules) []listenerPort {
-	seen := make(map[listenerPort]bool)
-	for _, rule := range rules.Ports {
-		port, _ := strconv.Atoi(rule.ListenPort)
-		seen[listenerPort{corev1.Protocol(strings.ToUpper(rule.Protocol)), int32(port)}] = true
-	}
-	var missing []listenerPort
-	for _, sp := range configured {
-		port := listenerPort{sp.Protocol, sp.Port}
-		if !seen[port] {
-			missing = append(missing, port)
-			seen[port] = true
-		}
-	}
-	return missing
 }
 
 type listenerObservation struct {

@@ -179,7 +179,7 @@ func (m *testLBStore) Disable(ctx context.Context, uid string, ip netip.Addr) er
 type reconcileFixture struct {
 	t      *testing.T
 	ctx    context.Context
-	k      client.Client
+	k      client.WithWatch
 	store  *testLBStore
 	r      *Reconciler
 	req    ctrl.Request

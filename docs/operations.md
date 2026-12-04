@@ -32,7 +32,7 @@ incus config trust add-certificate tls.crt --projects "$INCUS_PROJECT" --restric
 
 两种安装目录分别从各自的配置文件生成完整的 ConfigMap。切换模式时，将现用配置复制到上表中目标模式的配置文件，只调整 `services.watchNamespaces`。渲染目标目录，核对 Incus endpoint、项目、网络、`services.allowedVIPCIDRs` 和 `nodes.selector` 与当前部署一致，再按下述顺序切换权限和配置。
 
-收窄业务 namespace、VIP CIDR，或切换 Incus 项目、网络、服务器前，先在旧配置和权限下删除受影响的 Service，等其 finalizer 完成，确认新旧 VIP 的自有 LB 已清理，再调整配置并滚动重启。确认新配置就绪后，移除已退出 namespace 的应用 RoleBinding。由全集群切换到列表时先为保留的 namespace 建立 RoleBinding，再移除旧的应用 ClusterRoleBinding。仅执行 kubectl apply 不会删除旧授权。若已经误改，先恢复原配置、身份及权限并滚动重启，再继续清理。撤除部署时也应先清理 Service。管理员应在清理完成后再重新分配地址，Incus 删除调用与先前的归属读取之间存在并发窗口。
+收窄业务 namespace、VIP CIDR，或切换 Incus 项目、网络、服务器前，先在旧配置和权限下删除受影响的 Service，等其 finalizer 完成，确认新旧 VIP 的自有 LB 已清理，再调整配置并滚动重启。确认新配置就绪后，移除已退出 namespace 的应用 RoleBinding。由全集群切换到列表时先为保留的 namespace 建立 RoleBinding，再移除旧的应用 ClusterRoleBinding。仅执行 kubectl apply 不会删除旧授权。若已经误改，先恢复原配置、身份及权限并滚动重启，再继续清理。撤除部署时也应先清理 Service。管理员应在清理完成后再重新分配地址，Incus 按地址执行删除，归属读取与删除之间存在并发窗口。Kubernetes Lease 可协调副本接管，但旧副本已提交给 Incus 的请求仍可能执行；人工操作和其他地址分配器也须等待清理完成。
 
 Kubernetes 事件用于定位地址冲突、端口错误、无可用后端和外部 API 错误。应用状态可查看 `status.loadBalancer.ingress` 及 `incus-lb-controller.io/IPRequestSatisfied`。在 Local 策略下某族失去所有合格后端时，该族地址继续保留，控制器清空该族监听及后端。
 

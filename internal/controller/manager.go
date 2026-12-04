@@ -7,6 +7,7 @@ import (
 
 	core "k8s.io/api/core/v1"
 	discovery "k8s.io/api/discovery/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -42,14 +43,8 @@ func (r *Reconciler) SetupWithManager(m ctrl.Manager) error {
 			queue.Add(ctrl.Request{})
 			return nil
 		})).
-		Watches(&discovery.EndpointSlice{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []ctrl.Request {
-			name := obj.GetLabels()[discovery.LabelServiceName]
-			if name == "" {
-				return nil
-			}
-			return []ctrl.Request{{NamespacedName: client.ObjectKey{Namespace: obj.GetNamespace(), Name: name}}}
-		})).
-		Watches(&core.Node{}, handler.EnqueueRequestsFromMapFunc(r.servicesForNode),
+		Watches(&discovery.EndpointSlice{}, r.sliceHandler()).
+		Watches(&core.Node{}, r.nodeHandler(),
 			builder.WithPredicates(nodeEvents(r.Selector))).
 		Complete(r)
 }
@@ -130,4 +125,37 @@ func (r *Reconciler) servicesForNode(ctx context.Context, _ client.Object) []ctr
 		}
 	}
 	return requests
+}
+
+func (r *Reconciler) serviceForSlice(ctx context.Context, obj client.Object) []ctrl.Request {
+	key := client.ObjectKey{Namespace: obj.GetNamespace(), Name: obj.GetLabels()[discovery.LabelServiceName]}
+	if key.Name == "" {
+		return nil
+	}
+	var s core.Service
+	err := r.Client.Get(ctx, key, &s)
+	if apierrors.IsNotFound(err) || err == nil && (!Managed(&s, r.WatchNamespaces) || s.Spec.ExternalTrafficPolicy != core.ServiceExternalTrafficPolicyLocal) {
+		return nil
+	}
+	// On cache errors, let the worker perform its normal authoritative read.
+	return []ctrl.Request{{NamespacedName: key}}
+}
+
+func (r *Reconciler) nodeHandler() handler.EventHandler {
+	mapped := handler.EnqueueRequestsFromMapFunc(r.servicesForNode)
+	return handler.Funcs{
+		CreateFunc:  mapped.Create,
+		DeleteFunc:  mapped.Delete,
+		GenericFunc: mapped.Generic,
+		UpdateFunc: func(ctx context.Context, e event.UpdateEvent, q workqueue.TypedRateLimitingInterface[ctrl.Request]) {
+			// nodeEvents already compared the old and new Node. Both map to the same Services.
+			for _, req := range r.servicesForNode(ctx, e.ObjectNew) {
+				q.Add(req)
+			}
+		},
+	}
+}
+
+func (r *Reconciler) sliceHandler() handler.EventHandler {
+	return handler.EnqueueRequestsFromMapFunc(r.serviceForSlice)
 }

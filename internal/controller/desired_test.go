@@ -108,7 +108,8 @@ func TestDesiredRulesByFamilyAndPort(t *testing.T) {
 		if f == corev1.IPv6Protocol {
 			prefix = "2001:db8:9::/64"
 		}
-		return DesiredRules(&s, f, netip.MustParsePrefix(prefix), map[string]string{"ingress": "yes"}, nodes, inputs)
+		rules, warnings, _ := DesiredRules(&s, f, netip.MustParsePrefix(prefix), map[string]string{"ingress": "yes"}, nodes, inputs)
+		return rules, warnings
 	}
 	for _, f := range []corev1.IPFamily{corev1.IPv4Protocol, corev1.IPv6Protocol} {
 		rules, warnings := build(f)
@@ -167,7 +168,8 @@ func TestDesiredInternalIPsAndUnnamedPort(t *testing.T) {
 	slice.Ports[0].Name = nil
 	slice.Ports[0].Protocol = ptr.To(corev1.ProtocolUDP)
 	build := func() (incus.Rules, []string) {
-		return DesiredRules(&s, corev1.IPv4Protocol, netip.MustParsePrefix("10.9.0.0/24"), map[string]string{"ingress": "yes"}, nodes, []discoveryv1.EndpointSlice{slice})
+		rules, warnings, _ := DesiredRules(&s, corev1.IPv4Protocol, netip.MustParsePrefix("10.9.0.0/24"), map[string]string{"ingress": "yes"}, nodes, []discoveryv1.EndpointSlice{slice})
+		return rules, warnings
 	}
 	rules, warnings := build()
 	if len(rules.Backends) != 1 || rules.Backends[0].TargetAddress != "10.9.0.2" || rules.Ports[0].Protocol != "udp" || len(warnings) != 2 ||
