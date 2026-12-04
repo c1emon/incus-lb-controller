@@ -32,11 +32,6 @@ func (scope NamespaceScope) Contains(namespace string) bool {
 }
 
 func (scope *NamespaceScope) UnmarshalJSON(data []byte) error {
-	// JSON field matching ignores case. Two spellings in one YAML mapping
-	// must not let a second, empty list override a restricted scope.
-	if *scope != nil {
-		return errors.New("duplicate services.watchNamespaces")
-	}
 	var names []string
 	if err := json.Unmarshal(data, &names); err != nil || names == nil {
 		return errors.New("services.watchNamespaces must be a list of namespace names")
@@ -92,8 +87,19 @@ func decodeConfig(data []byte, c *Config) error {
 	// UnmarshalStrict reads only the first document. Reject any later config
 	// that would otherwise be silently ignored.
 	d := yamlv2.NewDecoder(bytes.NewReader(data))
-	if err := d.Decode(new(any)); err != nil {
+	var sections map[string]map[string]any
+	if err := d.Decode(&sections); err != nil {
 		return err
+	}
+	// JSON matches struct fields case-insensitively. Reject ambiguous keys
+	// at the two struct levels, leaving user-defined selector labels intact.
+	if duplicateConfigField(sections) {
+		return errors.New("duplicate configuration section")
+	}
+	for _, fields := range sections {
+		if duplicateConfigField(fields) {
+			return errors.New("duplicate configuration field")
+		}
 	}
 	for {
 		var doc any
@@ -108,6 +114,17 @@ func decodeConfig(data []byte, c *Config) error {
 			return errors.New("multiple configuration documents")
 		}
 	}
+}
+
+func duplicateConfigField[V any](fields map[string]V) bool {
+	for key := range fields {
+		for other := range fields {
+			if key != other && strings.EqualFold(key, other) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (c *Config) validate() ([]netip.Prefix, error) {
@@ -153,9 +170,19 @@ func loadTLS(dir string) (*tls.Config, error) {
 	}
 	roots := x509.NewCertPool()
 	count := 0
-	for len(strings.TrimSpace(string(data))) > 0 {
+	for len(bytes.TrimSpace(data)) > 0 {
 		block, rest := pem.Decode(data)
 		if block == nil || block.Type != "CERTIFICATE" {
+			return nil, errors.New("invalid ca.crt PEM")
+		}
+		// pem.Decode skips malformed blocks until it finds a readable one.
+		// Reject a damaged anchor even when a later certificate parses.
+		consumed := data[:len(data)-len(rest)]
+		starts := bytes.Count(consumed, []byte("\n-----BEGIN "))
+		if bytes.HasPrefix(consumed, []byte("-----BEGIN ")) {
+			starts++
+		}
+		if starts != 1 {
 			return nil, errors.New("invalid ca.crt PEM")
 		}
 		anchor, err := x509.ParseCertificate(block.Bytes)

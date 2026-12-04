@@ -75,6 +75,7 @@ nodes: {selector: {edge: "west"}}
 		strings.Replace(valid, selection, selection+"watchnamespaces: [], ", 1),
 		strings.Replace(valid, selection, "WatchNamespaces: [], "+selection, 1),
 		valid + "Services: {watchNamespaces: []}\n",
+		strings.Replace(valid, "allowedVIPCIDRs:", "AllowedVIPCIDRs: ['192.0.2.17/32'], allowedVIPCIDRs:", 1),
 		strings.Replace(valid, selection, "", 1) + "---\nservices: {watchNamespaces: [backend]}\n",
 		strings.Replace(valid, selection, "", 1) + "---\nservices: {watchNamespace: confidential-team}\n",
 		valid + "---\nservices: [confidential-team",
@@ -83,6 +84,12 @@ nodes: {selector: {edge: "west"}}
 		if _, _, _, err := Load(path, dir); err == nil || strings.Contains(err.Error(), "confidential-team") {
 			t.Fatalf("ambiguous or malformed configuration did not fail with a sanitized error: %v", err)
 		}
+	}
+	mixedCase := strings.NewReplacer("allowedVIPCIDRs:", "AllowedVIPCIDRs:", "edge: \"west\"", "edge: west, Edge: east").Replace(valid)
+	write("config.yaml", []byte(mixedCase))
+	mixed, _, _, err := Load(path, dir)
+	if err != nil || mixed.Nodes.Selector["edge"] != "west" || mixed.Nodes.Selector["Edge"] != "east" {
+		t.Fatalf("unambiguous configuration and distinct selector keys should be accepted: %v", err)
 	}
 	for _, all := range []string{"", "watchNamespaces: [], "} {
 		write("config.yaml", []byte(strings.Replace(valid, selection, all, 1)))
@@ -153,6 +160,16 @@ nodes: {selector: {edge: "west"}}
 	verify.CurrentTime = time.Now()
 	if _, err := replacement.Verify(verify); err == nil {
 		t.Fatal("accepted unpinned replacement")
+	}
+	bundle := append([]byte("# current and next anchors\n"), cert...)
+	bundle = append(bundle, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: pinned.Raw})...)
+	write("ca.crt", bundle)
+	if _, err := loadTLS(dir); err != nil {
+		t.Fatalf("rejected valid CA bundle: %v", err)
+	}
+	write("ca.crt", append([]byte("-----BEGIN CERTIFICATE-----\ninvalid base64\n-----END CERTIFICATE-----\n"), cert...))
+	if _, _, _, err = Load(path, dir); err == nil {
+		t.Fatal("accepted a CA bundle with a malformed certificate before a valid anchor")
 	}
 	write("ca.crt", []byte("bad"))
 	if _, _, _, err = Load(path, dir); err == nil {
