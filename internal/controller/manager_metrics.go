@@ -89,6 +89,16 @@ func (m *controllerMetrics) observedCleanup(s *corev1.Service) {
 	if m != nil {
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		delete(m.cleanupWaiting, client.ObjectKeyFromObject(s))
+		key := client.ObjectKeyFromObject(s)
+		if _, waiting := m.cleanupWaiting[key]; waiting {
+			m.cleanupMu.Lock()
+			defer m.cleanupMu.Unlock()
+			for _, claim := range m.targets[key] {
+				if claim.binding == unverifiedCleanup {
+					return
+				}
+			}
+			delete(m.cleanupWaiting, key)
+		}
 	}
 }

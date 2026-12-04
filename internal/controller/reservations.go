@@ -108,7 +108,9 @@ func (c *Reconciler) collectReservations(ctx context.Context) error {
 		if err != nil {
 			known = false
 			result = errors.Join(result, fmt.Errorf("check pending reservation %s: %w", res.VIP, err))
-		} else if !owned {
+		} else if owned {
+			c.metrics.observedOwned(res)
+		} else {
 			c.metrics.released(res)
 		}
 	}

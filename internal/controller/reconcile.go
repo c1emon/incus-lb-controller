@@ -151,18 +151,21 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		return ctrl.Result{}, errors.New("missing Service UID")
 	}
 	store := r.storeFor(s, b)
+	// Classify recorded slots before recovery starts verifying their ownership.
+	store.observeBoundCleanup(s, b, leaving, requested)
 	if leaving {
 		run := newReconcilePass(r, store, s, b)
-		run.observeBoundCleanup(true, nil)
 		return ctrl.Result{}, run.cleanupExit(ctx)
 	}
 	recovery := r.recoverBinding(ctx, store, s, b)
+	if recovery.changed {
+		store.observeBoundCleanup(s, b, false, requested)
+	}
 	run := newReconcilePass(r, store, s, b)
 	for _, addr := range recovery.lostPublications {
 		run.tracked[addr] = true
 		run.forgetPublication(addressFamily(addr), addr)
 	}
-	run.observeBoundCleanup(false, requested)
 	var recoveryErr error // Report the failed family after advancing a healthy sibling.
 	if run.needsFreshInventory(ctx, requested, shutdown || recovery.changed || recovery.err != nil) {
 		inventoryErr := run.discoverUnrecorded(run.store.inventory(ctx))

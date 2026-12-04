@@ -147,6 +147,128 @@ func (s unavailableRetirement) DisableReservation(ctx context.Context, res incus
 	return s.testLBStore.DisableReservation(ctx, res)
 }
 
+func TestCleanupOfUnpublishedCandidate(t *testing.T) {
+	for _, owned := range []bool{false, true} {
+		f := newReconcileFixture(t)
+		m := new(controllerMetrics)
+		f.r.metrics = m
+		f.steps(1) // The binding exists before the first Incus create.
+		if owned {
+			f.store.lbs[vipA] = storedLB{uid: string(f.get().UID), deploymentUID: f.r.DeploymentUID, namespace: f.req.Namespace, name: f.req.Name}
+		}
+		f.request(vipB)
+		if err := f.r.startMetrics(f.ctx, func(client.ObjectKey) {}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.r.collectReservations(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+		f.r.Store = unavailableRetirement{f.store, vipA}
+		if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("candidate cleanup must still retry: %v", err)
+		}
+		want := 0
+		if owned {
+			want = 1
+		}
+		if got := m.count(); got != want {
+			t.Fatalf("owned=%t: count=%d, want %d", owned, got, want)
+		}
+		if waiting := len(m.cleanupWaiting) != 0; waiting == owned {
+			t.Fatalf("owned=%t: waiting for initial cleanup observation=%t", owned, waiting)
+		}
+		if owned {
+			f.r.Store = inventoryReadFailure{f.store}
+			if err := f.step(); err == nil || m.count() != 1 {
+				t.Fatalf("unknown inventory discarded confirmed cleanup: count=%d err=%v", m.count(), err)
+			}
+		}
+		f.r.Store = f.store
+		f.steps(4)
+		if m.count() != 0 || len(m.cleanupWaiting) != 0 {
+			t.Fatal("confirmed release did not settle the initial cleanup observation")
+		}
+	}
+}
+
+func TestCanceledOwnedCandidateRemainsPendingAcrossTimeout(t *testing.T) {
+	f := newReconcileFixture(t)
+	m := new(controllerMetrics)
+	f.r.metrics = m
+	f.steps(4)
+	f.edit(func(s *corev1.Service) { s.Spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyLocal })
+	f.request(vipB)
+	f.steps(2)
+	f.status(false, vipA)
+	if _, owned := f.store.lbs[vipB]; !owned || m.count() != 0 {
+		t.Fatal("a wanted candidate without backends should be reserved with no cleanup backlog")
+	}
+	f.request(vipA)
+	f.r.Store = unavailableRetirement{f.store, vipB}
+	if err := f.step(); !errors.Is(err, context.DeadlineExceeded) || m.count() != 1 {
+		t.Fatalf("canceling the previously confirmed candidate: count=%d err=%v", m.count(), err)
+	}
+	f.r.Store = f.store
+	f.steps(2)
+	if m.count() != 0 || len(m.targets) != 0 {
+		t.Fatal("released candidate retained cleanup state")
+	}
+}
+
+type candidateCreatedAfterInventory struct {
+	unavailableRetirement
+	reservation storedLB
+}
+
+func (s candidateCreatedAfterInventory) OwnedVIPs(ctx context.Context, uid string) ([]netip.Addr, error) {
+	addresses, err := s.testLBStore.OwnedVIPs(ctx, uid)
+	s.lbs[s.vip] = s.reservation
+	return addresses, err
+}
+
+func TestCleanupUsesPointEvidenceAfterInventory(t *testing.T) {
+	f := newReconcileFixture(t)
+	f.steps(1)
+	f.edit(func(s *corev1.Service) { s.Spec.Type = corev1.ServiceTypeClusterIP })
+	s := f.get()
+	s.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{IP: vipA.String()}}
+	if err := f.k.Status().Update(f.ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	m := new(controllerMetrics)
+	f.r.metrics = m
+	if err := f.r.startMetrics(f.ctx, func(client.ObjectKey) {}); err != nil {
+		t.Fatal(err)
+	}
+	f.r.Store = candidateCreatedAfterInventory{
+		unavailableRetirement{f.store, vipA},
+		storedLB{uid: string(s.UID), deploymentUID: f.r.DeploymentUID, namespace: s.Namespace, name: s.Name},
+	}
+	if err := f.step(); !errors.Is(err, context.DeadlineExceeded) || m.count() != 1 || len(m.cleanupWaiting) != 0 {
+		t.Fatalf("late owned candidate before failed exit: pending=%d waiting=%d err=%v", m.count(), len(m.cleanupWaiting), err)
+	}
+}
+
+func TestRecoveryConfirmsRetiringVIPReassignedBeforeCleanup(t *testing.T) {
+	f := newReconcileFixture(t)
+	m := new(controllerMetrics)
+	f.r.metrics = m
+	f.steps(4)
+	f.request(vipB)
+	f.steps(3)
+	f.status(true, vipB)
+	s := f.get()
+	s.Status.LoadBalancer.Ingress = append(s.Status.LoadBalancer.Ingress, corev1.LoadBalancerIngress{IP: vipA.String()})
+	if err := f.k.Status().Update(f.ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	f.store.lbs[vipA] = storedLB{uid: "new-owner"}
+	f.r.Store = unavailableRetirement{f.store, vipA}
+	if err := f.step(); !errors.Is(err, context.DeadlineExceeded) || m.count() != 0 {
+		t.Fatalf("recovery confirmed reassignment before retirement timed out: pending=%d err=%v", m.count(), err)
+	}
+}
+
 func TestPendingCleanupClearedByDisableAfterAmbiguousDelete(t *testing.T) {
 	for _, reassign := range []bool{false, true} {
 		f := newReconcileFixture(t)

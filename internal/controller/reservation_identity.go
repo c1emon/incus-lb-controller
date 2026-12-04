@@ -16,10 +16,11 @@ type serviceStore struct {
 	raw        LBStore
 	owner      incus.ServiceOwner
 	legacyVIPs []netip.Addr
+	metrics    *controllerMetrics
 }
 
 func (r *Reconciler) storeFor(s *corev1.Service, b *binding) serviceStore {
-	store := serviceStore{raw: r.Store, owner: r.serviceOwner(s)}
+	store := serviceStore{raw: r.Store, owner: r.serviceOwner(s), metrics: r.metrics}
 	if b != nil {
 		store.legacyVIPs = b.LegacyVIPs
 	}
@@ -31,7 +32,16 @@ func (s serviceStore) reservation(vip netip.Addr) incus.Reservation {
 }
 
 func (s serviceStore) owns(ctx context.Context, vip netip.Addr) (bool, error) {
-	return s.raw.OwnsReservation(ctx, s.reservation(vip))
+	res := s.reservation(vip)
+	owned, err := s.raw.OwnsReservation(ctx, res)
+	if err == nil {
+		if owned {
+			s.metrics.observedOwned(res)
+		} else {
+			s.metrics.released(res)
+		}
+	}
+	return owned, err
 }
 
 func (s serviceStore) inventory(ctx context.Context) ([]netip.Addr, error) {

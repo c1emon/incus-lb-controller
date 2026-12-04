@@ -51,9 +51,6 @@ func (p *reconcilePass) cleanupExit(ctx context.Context) error {
 		if err != nil {
 			return errors.Join(errOwnership, p.failure(addressFamily(addr), addr, err), p.disableForRecovery(ctx))
 		}
-		if !owned {
-			p.metrics.released(p.store.reservation(addr))
-		}
 		if owned && !targets[addr] {
 			p.metrics.setCleanup(p.store.reservation(addr), bindingCleanup, true)
 			targets[addr] = true

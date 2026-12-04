@@ -207,10 +207,12 @@ func (p *reconcilePass) ensure(ctx context.Context, f corev1.IPFamily, addr neti
 	}
 	if err != nil {
 		if errors.Is(err, incus.ErrConflict) || errors.Is(err, incus.ErrNotFound) {
+			p.metrics.released(p.store.reservation(addr))
 			p.forgetPublication(f, addr)
 		}
 		return p.failure(f, addr, err)
 	}
+	p.metrics.observedOwned(p.store.reservation(addr))
 	if len(rules.Ports) == 0 {
 		p.warn(p.s, "NoEligibleBackends", fmt.Sprintf("%s VIP %s has no eligible backends", f, addr))
 	}
