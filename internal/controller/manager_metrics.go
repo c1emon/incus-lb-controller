@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/c1emon/incus-lb-controller/internal/incus"
 	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -51,7 +52,7 @@ func (m *controllerMetrics) Collect(ch chan<- prometheus.Metric) {
 			ch <- prometheus.MustNewConstMetric(missingListeners, prometheus.GaugeValue, float64(m.listeners.count(family)), string(family))
 		}
 	}
-	if len(m.cleanupWaiting) == 0 && m.scanObserved() {
+	if len(m.cleanupWaiting) == 0 && m.cleanupEvidenceReady() {
 		ch <- prometheus.MustNewConstMetric(pendingVIPs, prometheus.GaugeValue, float64(m.count()))
 	}
 }
@@ -86,19 +87,26 @@ func (r *Reconciler) startMetrics(ctx context.Context, enqueue func(client.Objec
 }
 
 func (m *controllerMetrics) observedCleanup(s *corev1.Service) {
-	if m != nil {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		key := client.ObjectKeyFromObject(s)
-		if _, waiting := m.cleanupWaiting[key]; waiting {
-			m.cleanupMu.Lock()
-			defer m.cleanupMu.Unlock()
-			for _, claim := range m.targets[key] {
-				if claim.binding == unverifiedCleanup {
-					return
-				}
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := client.ObjectKeyFromObject(s)
+	if _, waiting := m.cleanupWaiting[key]; !waiting {
+		return
+	}
+	m.cleanupMu.Lock()
+	defer m.cleanupMu.Unlock()
+	// The collector can settle any outstanding candidate independently.
+	// Only the first classification contributes to the startup gate.
+	for res, claim := range m.targets[key] {
+		if claim.binding == unverifiedCleanup {
+			if m.initialUnknowns == nil {
+				m.initialUnknowns = make(map[incus.Reservation]struct{})
 			}
-			delete(m.cleanupWaiting, key)
+			m.initialUnknowns[res] = struct{}{}
 		}
 	}
+	delete(m.cleanupWaiting, key)
 }

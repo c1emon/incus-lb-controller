@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/c1emon/incus-lb-controller/internal/incus"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -34,8 +36,8 @@ func TestPendingCleanupAcrossRetirementAndOrphanRecovery(t *testing.T) {
 	f.store.lbs[vipC] = other
 	f.store.deleteFailure = vipC
 	for range 2 {
-		if err := f.r.collectReservations(f.ctx); !errors.Is(err, context.DeadlineExceeded) || m.count() != 2 || !m.scanObserved() {
-			t.Fatalf("orphan retry: count=%d baseline=%t err=%v", m.count(), m.scanObserved(), err)
+		if err := f.r.collectReservations(f.ctx); !errors.Is(err, context.DeadlineExceeded) || m.count() != 2 || !m.cleanupEvidenceReady() {
+			t.Fatalf("orphan retry: count=%d baseline=%t err=%v", m.count(), m.cleanupEvidenceReady(), err)
 		}
 	}
 	// Reassignment settles the old claim even when the old owner is now
@@ -83,11 +85,11 @@ func TestCleanupUnknownOwnerDelaysScanBaseline(t *testing.T) {
 	f.r.metrics = m
 	f.store.lbs[vipC] = storedLB{deploymentUID: f.r.DeploymentUID, namespace: f.req.Namespace, name: "gone", uid: "old"}
 	f.r.Reader = failedOwnerReader{f.k}
-	if err := f.r.collectReservations(f.ctx); !errors.Is(err, context.DeadlineExceeded) || m.count() != 0 || m.scanObserved() {
+	if err := f.r.collectReservations(f.ctx); !errors.Is(err, context.DeadlineExceeded) || m.count() != 0 || m.cleanupEvidenceReady() {
 		t.Fatalf("unknown ownership published a baseline: count=%d err=%v", m.count(), err)
 	}
 	f.r.Reader = f.k
-	if err := f.r.collectReservations(f.ctx); err != nil || !m.scanObserved() || m.count() != 0 {
+	if err := f.r.collectReservations(f.ctx); err != nil || !m.cleanupEvidenceReady() || m.count() != 0 {
 		t.Fatalf("completed scan: count=%d err=%v", m.count(), err)
 	}
 }
@@ -147,6 +149,66 @@ func (s unavailableRetirement) DisableReservation(ctx context.Context, res incus
 	return s.testLBStore.DisableReservation(ctx, res)
 }
 
+func TestCleanupGaugeWhenLastInitialCandidateIsResolved(t *testing.T) {
+	for _, order := range []string{"scan first", "Service first"} {
+		t.Run(order, func(t *testing.T) {
+			f := newReconcileFixture(t)
+			f.steps(1) // A is checkpointed but has never existed in Incus.
+			f.request(vipB)
+			reg := prometheus.NewRegistry()
+			if err := f.r.RegisterMetrics(reg); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.r.startMetrics(f.ctx, func(client.ObjectKey) {}); err != nil {
+				t.Fatal(err)
+			}
+			assertGauge := func(series, pending int) {
+				t.Helper()
+				got, err := testutil.GatherAndCount(reg, "incus_lb_controller_pending_cleanup_vips")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if backlog := f.r.metrics.count(); got != series || backlog != pending {
+					t.Fatalf("cleanup series=%d pending=%d, want %d/%d", got, backlog, series, pending)
+				}
+			}
+			scan := func() {
+				t.Helper()
+				if err := f.r.collectReservations(f.ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if order == "scan first" {
+				scan()
+				assertGauge(0, 0)
+			}
+			f.r.Store = unavailableRetirement{f.store, vipA}
+			if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("expected unverified candidate A: %v", err)
+			}
+			assertGauge(0, 0)
+			pending := 0
+			if order == "scan first" {
+				// A delayed create lands after the first scan.
+				s := f.get()
+				f.store.lbs[vipA] = storedLB{uid: string(s.UID), deploymentUID: f.r.DeploymentUID, namespace: s.Namespace, name: s.Name}
+				pending = 1
+			}
+			scan() // Resolve A from inventory or a negative point read without a Service pass.
+			assertGauge(1, pending)
+
+			f.r.Store = f.store
+			f.steps(1) // Replace the checkpoint for A with B.
+			f.request(vipC)
+			f.r.Store = unavailableRetirement{f.store, vipB}
+			if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("expected unverified candidate B: %v", err)
+			}
+			assertGauge(1, 0)
+		})
+	}
+}
+
 func TestCleanupOfUnpublishedCandidate(t *testing.T) {
 	for _, owned := range []bool{false, true} {
 		f := newReconcileFixture(t)
@@ -174,7 +236,7 @@ func TestCleanupOfUnpublishedCandidate(t *testing.T) {
 		if got := m.count(); got != want {
 			t.Fatalf("owned=%t: count=%d, want %d", owned, got, want)
 		}
-		if waiting := len(m.cleanupWaiting) != 0; waiting == owned {
+		if waiting := len(m.cleanupWaiting) != 0 || !m.cleanupEvidenceReady(); waiting == owned {
 			t.Fatalf("owned=%t: waiting for initial cleanup observation=%t", owned, waiting)
 		}
 		if owned {

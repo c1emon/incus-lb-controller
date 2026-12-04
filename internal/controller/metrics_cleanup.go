@@ -13,9 +13,10 @@ import (
 // Foreground work and orphan recovery can independently identify the same VIP.
 // Keep the owner with each claim so a late release cannot clear its successor.
 type cleanupState struct {
-	cleanupMu sync.Mutex
-	targets   map[client.ObjectKey]map[incus.Reservation]cleanupClaims
-	scanned   bool
+	cleanupMu       sync.Mutex
+	targets         map[client.ObjectKey]map[incus.Reservation]cleanupClaims
+	initialUnknowns map[incus.Reservation]struct{} // outstanding at a Service's first completed classification
+	scanned         bool
 }
 
 type bindingClaim uint8
@@ -55,6 +56,9 @@ func reservationKey(res incus.Reservation) client.ObjectKey {
 
 // save is called under cleanupMu with the normalized reservation identity.
 func (m *cleanupState) save(key client.ObjectKey, res incus.Reservation, claims cleanupClaims) {
+	if claims.binding != unverifiedCleanup {
+		delete(m.initialUnknowns, res)
+	}
 	if claims.binding == noClaim && !claims.orphan {
 		delete(m.targets[key], res)
 		if len(m.targets[key]) == 0 {
@@ -158,7 +162,7 @@ func (m *controllerMetrics) observedOwned(res incus.Reservation) {
 	default:
 		return
 	}
-	m.targets[key][res] = c
+	m.save(key, res, c)
 }
 
 // Dropping a slot ends its release history. Unresolved pending work still
@@ -201,10 +205,10 @@ func (m *cleanupState) count() int {
 	return len(addresses)
 }
 
-func (m *cleanupState) scanObserved() bool {
+func (m *cleanupState) cleanupEvidenceReady() bool {
 	m.cleanupMu.Lock()
 	defer m.cleanupMu.Unlock()
-	return m.scanned
+	return m.scanned && len(m.initialUnknowns) == 0
 }
 
 func (m *controllerMetrics) completeScan() {
