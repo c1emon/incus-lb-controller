@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/netip"
 	"slices"
 
 	"github.com/c1emon/incus-lb-controller/internal/incus"
@@ -20,55 +19,34 @@ func (c *Reconciler) disableUnboundReservations(ctx context.Context, s *corev1.S
 	if owner.DeploymentUID == "" || owner.Namespace == "" || owner.Name == "" || owner.UID == "" {
 		return false, errors.New("missing reservation scope")
 	}
-	reservations, err := c.Store.Reservations(ctx, owner.DeploymentUID)
-	var result error
-	var found bool
+	store := c.storeFor(s, nil)
+	p := newReconcilePass(c, store, s, nil)
+	owned, err := store.inventory(ctx)
 	if err != nil {
-		result = fmt.Errorf("list Service reservations: %w", err)
+		err = fmt.Errorf("list Service reservations: %w", err)
 	}
-	// Status and the current request supply lookup addresses, never ownership.
-	// An inventory failure must not leave a known, verifiable listener open.
-	targets := make(map[netip.Addr]bool)
-	for _, addr := range publicationRecords(s) {
-		targets[addr] = true
-	}
-	for _, entry := range s.Status.LoadBalancer.Ingress {
-		if addr := ingressAddr(entry); c.allowedAddress(addr) {
-			targets[addr] = true
-		}
-	}
-	_, marked := s.Annotations[bindingKey]
-	if err != nil || len(targets) > 0 || marked || slices.Contains(s.Finalizers, Finalizer) {
-		c.addRequestHints(s, targets)
-	}
-	for _, res := range reservations {
-		if res.Owner == owner {
-			targets[res.VIP] = true
-			if leaving && c.allowedAddress(res.VIP) {
-				c.metrics.setCleanup(res, orphanCleanup, true)
+	p.unrecorded = owned
+	if leaving {
+		for _, addr := range owned {
+			if c.allowedAddress(addr) {
+				c.metrics.setCleanup(store.reservation(addr), orphanCleanup, true)
 			}
 		}
 	}
-	for addr := range targets {
+	var found bool
+	for addr := range p.shutdownTargets(err != nil) {
 		if !c.allowedAddress(addr) {
-			result = errors.Join(result, fmt.Errorf("VIP %s outside allowedVIPCIDRs", addr))
+			err = errors.Join(err, fmt.Errorf("VIP %s outside allowedVIPCIDRs", addr))
 			continue
 		}
-		res := incus.Reservation{Owner: owner, VIP: addr}
-		// The guarded disable verifies the full identity even for status hints.
-		err := c.Store.DisableReservation(ctx, res)
-		if errors.Is(err, incus.ErrConflict) || errors.Is(err, incus.ErrNotFound) {
-			c.metrics.released(res)
-			continue
-		}
-		if err != nil {
-			result = errors.Join(result, fmt.Errorf("disable reservation %s: %w", addr, err))
-		} else {
+		closed, closeErr := p.disableTarget(ctx, addressFamily(addr), addr)
+		err = errors.Join(err, closeErr)
+		if closed {
 			found = true
-			c.metrics.setCleanup(res, orphanCleanup, leaving)
+			c.metrics.setCleanup(store.reservation(addr), orphanCleanup, leaving)
 		}
 	}
-	return found, result
+	return found, err
 }
 
 func (c *Reconciler) collectReservations(ctx context.Context) error {

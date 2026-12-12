@@ -16,9 +16,11 @@ import (
 
 func (p *reconcilePass) boundAndDiscoveredVIPs() map[netip.Addr]bool {
 	targets := make(map[netip.Addr]bool)
-	for _, fb := range p.b.Families {
-		for _, addr := range fb.addresses() {
-			targets[addr] = true
+	if p.b != nil {
+		for _, fb := range p.b.Families {
+			for _, addr := range fb.addresses() {
+				targets[addr] = true
+			}
 		}
 	}
 	for _, addr := range p.unrecorded {
@@ -163,34 +165,11 @@ func (p *reconcilePass) disable(ctx context.Context) error {
 // sources still identify potential listeners. Disable rechecks ownership for
 // each address; keep the annotation, status, and finalizer intact for recovery.
 func (p *reconcilePass) disableForRecovery(ctx context.Context) error {
-	result := p.disable(ctx)
-	// The shared ingress and the binding can both lag the publication record.
-	// Point-check every in-scope hint even when the network inventory fails.
-	targets := make(map[netip.Addr]bool)
-	for _, addr := range p.unrecorded {
-		targets[addr] = true
-	}
-	for _, addr := range publicationRecords(p.s) {
-		targets[addr] = true
-	}
-	for _, entry := range p.s.Status.LoadBalancer.Ingress {
-		targets[ingressAddr(entry)] = true
-	}
-	for _, fb := range p.b.Families {
-		for _, addr := range fb.addresses() {
-			targets[addr] = true
+	var result error
+	for addr := range p.shutdownTargets(true) {
+		if p.allowedAddress(addr) {
+			result = errors.Join(result, p.disableAddress(ctx, addressFamily(addr), addr))
 		}
-	}
-	p.addRequestHints(p.s, targets)
-	for addr := range targets {
-		if !p.allowedAddress(addr) {
-			continue
-		}
-		f := addressFamily(addr)
-		if fb := p.b.Families[f]; fb != nil && slices.Contains(fb.addresses(), addr) {
-			continue
-		}
-		result = errors.Join(result, p.disableAddress(ctx, f, addr))
 	}
 	return result
 }
@@ -198,18 +177,24 @@ func (p *reconcilePass) disableForRecovery(ctx context.Context) error {
 // Disable only verified, owned objects. An absent or foreign address already
 // satisfies the shutdown request. Keep its binding for subsequent recovery.
 func (p *reconcilePass) disableAddress(ctx context.Context, f corev1.IPFamily, addr netip.Addr) error {
+	_, err := p.disableTarget(ctx, f, addr)
+	return err
+}
+
+// Return true only for a verified reservation that was successfully closed.
+func (p *reconcilePass) disableTarget(ctx context.Context, f corev1.IPFamily, addr netip.Addr) (bool, error) {
 	err := p.store.disable(ctx, addr)
 	if errors.Is(err, incus.ErrNotFound) || errors.Is(err, incus.ErrConflict) {
 		p.metrics.released(p.store.reservation(addr))
 		p.forgetPublication(f, addr)
-		if errors.Is(err, incus.ErrConflict) {
+		if errors.Is(err, incus.ErrConflict) && p.b != nil {
 			p.failure(f, addr, err)
 		}
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return p.failure(f, addr, err)
+		return false, p.failure(f, addr, err)
 	}
 	p.metrics.observedOwned(p.store.reservation(addr))
-	return nil
+	return true, nil
 }

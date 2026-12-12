@@ -183,6 +183,7 @@ func (f *apiDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			f.object = nil
+			f.objectResponse = nil
 			f.deletes++
 			if f.loseResponseFor == http.MethodDelete {
 				panic(http.ErrAbortHandler)
@@ -753,7 +754,7 @@ func TestClosedReservationAndScopedCleanup(t *testing.T) {
 	if err := c.EnsureReservation(t.Context(), Reservation{Owner: owner, VIP: vip}, rules); err == nil {
 		t.Fatal("expected ambiguous submission")
 	}
-	if f.object == nil || len(f.object.Ports)+len(f.object.Backends) != 0 || reservationOwner(f.object) != owner {
+	if f.object == nil || len(f.object.Ports)+len(f.object.Backends) != 0 || reservationOwner(f.object.Config) != owner {
 		t.Fatal("reservation must be closed with full identity")
 	}
 	objects, err := json.Marshal([]api.NetworkLoadBalancer{*f.object})

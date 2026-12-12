@@ -239,3 +239,61 @@ func TestShrinkStatusConflictDoesNotBlockShutdown(t *testing.T) {
 		t.Fatal("lost checkpoint or concurrent edit")
 	}
 }
+
+func TestRemovedCandidateOnlyInMalformedRequest(t *testing.T) {
+	f := pendingShrink(t)
+	candidate := vip6.Next()
+	f.store.lbs[candidate] = f.store.lbs[vip6]
+	foreign := candidate.Next()
+	obj := f.store.lbs[vip6]
+	obj.uid = "another"
+	f.store.lbs[foreign] = obj
+	f.edit(func(s *corev1.Service) {
+		s.Annotations[VIPsAnnotation] = "bad," + candidate.String() + "," + foreign.String()
+	})
+	f.r.Store = inventoryReadFailure{f.store}
+	f.store.disableFailure = vip6
+	if !errors.Is(f.step(), context.DeadlineExceeded) {
+		t.Fatal("expected unresolved shutdown")
+	}
+	if lb, ok := f.store.lbs[candidate]; !ok || len(lb.rules.Ports) != 0 {
+		t.Fatal("missed candidate")
+	}
+	if len(f.store.lbs[foreign].rules.Ports) == 0 || len(f.store.lbs[vipA].rules.Ports) == 0 {
+		t.Fatal("closed unrelated target")
+	}
+	f.store.disableFailure = netip.Addr{}
+	f.r.Store = f.store
+	f.steps(2)
+	if lb, ok := f.store.lbs[vip6]; !ok || len(lb.rules.Ports) > 0 {
+		t.Fatal("did not recover")
+	}
+}
+
+func TestUnboundLegacyRestrictionAndHints(t *testing.T) {
+	f := newReconcileFixture(t)
+	f.steps(4)
+	f.edit(func(s *corev1.Service) {
+		s.Finalizers = nil
+		delete(s.Annotations, bindingKey)
+		s.Annotations[corev1.AnnotationLoadBalancerSourceRangesKey] = "bad"
+		s.Annotations[VIPsAnnotation] = "invalid," + vipB.String()
+	})
+	f.store.lbs[vipB] = f.store.lbs[vipA]
+	f.store.disableFailure = vipA
+	f.r.Store = inventoryReadFailure{f.store}
+	if !errors.Is(f.step(), context.DeadlineExceeded) {
+		t.Fatal("expected retry")
+	}
+	if lb, ok := f.store.lbs[vipB]; !ok || len(lb.rules.Ports) != 0 {
+		t.Fatal("missed unbound candidate")
+	}
+	f.r.Store = f.store
+	f.store.disableFailure = netip.Addr{}
+	if err := f.r.collectReservations(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if lb, ok := f.store.lbs[vipA]; !ok || len(lb.rules.Ports) > 0 {
+		t.Fatal("collector ignored legacy restriction")
+	}
+}

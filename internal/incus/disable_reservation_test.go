@@ -18,7 +18,7 @@ func TestDisableReservationRechecksIdentity(t *testing.T) {
 		server.object.Config[key] = prev
 	}
 	if err := c.DisableReservation(t.Context(), res); err != nil || server.puts != puts+1 ||
-		len(server.object.Ports)+len(server.object.Backends) != 0 || reservationOwner(server.object) != res.Owner {
+		len(server.object.Ports)+len(server.object.Backends) != 0 || reservationOwner(server.object.Config) != res.Owner {
 		t.Fatalf("disable current owner's reservation: %v", err)
 	}
 }
@@ -68,7 +68,7 @@ func TestRecoveredReservationWritesCheckFullIdentity(t *testing.T) {
 		}
 	}
 	server.object = nil
-	if err := c.EnsureReservation(t.Context(), res, rules); err != nil || server.object == nil || reservationOwner(server.object) != res.Owner || len(server.object.Ports) == 0 {
+	if err := c.EnsureReservation(t.Context(), res, rules); err != nil || server.object == nil || reservationOwner(server.object.Config) != res.Owner || len(server.object.Ports) == 0 {
 		t.Fatalf("create strictly owned reservation: %v", err)
 	}
 }
