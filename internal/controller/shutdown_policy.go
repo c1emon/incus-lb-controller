@@ -63,14 +63,10 @@ func removedFromSpec(s *corev1.Service, f corev1.IPFamily) bool {
 
 // With a mismatched declaration we can stop forwarding but cannot infer
 // that the user intended to release a reservation. Do this before discovery.
-func (r *Reconciler) parkRemoved(ctx context.Context, s *corev1.Service, b *binding) error {
-	store := r.storeFor(s, b)
-	p := newReconcilePass(r, store, s, b)
-	owned, err := store.inventory(ctx)
-	p.unrecorded = owned
+func (p *reconcilePass) parkRemoved(ctx context.Context, err error) error {
 	for addr := range p.shutdownTargets(err != nil) {
 		f := addressFamily(addr)
-		if r.allowedAddress(addr) && removedFromSpec(s, f) {
+		if p.allowedAddress(addr) && removedFromSpec(p.s, f) {
 			err = errors.Join(err, p.disableAddress(ctx, f, addr))
 		}
 	}

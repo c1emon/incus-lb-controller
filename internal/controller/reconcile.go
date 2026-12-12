@@ -104,9 +104,15 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 	} else if err == nil {
 		r.metrics.pruneListeners(s, listenerFamilies(s, requested, b))
 	}
-	var parkErr error
-	if !shutdown && input.hasParkedFamily() {
-		parkErr = r.parkRemoved(ctx, s, b)
+	store := r.storeFor(s, b)
+	var parkErr, listErr error
+	var owned []netip.Addr
+	parking := !shutdown && input.hasParkedFamily()
+	if parking {
+		owned, listErr = store.inventory(ctx)
+		park := newReconcilePass(r, store, s, b)
+		park.unrecorded = owned
+		parkErr = park.parkRemoved(ctx, listErr)
 		if apierrors.IsConflict(parkErr) {
 			return ctrl.Result{}, parkErr
 		}
@@ -127,11 +133,11 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		r.warn(s, "InvalidBinding", err.Error())
 		return ctrl.Result{}, errors.Join(errOwnership, err)
 	}
-	if b == nil && parkErr != nil {
-		return ctrl.Result{}, parkErr
-	}
 	if b == nil {
 		records := publicationRecords(s)
+		if len(records) == 0 && parkErr != nil {
+			return ctrl.Result{}, parkErr
+		}
 		for _, addr := range records {
 			if !r.allowedAddress(addr) {
 				return ctrl.Result{}, fmt.Errorf("%w: published VIP %s outside allowedVIPCIDRs", errOwnership, addr)
@@ -139,7 +145,13 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		}
 		if len(records) > 0 {
 			if !leaving {
-				return r.restoreUnboundPublications(ctx, s, records)
+				// A failed inventory for a parked family does not invalidate
+				// direct ownership checks for a surviving publication.
+				result, restoreErr := r.restoreUnboundPublications(ctx, s, records)
+				if parkErr != nil {
+					return ctrl.Result{}, errors.Join(parkErr, restoreErr)
+				}
+				return result, restoreErr
 			}
 			// Close any verified listener before withdrawing the last evidence.
 			// The collector will delete remaining reservations for the exited Service.
@@ -163,7 +175,6 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 	if s.UID == "" {
 		return ctrl.Result{}, errors.New("missing Service UID")
 	}
-	store := r.storeFor(s, b)
 	// Classify recorded slots before recovery starts verifying their ownership.
 	store.observeBoundCleanup(s, b, leaving, requested)
 	if leaving {
@@ -181,8 +192,13 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		run.forgetPublication(addressFamily(addr), addr)
 	}
 	var recoveryErr error // Report the failed family after advancing a healthy sibling.
-	if run.needsFreshInventory(ctx, requested, shutdown || recovery.changed || recovery.err != nil) {
-		inventoryErr := run.discoverUnrecorded(run.store.inventory(ctx))
+	// Parking already required a fresh inventory. Use it for the surviving
+	// family too, even if the shared snapshot predates a candidate.
+	if run.needsFreshInventory(ctx, requested, parking || shutdown || recovery.changed || recovery.err != nil) {
+		if !parking {
+			owned, listErr = store.inventory(ctx)
+		}
+		inventoryErr := run.discoverUnrecorded(owned, listErr)
 		var blockingErr error
 		if inventoryErr == nil && recovery.err == nil {
 			b.InventoryPending = len(run.unrecorded) != 0
@@ -223,7 +239,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 				// An out-of-scope object can invalidate an otherwise readable
 				// inventory. Keep verified in-scope extras reserved and closed.
 				f := addressFamily(addr)
-				if !recovery.frozen[f] && !confirmedPublication(s, addr) {
+				if input.action(f) != parkFamily && !recovery.frozen[f] && !confirmedPublication(s, addr) {
 					blockingErr = errors.Join(blockingErr, run.disableAddress(ctx, f, addr))
 				}
 			}
@@ -234,7 +250,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		}
 		if blockingErr != nil {
 			r.warn(s, "BindingRecoveryFailed", blockingErr.Error())
-			return ctrl.Result{}, errors.Join(errOwnership, blockingErr)
+			return ctrl.Result{}, errors.Join(errOwnership, blockingErr, parkErr)
 		}
 		if recovery.changed {
 			return ctrl.Result{RequeueAfter: time.Millisecond}, errors.Join(parkErr, recoveryErr)

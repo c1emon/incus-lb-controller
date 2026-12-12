@@ -318,3 +318,72 @@ func TestRestrictedShrinkDuringInventoryFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestUnboundShrinkRecoversHealthyFamilyDuringInventoryFailure(t *testing.T) {
+	f := pendingShrink(t)
+	f.edit(func(s *corev1.Service) {
+		delete(s.Annotations, bindingKey)
+		s.Finalizers = nil
+	})
+	f.r.Store = inventoryReadFailure{f.store}
+	for range 4 {
+		if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected inventory error, got %v", err)
+		}
+	}
+	if rules := f.store.lbs[vipA].rules; len(rules.Backends) != 1 || rules.Backends[0].TargetPort != "31234" {
+		t.Fatal("unavailable inventory blocked the confirmed IPv4 backend update")
+	}
+	if lb, ok := f.store.lbs[vip6]; !ok || len(lb.rules.Ports) > 0 || hasIngress(f.get(), vip6) {
+		t.Fatal("removed family was not parked")
+	}
+}
+
+func TestCollectorClosesRequestedButUncommittedCandidate(t *testing.T) {
+	f, _ := fixtureWithUnrecordedCandidate(t)
+	f.edit(func(s *corev1.Service) {
+		delete(s.Annotations, bindingKey)
+		s.Finalizers = nil
+		s.Annotations[VIPsAnnotation] = vipB.String()
+	})
+	f.r.Store = ownershipReadFailure{f.store, vipA}
+	if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected former publication recovery to stall, got %v", err)
+	}
+	if err := f.r.collectReservations(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if lb, ok := f.store.lbs[vipB]; !ok || len(lb.rules.Ports)+len(lb.rules.Backends) != 0 {
+		t.Fatal("uncommitted candidate must remain reserved and closed")
+	}
+	if len(f.store.lbs[vipA].rules.Ports) == 0 || !confirmedPublication(f.get(), vipA) {
+		t.Fatal("collector disturbed the committed address")
+	}
+	f.r.Store = f.store
+	f.steps(6)
+	f.status(true, vipB)
+	if f.store.lbs[vipB].rules.Backends[0].TargetPort != "31123" {
+		t.Fatal("candidate resumed with stale rules")
+	}
+}
+
+func TestParkUsesOneFreshInventoryAcrossFamilies(t *testing.T) {
+	f, _ := fixtureWithUnrecordedCandidate(t)
+	f.edit(func(s *corev1.Service) {
+		s.Annotations[VIPsAnnotation] = vipA.String() + "," + vip6.String()
+	})
+	f.store.lbs[vip6] = f.store.lbs[vipA]
+	store := &previousObservation{testLBStore: f.store, observed: vipA}
+	f.r.Store = store
+	f.steps(1)
+	for _, addr := range []netip.Addr{vip6, vipB} {
+		if lb, ok := f.store.lbs[addr]; !ok || len(lb.rules.Ports) != 0 {
+			t.Errorf("fresh inventory missed unpublished listener %s", addr)
+		}
+	}
+	store.observed = vip6
+	f.steps(1)
+	if store.freshReads != 2 {
+		t.Fatalf("expected one fresh inventory per pass, got %d for two passes", store.freshReads)
+	}
+}

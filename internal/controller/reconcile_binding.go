@@ -158,7 +158,9 @@ func (p *reconcilePass) reconcileUnrecorded(ctx context.Context, shutdown bool) 
 	var result error
 	for _, addr := range p.unrecorded {
 		f := addressFamily(addr)
-		if p.frozen[f] {
+		// The parking pass already checked every removed-family target in
+		// this inventory. Global shutdown handles both families here.
+		if p.frozen[f] || !shutdown && p.action(f) == parkFamily {
 			continue
 		}
 		want := p.request[f]

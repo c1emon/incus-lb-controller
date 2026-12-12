@@ -128,10 +128,16 @@ func (c *Reconciler) recoverReservation(ctx context.Context, res incus.Reservati
 			c.metrics.setCleanup(res, slotCleanup, false)
 			return true, c.Store.DisableReservation(ctx, res)
 		case reconcileFamily, maintainCurrent:
-			if confirmedPublication(&s, res.VIP) || input.request[f] == res.VIP {
+			if confirmedPublication(&s, res.VIP) {
 				// The Service pass can reconstruct this lost metadata checkpoint.
 				c.metrics.setCleanup(res, slotCleanup, false)
 				return true, nil
+			}
+			if input.request[f] == res.VIP {
+				// A request alone cannot keep uncommitted forwarding active.
+				// Retain the reservation for a fresh Service checkpoint.
+				c.metrics.setCleanup(res, slotCleanup, false)
+				return true, c.Store.DisableReservation(ctx, res)
 			}
 		}
 	}
