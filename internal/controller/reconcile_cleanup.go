@@ -150,7 +150,7 @@ func (p *reconcilePass) cleanupRemovedFamily(ctx context.Context, f corev1.IPFam
 func (p *reconcilePass) disable(ctx context.Context) error {
 	var result error
 	for f, fb := range p.b.Families {
-		if p.request != nil && !p.request[f].IsValid() {
+		if p.action(f) == releaseFamily {
 			result = errors.Join(result, p.removeFamily(ctx, f, fb))
 			continue
 		}

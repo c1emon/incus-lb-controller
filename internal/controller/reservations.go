@@ -46,6 +46,9 @@ func (c *Reconciler) disableUnboundReservations(ctx context.Context, s *corev1.S
 			c.metrics.setCleanup(store.reservation(addr), orphanCleanup, leaving)
 		}
 	}
+	if !leaving && classifyService(s, c.WatchNamespaces, c.Allowed).hasParkedFamily() {
+		err = errors.Join(err, p.withdrawParked(ctx))
+	}
 	return found, err
 }
 
@@ -118,14 +121,14 @@ func (c *Reconciler) recoverReservation(ctx context.Context, res incus.Reservati
 		if marked || slices.Contains(s.Finalizers, Finalizer) {
 			return true, nil
 		}
-		if s.DeletionTimestamp.IsZero() && Managed(&s, c.WatchNamespaces) {
-			requested, _ := RequestedVIPs(&s, c.Allowed)
-			removed := removedFromSpec(&s, addressFamily(res.VIP))
-			if removed && requested == nil || !removed && (sourceRestriction(&s) != "" || ValidatePorts(&s) != nil) {
-				c.metrics.setCleanup(res, slotCleanup, false)
-				return true, c.Store.DisableReservation(ctx, res)
-			}
-			if !removed && (confirmedPublication(&s, res.VIP) || requested[addressFamily(res.VIP)] == res.VIP) {
+		input := classifyService(&s, c.WatchNamespaces, c.Allowed)
+		f := addressFamily(res.VIP)
+		switch input.action(f) {
+		case parkFamily, closeFamily:
+			c.metrics.setCleanup(res, slotCleanup, false)
+			return true, c.Store.DisableReservation(ctx, res)
+		case reconcileFamily, maintainCurrent:
+			if confirmedPublication(&s, res.VIP) || input.request[f] == res.VIP {
 				// The Service pass can reconstruct this lost metadata checkpoint.
 				c.metrics.setCleanup(res, slotCleanup, false)
 				return true, nil

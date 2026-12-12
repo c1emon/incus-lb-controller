@@ -297,3 +297,24 @@ func TestUnboundLegacyRestrictionAndHints(t *testing.T) {
 		t.Fatal("collector ignored legacy restriction")
 	}
 }
+
+func TestRestrictedShrinkDuringInventoryFailure(t *testing.T) {
+	for _, unbound := range []bool{false, true} {
+		f := pendingShrink(t)
+		f.edit(func(s *corev1.Service) {
+			s.Annotations[corev1.AnnotationLoadBalancerSourceRangesKey] = "restricted"
+			if unbound {
+				delete(s.Annotations, bindingKey)
+				s.Finalizers = nil
+			}
+		})
+		f.r.Store = inventoryReadFailure{f.store}
+		if !errors.Is(f.step(), context.DeadlineExceeded) {
+			t.Fatal("expected pending inventory")
+		}
+		s := f.get()
+		if hasIngress(s, vip6) || !confirmedPublication(s, vip6) || !hasIngress(s, vipA) {
+			t.Errorf("unbound=%v: stale publication during shutdown", unbound)
+		}
+	}
+}

@@ -13,11 +13,8 @@ import (
 )
 
 const (
-	Finalizer        = "incus-lb-controller.io/cleanup"
-	bindingKey       = "incus-lb-controller.io/binding"
-	requestCondition = "incus-lb-controller.io/IPRequestSatisfied"
-	pendingMessage   = "Requested VIPs are not all published"
-	satisfiedMessage = "All requested VIPs are published"
+	Finalizer  = "incus-lb-controller.io/cleanup"
+	bindingKey = "incus-lb-controller.io/binding"
 )
 
 type binding struct {

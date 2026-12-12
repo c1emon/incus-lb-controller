@@ -74,25 +74,34 @@ func (r *Reconciler) parkRemoved(ctx context.Context, s *corev1.Service, b *bind
 			err = errors.Join(err, p.disableAddress(ctx, f, addr))
 		}
 	}
+	return errors.Join(err, p.withdrawParked(ctx))
+}
+
+// A failed inventory can prevent finish from running. Withdraw only the
+// confirmed ingress for the removed family while retaining its commit.
+func (p *reconcilePass) withdrawParked(ctx context.Context) error {
+	s := p.s
 	records := publicationRecords(s)
 	old := s.Status.LoadBalancer.Ingress
 	next := slices.DeleteFunc(slices.Clone(old), func(e corev1.LoadBalancerIngress) bool {
 		a := ingressAddr(e)
-		return r.allowedAddress(a) && removedFromSpec(s, addressFamily(a)) && records[addressFamily(a)] == a
+		return p.allowedAddress(a) && removedFromSpec(s, addressFamily(a)) && records[addressFamily(a)] == a
 	})
 	changed := len(next) != len(old)
 	for _, a := range p.lostPublications {
-		if records[addressFamily(a)] == a {
+		if removedFromSpec(s, addressFamily(a)) && records[addressFamily(a)] == a {
 			delete(records, addressFamily(a))
 			changed = true
 		}
 	}
 	if changed {
-		s.Status.LoadBalancer.Ingress = next
-		setRequestCondition(s, publicationOrder(s), records, false)
-		if writeErr := r.Client.Status().Update(ctx, s); writeErr != nil {
-			return errors.Join(err, writeErr)
+		updated := s.DeepCopy()
+		updated.Status.LoadBalancer.Ingress = next
+		setRequestCondition(updated, publicationOrder(s), records, false)
+		if err := p.Client.Status().Update(ctx, updated); err != nil {
+			return err
 		}
+		*s = *updated
 	}
-	return err
+	return nil
 }
