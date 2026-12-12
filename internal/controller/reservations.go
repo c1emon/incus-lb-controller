@@ -39,10 +39,7 @@ func (c *Reconciler) disableUnboundReservations(ctx context.Context, s *corev1.S
 	}
 	_, marked := s.Annotations[bindingKey]
 	if err != nil || len(targets) > 0 || marked || slices.Contains(s.Finalizers, Finalizer) {
-		requested, _ := RequestedVIPs(s, c.Allowed)
-		for _, addr := range requested {
-			targets[addr] = true
-		}
+		c.addRequestHints(s, targets)
 	}
 	for _, res := range reservations {
 		if res.Owner == owner {
@@ -144,11 +141,13 @@ func (c *Reconciler) recoverReservation(ctx context.Context, res incus.Reservati
 			return true, nil
 		}
 		if s.DeletionTimestamp.IsZero() && Managed(&s, c.WatchNamespaces) {
-			if len(s.Spec.LoadBalancerSourceRanges) > 0 || ValidatePorts(&s) != nil {
+			requested, _ := RequestedVIPs(&s, c.Allowed)
+			removed := removedFromSpec(&s, addressFamily(res.VIP))
+			if removed && requested == nil || !removed && (sourceRestriction(&s) != "" || ValidatePorts(&s) != nil) {
 				c.metrics.setCleanup(res, slotCleanup, false)
 				return true, c.Store.DisableReservation(ctx, res)
 			}
-			if confirmedPublication(&s, res.VIP) {
+			if !removed && (confirmedPublication(&s, res.VIP) || requested[addressFamily(res.VIP)] == res.VIP) {
 				// The Service pass can reconstruct this lost metadata checkpoint.
 				c.metrics.setCleanup(res, slotCleanup, false)
 				return true, nil

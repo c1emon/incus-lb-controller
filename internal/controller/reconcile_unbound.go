@@ -45,7 +45,7 @@ func (r *Reconciler) restoreUnboundPublications(ctx context.Context, s *corev1.S
 	}
 	// A healthy requested family may have no prior publication. Reserve it
 	// independently when the other family is waiting on an identity check.
-	if recoveryErr != nil && ValidatePorts(s) == nil && len(s.Spec.LoadBalancerSourceRanges) == 0 {
+	if recoveryErr != nil && ValidatePorts(s) == nil && sourceRestriction(s) == "" {
 		request, _ := RequestedVIPs(s, r.Allowed)
 		for f, addr := range request {
 			if !records[f].IsValid() {

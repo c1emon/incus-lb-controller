@@ -15,10 +15,19 @@ func listenerFamilies(s *corev1.Service, requested map[corev1.IPFamily]netip.Add
 		return requested
 	}
 	if b == nil {
-		return publicationRecords(s)
+		records := publicationRecords(s)
+		for f := range records {
+			if removedFromSpec(s, f) {
+				delete(records, f)
+			}
+		}
+		return records
 	}
 	families := make(map[corev1.IPFamily]netip.Addr)
 	for f, fb := range b.Families {
+		if removedFromSpec(s, f) {
+			continue
+		}
 		if fb.Current.IsValid() {
 			families[f] = fb.Current
 		} else if confirmedPublication(s, fb.Candidate) {

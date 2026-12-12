@@ -63,7 +63,11 @@ sequenceDiagram
 
 两个 Service 交接同一个 VIP 时，等待方可能暂时看到 `VIPConflict`。控制器清理旧入口成功后，会唤醒同一观察范围内请求该地址的 Service。等待方重新查询 Incus 归属后才创建监听。管理员从 Incus 直接释放地址时，等待方通过正常重试发现变化。
 
-要从双栈缩减为单栈，同步修改 Service 的地址族策略、实际 `ipFamilies` 和 VIP 声明。首版仅支持空的 `loadBalancerSourceRanges`；填写该字段将关闭此 Service 已绑定入口的转发。
+要从双栈缩减为单栈，同步修改 Service 的地址族策略、实际 `ipFamilies` 和 VIP 声明。若实际地址族已缩减但 VIP 注解尚未同步，控制器会关闭已移除族的转发，撤回可确认由自己发布的该族 ingress，并暂留预留及发布记录。此时 `IPRequestSatisfied=False`。修正 VIP 注解后释放已移除族，或恢复双栈后按最新后端配置。仅改错注解时，仍属于实际地址族的原入口继续维护。
+
+### 来源限制
+
+控制器不执行来源 CIDR 过滤。非空的 `spec.loadBalancerSourceRanges` 或旧注解 `service.beta.kubernetes.io/load-balancer-source-ranges` 均会阻止新申请并关闭已有转发。即使注解无法解析，也会产生 `UnsupportedLoadBalancerSourceRanges` 告警。清空两处限制后才恢复转发。受限期间仍可通过同步移除地址族释放该族地址。
 
 ## 查看最近一次调谐
 

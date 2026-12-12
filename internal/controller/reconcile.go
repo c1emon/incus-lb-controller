@@ -84,10 +84,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (ctrl.Result, error) {
 	leaving := !s.DeletionTimestamp.IsZero() || !Managed(s, r.WatchNamespaces)
 	portErr := ValidatePorts(s)
-	restricted := len(s.Spec.LoadBalancerSourceRanges) > 0
+	restriction := sourceRestriction(s)
+	restricted := restriction != ""
 	shutdown := restricted || portErr != nil
 	const sourceRangesReason = "UnsupportedLoadBalancerSourceRanges"
-	const sourceRangesMessage = "spec.loadBalancerSourceRanges prevents opening listeners"
+	sourceRangesMessage := "Unsupported source restriction in " + restriction
 	if restricted && !leaving {
 		r.warn(s, sourceRangesReason, sourceRangesMessage)
 	}
@@ -104,6 +105,16 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 	} else if err == nil {
 		r.metrics.pruneListeners(s, listenerFamilies(s, requested, b))
 	}
+	var parkErr error
+	if !leaving && !shutdown && requestErr != nil && len(s.Spec.IPFamilies) == 1 {
+		parkErr = r.parkRemoved(ctx, s, b)
+		if apierrors.IsConflict(parkErr) {
+			return ctrl.Result{}, parkErr
+		}
+		if parkErr != nil {
+			parkErr = errors.Join(errOwnership, parkErr)
+		}
+	}
 	if b == nil && (shutdown || leaving) && (err != nil || !leaving) {
 		// A damaged checkpoint cannot authorize writes. Only current-target
 		// reservations with the complete deployment and Service identity can.
@@ -116,6 +127,9 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 	if err != nil {
 		r.warn(s, "InvalidBinding", err.Error())
 		return ctrl.Result{}, errors.Join(errOwnership, err)
+	}
+	if b == nil && parkErr != nil {
+		return ctrl.Result{}, parkErr
 	}
 	if b == nil {
 		records := publicationRecords(s)
@@ -221,7 +235,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 			return ctrl.Result{}, errors.Join(errOwnership, blockingErr)
 		}
 		if recovery.changed {
-			return ctrl.Result{RequeueAfter: time.Millisecond}, recoveryErr
+			return ctrl.Result{RequeueAfter: time.Millisecond}, errors.Join(parkErr, recoveryErr)
 		}
 	}
 	if recovery.err == nil && run.inputReason != "OwnershipUnknown" {
@@ -235,7 +249,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 	if restricted {
 		run.inputReason, run.inputMessage = sourceRangesReason, sourceRangesMessage
 	}
-	if portErr != nil {
+	if portErr != nil && !restricted {
 		run.inputReason, run.inputMessage = "InvalidPorts", portErr.Error()
 	}
 	if b == nil && (run.request == nil || restricted || portErr != nil) {
@@ -244,7 +258,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 	if b == nil {
 		run.b = r.newBinding(s)
 	}
-	unrecordedErr := run.reconcileUnrecorded(ctx, shutdown)
+	unrecordedErr := errors.Join(parkErr, run.reconcileUnrecorded(ctx, shutdown))
 	run.prepareFamilies(!shutdown)
 	changed, err := run.saveBinding(ctx)
 	if err != nil || changed {

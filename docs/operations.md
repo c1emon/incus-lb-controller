@@ -16,6 +16,8 @@
 | 指定 namespace | 在[列表模式配置](../config/manager/config.yaml)填写 `services.watchNamespaces`，默认是 `[lb-test]`。每增加一个 namespace，复制一份 [lb-test 绑定](../config/rbac/restricted/binding.yaml)，修改 `metadata.namespace` 并加入安装清单。 | `config/default` |
 | 全集群 | 在[全集群配置](../config/cluster-wide/config.yaml)省略 `services.watchNamespaces` 或设置为 `[]`。ClusterRoleBinding 将应用权限授予所有现有和后续新建的 namespace。 | `config/cluster-wide` |
 
+升级前检查观察范围内使用本 class 的 Service 及其声明源。旧注解 `service.beta.kubernetes.io/load-balancer-source-ranges` 的任何非空值都会导致停转发。对于需要来源限制的入口，先在可验证来源地址的网络层落实访问控制，再决定是否移除注解和 spec 限制。不要为恢复可达性直接清除访问限制。核对 `ipFamilies` 与 VIP 注解，确认暂留入口按预期关闭，等待声明同步后再分配旧地址。回退前复核外部访问控制、地址族和遗留 LB，旧版本可能重新开放入口。
+
 旧字段 `services.watchNamespace` 会使新版启动失败。升级单 namespace 部署时先将其改为单元素列表，应用新版 RBAC 并滚动升级控制器。确认新版就绪后，可移除旧业务 namespace 中名为 `incus-lb-controller` 的 RoleBinding 和 Role。两种模式均使用一个控制器部署、一个 Lease、同一个 Incus 项目、网络和 VIP 地址范围。扩展范围时先授予新范围权限，再更新配置并滚动重启。
 
 ### Incus 客户端证书

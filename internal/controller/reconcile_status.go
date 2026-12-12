@@ -141,6 +141,13 @@ func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result,
 			}
 			continue
 		}
+		// A parked family keeps its commit record, but must not advertise
+		// an address that is no longer in the Service's actual families.
+		if p.request == nil && removedFromSpec(s, f) && p.acknowledged[f].IsValid() {
+			delete(p.published, f)
+			p.tracked[p.acknowledged[f]] = true
+			continue
+		}
 		if addr := p.published[f]; addr.IsValid() {
 			entry := corev1.LoadBalancerIngress{IP: addr.String(), IPMode: &proxy}
 			for _, old := range before.LoadBalancer.Ingress {

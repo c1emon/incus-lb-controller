@@ -91,7 +91,7 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 		want := p.request[f]
 		removed := p.request != nil && !want.IsValid()
 		// Recovery has already stopped removed families using every available hint.
-		if p.frozen[f] || publishedOnly && removed {
+		if p.frozen[f] || publishedOnly && removed || p.request == nil && removedFromSpec(p.s, f) {
 			continue
 		}
 		if publishedOnly {

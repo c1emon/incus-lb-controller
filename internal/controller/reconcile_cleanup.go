@@ -176,6 +176,12 @@ func (p *reconcilePass) disableForRecovery(ctx context.Context) error {
 	for _, entry := range p.s.Status.LoadBalancer.Ingress {
 		targets[ingressAddr(entry)] = true
 	}
+	for _, fb := range p.b.Families {
+		for _, addr := range fb.addresses() {
+			targets[addr] = true
+		}
+	}
+	p.addRequestHints(p.s, targets)
 	for addr := range targets {
 		if !p.allowedAddress(addr) {
 			continue

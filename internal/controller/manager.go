@@ -51,7 +51,7 @@ func (r *Reconciler) SetupWithManager(m ctrl.Manager) error {
 
 func (r *Reconciler) waitingVIPs(obj client.Object) []string {
 	s := obj.(*core.Service)
-	if !Managed(s, r.WatchNamespaces) || !s.DeletionTimestamp.IsZero() || len(s.Spec.LoadBalancerSourceRanges) > 0 || ValidatePorts(s) != nil {
+	if !Managed(s, r.WatchNamespaces) || !s.DeletionTimestamp.IsZero() || sourceRestriction(s) != "" || ValidatePorts(s) != nil {
 		return nil
 	}
 	requested, err := RequestedVIPs(s, r.Allowed)
