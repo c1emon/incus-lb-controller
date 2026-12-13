@@ -3,83 +3,20 @@ package controller
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/netip"
-	"strings"
-
-	"github.com/c1emon/incus-lb-controller/internal/incus"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
-
-func publicationLine(addr netip.Addr) string {
-	return fmt.Sprintf("Published %s VIP: %s", addressFamily(addr), addr)
-}
-
-// Only an exact per-family record from this controller's condition acknowledges
-// a candidate. Legacy status has no record and is reconciled against Incus again.
-func confirmedPublication(s *corev1.Service, addr netip.Addr) bool {
-	return addr.IsValid() && publicationRecords(s)[addressFamily(addr)] == addr
-}
-
-func publicationRecords(s *corev1.Service) map[corev1.IPFamily]netip.Addr {
-	condition := meta.FindStatusCondition(s.Status.Conditions, requestCondition)
-	if condition == nil {
-		return nil
-	}
-	header, records, found := strings.Cut(condition.Message, "\n")
-	if !found || !((condition.Status == metav1.ConditionTrue && condition.Reason == "Satisfied" && header == satisfiedMessage) ||
-		(condition.Status == metav1.ConditionFalse && condition.Reason == "RequestPending" && header == pendingMessage)) {
-		return nil
-	}
-	result := make(map[corev1.IPFamily]netip.Addr)
-	for line := range strings.SplitSeq(records, "\n") {
-		_, raw, ok := strings.Cut(line, ": ")
-		ip, err := netip.ParseAddr(raw)
-		if !ok || err != nil || ip.Is4In6() || ip.Zone() != "" || line != publicationLine(ip) {
-			return nil
-		}
-		family := addressFamily(ip)
-		if result[family].IsValid() {
-			return nil
-		}
-		result[family] = ip
-	}
-	return result
-}
-
-func publicationOrder(s *corev1.Service) []corev1.IPFamily {
-	order := slices.Clone(s.Spec.IPFamilies)
-	for _, f := range []corev1.IPFamily{corev1.IPv4Protocol, corev1.IPv6Protocol} {
-		if !slices.Contains(order, f) {
-			order = append(order, f)
-		}
-	}
-	return order
-}
-
-func setRequestCondition(s *corev1.Service, order []corev1.IPFamily, records map[corev1.IPFamily]netip.Addr, ok bool) {
-	condition := metav1.Condition{Type: requestCondition, ObservedGeneration: s.Generation, Status: metav1.ConditionFalse, Reason: "RequestPending", Message: pendingMessage}
-	if ok {
-		condition.Status = metav1.ConditionTrue
-		condition.Reason = "Satisfied"
-		condition.Message = satisfiedMessage
-	}
-	for _, f := range order {
-		if addr := records[f]; addr.IsValid() {
-			condition.Message += "\n" + publicationLine(addr)
-		}
-	}
-	meta.SetStatusCondition(&s.Status.Conditions, condition)
-}
 
 // Keep uncertain and third-party status intact during inventory recovery. A
 // definitive point lookup can still withdraw our own publication independently.
@@ -139,6 +76,13 @@ func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result,
 					p.tracked[addr] = true
 				}
 			}
+			continue
+		}
+		// A parked family keeps its commit record, but must not advertise
+		// an address that is no longer in the Service's actual families.
+		if p.action(f) == parkFamily && p.acknowledged[f].IsValid() {
+			delete(p.published, f)
+			p.tracked[p.acknowledged[f]] = true
 			continue
 		}
 		if addr := p.published[f]; addr.IsValid() {

@@ -248,12 +248,27 @@ const (
 	requireReservation reservationReadMode = true  // A confirmed absence fails the requested operation.
 )
 
-func (c *Client) readReservation(server sdk.InstanceServer, res Reservation, mode reservationReadMode) (*api.NetworkLoadBalancer, string, error) {
+// Inventory and DELETE only require identity. Defer rule decoding until
+// comparison so a malformed listener cannot mask the owner of a reservation.
+type lbIdentity struct {
+	ListenAddress string        `json:"listen_address"`
+	Config        api.ConfigMap `json:"config"`
+}
+
+type reservationSnapshot struct {
+	lbIdentity
+	Description string          `json:"description"`
+	Ports       json.RawMessage `json:"ports"`
+	Backends    json.RawMessage `json:"backends"`
+}
+
+func (c *Client) readReservation(server sdk.InstanceServer, res Reservation, mode reservationReadMode) (*reservationSnapshot, string, error) {
 	uid, vip := res.Owner.UID, res.VIP
 	if uid == "" || !vip.IsValid() || vip.Is4In6() || vip.Zone() != "" {
 		return nil, "", errors.New("invalid VIP or Service UID")
 	}
-	lb, tag, err := server.GetNetworkLoadBalancer(c.network, vip.String())
+	path := api.NewURL().Path("1.0", "networks", c.network, "load-balancers", vip.String()).WithQuery("project", c.project)
+	resp, tag, err := server.RawQuery(http.MethodGet, path.String(), nil, "")
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
 		// Incus also hides inaccessible networks behind a 404. Check the
 		// parent again before releasing this reservation or its finalizer.
@@ -269,6 +284,11 @@ func (c *Client) readReservation(server sdk.InstanceServer, res Reservation, mod
 	if err != nil {
 		return nil, "", requestError("read load balancer", err)
 	}
+	lb := new(reservationSnapshot)
+	if resp.Type != api.SyncResponse || resp.StatusCode != int(api.Success) || json.Unmarshal(resp.Metadata, lb) != nil {
+		apiErrors.Inc()
+		return nil, "", errors.New("invalid Incus load balancer response")
+	}
 	listen, err := netip.ParseAddr(lb.ListenAddress)
 	if err != nil || listen != vip {
 		return nil, "", errors.New("unexpected Incus listen address")
@@ -282,7 +302,7 @@ func (c *Client) readReservation(server sdk.InstanceServer, res Reservation, mod
 	if lb.Config[familyKey] != family(vip) {
 		return nil, "", errors.New("inconsistent address family on owned load balancer")
 	}
-	current := reservationOwner(lb)
+	current := reservationOwner(lb.Config)
 	if res.AllowUnmarked {
 		_, deployment := lb.Config[deploymentKey]
 		_, namespace := lb.Config[namespaceKey]
@@ -361,7 +381,7 @@ func (c *Client) refreshObservation(ctx context.Context) {
 	}
 	c.scopedObservation = make(map[ServiceOwner][]netip.Addr)
 	for _, lb := range objects {
-		owner := reservationOwner(&lb)
+		owner := reservationOwner(lb.Config)
 		if owner.UID == "" {
 			continue
 		}
@@ -372,7 +392,7 @@ func (c *Client) refreshObservation(ctx context.Context) {
 	}
 }
 
-func (c *Client) listLoadBalancers(ctx context.Context) ([]api.NetworkLoadBalancer, error) {
+func (c *Client) listLoadBalancers(ctx context.Context) ([]lbIdentity, error) {
 	server := c.server.WithContext(ctx)
 	if _, err := c.target(server); err != nil {
 		return nil, err
@@ -385,7 +405,7 @@ func (c *Client) listLoadBalancers(ctx context.Context) ([]api.NetworkLoadBalanc
 	if err != nil {
 		return nil, requestError("list load balancers", err)
 	}
-	var objects []api.NetworkLoadBalancer
+	var objects []lbIdentity
 	if resp.Type != api.SyncResponse || resp.StatusCode != int(api.Success) || json.Unmarshal(resp.Metadata, &objects) != nil || objects == nil {
 		return nil, errors.New("invalid Incus load balancer inventory")
 	}
@@ -496,7 +516,13 @@ func (c *Client) updateReservation(ctx context.Context, res Reservation, rules R
 	return c.update(server, lb, etag, rules)
 }
 
-func (c *Client) update(server sdk.InstanceServer, lb *api.NetworkLoadBalancer, etag string, rules Rules) error {
+func (c *Client) update(server sdk.InstanceServer, snapshot *reservationSnapshot, etag string, rules Rules) error {
+	// Missing RawMessage fails decoding. Explicit null is a valid nil slice.
+	lb := api.NetworkLoadBalancerPut{Config: snapshot.Config, Description: snapshot.Description}
+	if json.Unmarshal(snapshot.Ports, &lb.Ports) != nil || json.Unmarshal(snapshot.Backends, &lb.Backends) != nil {
+		apiErrors.Inc()
+		return errors.New("missing or invalid Incus load balancer rules")
+	}
 	samePorts := slices.EqualFunc(lb.Ports, rules.Ports, func(a, b api.NetworkLoadBalancerPort) bool {
 		return a.Protocol == b.Protocol && a.Description == b.Description && a.ListenPort == b.ListenPort && slices.Equal(a.TargetBackend, b.TargetBackend)
 	})
@@ -506,16 +532,16 @@ func (c *Client) update(server sdk.InstanceServer, lb *api.NetworkLoadBalancer, 
 	if etag == "" {
 		return errors.New("missing Incus load balancer ETag")
 	}
-	put := lb.Writable()
+	put := lb
 	put.Ports, put.Backends = rules.Ports, rules.Backends
-	if err := server.UpdateNetworkLoadBalancer(c.network, lb.ListenAddress, put, etag); err != nil {
+	if err := server.UpdateNetworkLoadBalancer(c.network, snapshot.ListenAddress, put, etag); err != nil {
 		return requestError("update load balancer", err)
 	}
 	return nil
 }
 
-func reservationOwner(lb *api.NetworkLoadBalancer) ServiceOwner {
-	return ServiceOwner{DeploymentUID: lb.Config[deploymentKey], Namespace: lb.Config[namespaceKey], Name: lb.Config[nameKey], UID: lb.Config[uidKey]}
+func reservationOwner(config api.ConfigMap) ServiceOwner {
+	return ServiceOwner{DeploymentUID: config[deploymentKey], Namespace: config[namespaceKey], Name: config[nameKey], UID: config[uidKey]}
 }
 
 // Reservations returns only objects carrying the deployment's durable Service identity.
@@ -529,7 +555,7 @@ func (c *Client) Reservations(ctx context.Context, deploymentUID string) ([]Rese
 	}
 	var result []Reservation
 	for _, lb := range objects {
-		owner := reservationOwner(&lb)
+		owner := reservationOwner(lb.Config)
 		if owner.DeploymentUID != deploymentUID || owner.Namespace == "" || owner.UID == "" || owner.Name == "" {
 			continue
 		}

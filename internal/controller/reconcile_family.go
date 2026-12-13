@@ -12,34 +12,25 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func (p *reconcilePass) prepareFamilies(allowReservation bool) {
-	// Publication is a durable commit point even if the leader exited before
-	// rotating these slots. Record it before any operation can change ingress.
-	for f, fb := range p.b.Families {
+func (p *reconcilePass) prepareFamilies() {
+	records := publicationRecords(p.s)
+	for _, f := range []corev1.IPFamily{corev1.IPv4Protocol, corev1.IPv6Protocol} {
 		if p.frozen[f] {
 			continue
 		}
-		// A separate status writer may have cleared ingress since our commit.
-		// The publication record still identifies the chosen address. Ensure
-		// will verify current Incus ownership before republishing it.
-		if confirmedPublication(p.s, fb.Candidate) {
-			fb.promoteCandidate()
+		var want netip.Addr
+		if p.action(f) == reconcileFamily {
+			want = p.request[f]
 		}
-	}
-	if allowReservation {
-		for f, want := range p.request {
-			if p.frozen[f] {
+		fb := p.b.Families[f]
+		if fb == nil {
+			if !want.IsValid() {
 				continue
 			}
-			fb := p.b.Families[f]
-			if fb == nil {
-				fb = &familyBinding{}
-				p.b.Families[f] = fb
-			}
-			if want != fb.Current && !fb.Candidate.IsValid() && !fb.Retiring.IsValid() {
-				fb.reserve(p.s, want)
-			}
+			fb = new(familyBinding)
+			p.b.Families[f] = fb
 		}
+		*fb = fb.checkpoint(p.s, records[f], want)
 	}
 }
 
@@ -89,9 +80,10 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 	records := publicationRecords(p.s)
 	for f, fb := range p.b.Families {
 		want := p.request[f]
-		removed := p.request != nil && !want.IsValid()
+		action := p.action(f)
+		removed := action == releaseFamily
 		// Recovery has already stopped removed families using every available hint.
-		if p.frozen[f] || publishedOnly && removed {
+		if p.frozen[f] || publishedOnly && removed || action == parkFamily {
 			continue
 		}
 		if publishedOnly {
@@ -118,29 +110,16 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 			result = errors.Join(result, p.removeFamily(ctx, f, fb))
 			continue
 		}
-		// An invalid declaration cannot authorize an unpublished listener.
-		// Closing it requires ownership only, even if discovery failed.
-		if p.request == nil && fb.Candidate.IsValid() {
-			result = errors.Join(result, p.disableAddress(ctx, f, fb.Candidate))
+		// A discovery failure must not keep obsolete forwarding active.
+		decision := fb.decideSlot(want, p.blockCandidate[f])
+		if addr := decision.disable; addr.IsValid() {
+			result = errors.Join(result, p.disableAddress(ctx, f, addr))
 		}
-		// Retirement and cancellation depend only on recorded ownership. A
-		// failed discovery read must not keep obsolete forwarding active.
-		retired := fb.Retiring
-		superseded := fb.Candidate.IsValid() && want.IsValid() && want != fb.Candidate
-		if superseded {
-			retired = fb.Candidate
-		}
-		if retired.IsValid() {
-			if err := p.retire(ctx, f, retired); err != nil {
+		if addr := decision.retire; addr.IsValid() {
+			if err := p.retire(ctx, f, addr); err != nil {
 				result = errors.Join(result, err)
-			} else if superseded {
-				fb.Candidate = netip.Addr{}
-				fb.PreexistingIngress = false
-				if !fb.Current.IsValid() {
-					fb.reserve(p.s, want)
-				}
 			} else {
-				fb.Retiring = netip.Addr{}
+				fb.retired(addr, want, p.s)
 			}
 		}
 		address := fb.addresses()[0]
@@ -179,10 +158,10 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 		}
 		// A replacement for a superseded reservation is persisted by finish
 		// before the next pass can open it.
-		if !p.blockCandidate[f] && !retired.IsValid() && fb.Candidate.IsValid() && fb.Candidate == want {
+		if decision.ensure.IsValid() {
 			if err := p.ensure(ctx, f, fb.Candidate, rules, true); err != nil {
 				result = errors.Join(result, err)
-			} else if !fb.Current.IsValid() || len(rules.Ports) > 0 {
+			} else if fb.canPublishCandidate(len(rules.Ports) > 0) {
 				p.published[f] = fb.Candidate
 				p.tracked[fb.Candidate] = true
 				fb.PreexistingIngress = false

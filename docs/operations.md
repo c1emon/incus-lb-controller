@@ -16,6 +16,25 @@
 | 指定 namespace | 在[列表模式配置](../config/manager/config.yaml)填写 `services.watchNamespaces`，默认是 `[lb-test]`。每增加一个 namespace，复制一份 [lb-test 绑定](../config/rbac/restricted/binding.yaml)，修改 `metadata.namespace` 并加入安装清单。 | `config/default` |
 | 全集群 | 在[全集群配置](../config/cluster-wide/config.yaml)省略 `services.watchNamespaces` 或设置为 `[]`。ClusterRoleBinding 将应用权限授予所有现有和后续新建的 namespace。 | `config/cluster-wide` |
 
+### 升级前检查
+
+从 `v0.2.0` 升级到包含本次调谐变更的版本前，先检查受管 Service 及其声明源。以下只读命令依次列出 namespace、Service 名称、实际地址族、请求的 VIP、是否设置了 spec 来源限制、是否存在非空旧注解。使用指定 namespace 模式时，可将 `-A` 换成 `-n <namespace>`，逐个检查观察范围内的 namespace。
+
+```sh
+kubectl get services -A -o json | jq -r '
+  .items[]
+  | select(.spec.type == "LoadBalancer" and .spec.loadBalancerClass == "incus-lb-controller.io/ovn")
+  | [.metadata.namespace, .metadata.name, ((.spec.ipFamilies // []) | join(",")),
+     (.metadata.annotations["incus-lb-controller.io/vips"] // "-"),
+     ((.spec.loadBalancerSourceRanges | length) > 0),
+     ((.metadata.annotations["service.beta.kubernetes.io/load-balancer-source-ranges"] // "") != "")]
+  | @tsv'
+```
+
+- **检查两处来源限制**。即使 `spec.loadBalancerSourceRanges` 为空，旧注解的任何非空值也会导致新版停止转发。需要限制来源时，先在可验证来源地址的网络层落实访问控制，再决定是否移除两处限制。
+- **核对地址族**。若 `ipFamilies` 已缩减，先同步 VIP 注解，确认已移除族的 Incus LB 已释放后再分配旧地址。
+- **回退前复核外部访问控制、地址族和遗留 LB**。旧版本可能重新开放入口，尤其是仅通过旧注解声明来源限制的 Service。
+
 旧字段 `services.watchNamespace` 会使新版启动失败。升级单 namespace 部署时先将其改为单元素列表，应用新版 RBAC 并滚动升级控制器。确认新版就绪后，可移除旧业务 namespace 中名为 `incus-lb-controller` 的 RoleBinding 和 Role。两种模式均使用一个控制器部署、一个 Lease、同一个 Incus 项目、网络和 VIP 地址范围。扩展范围时先授予新范围权限，再更新配置并滚动重启。
 
 ### Incus 客户端证书
@@ -36,7 +55,13 @@ incus config trust add-certificate tls.crt --projects "$INCUS_PROJECT" --restric
 
 Kubernetes 事件用于定位地址冲突、端口错误、无可用后端和外部 API 错误。应用状态可查看 `status.loadBalancer.ingress` 及 `incus-lb-controller.io/IPRequestSatisfied`。在 Local 策略下某族失去所有合格后端时，该族地址继续保留，控制器清空该族监听及后端。
 
+换址时若 `services/status` 写入失败，ingress 和条件都可能停留在上次成功写入的值。检查控制器日志中的状态写入错误，核对新旧 VIP 的 Incus 监听、后端及实际连通性。恢复写权限后，等待控制器完成发布和旧入口清理。参见[现场接管记录](validation.md#2026-12-13-sea-调谐与恢复回归)。
+
 恢复旧绑定或删除 Service 时，尚未发布的候选 VIP 可能只存在于 Incus。正常调谐每分钟共享一次目标网络 LB 快照，以发现绑定和状态均已遗漏的入口。发现额外 VIP 后会重新读取归属，再执行清理。请保留控制器列出目标网络 LB 的权限。若 finalizer 等待归属确认，先恢复原有范围和读取权限，让控制器按 Service UID 重试。
+
+出现 `InventoryScanFailed` 或 `OwnershipUnknown` 时，检查目标网络及 LB 列表读取权限。清单不可用时控制器仍会核实绑定、已发布状态、共享 ingress 和请求中的已知地址。非法注解每族最多提供两个额外查询目标，只用于核实并关闭自有转发。超出上限或没有线索的地址须等待清单恢复。部分关闭成功不代表全部完成，请核对重试后的条件和实际预留。
+
+若看到 `missing or invalid Incus load balancer rules`，检查单址 GET 的同步响应和中间代理。规则比较要求 `ports` 和 `backends` 都存在，空数组和显式 null 均可表示空集合。缺字段或类型错误时控制器不覆盖规则，待正常读取恢复后重试。退出清理仍可依据完整身份删除并复核释放；无法确认归属或释放时保留 finalizer。
 
 如果绑定注解或 finalizer 丢失，而 Service 设置了来源网段限制或端口无效，控制器会按当前目标网络、允许的 CIDR、部署身份和 Service 身份重新核实预留，关闭匹配对象的监听。若报告 `OwnershipUnknown`，应检查 GitOps 或恢复流程是否覆盖了控制器维护的元数据。旧版本创建且缺少部署标记的 LB 需要根据原绑定核对归属。
 

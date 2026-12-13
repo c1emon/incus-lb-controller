@@ -82,12 +82,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 }
 
 func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (ctrl.Result, error) {
-	leaving := !s.DeletionTimestamp.IsZero() || !Managed(s, r.WatchNamespaces)
-	portErr := ValidatePorts(s)
-	restricted := len(s.Spec.LoadBalancerSourceRanges) > 0
-	shutdown := restricted || portErr != nil
+	input := classifyService(s, r.WatchNamespaces, r.Allowed)
+	leaving, shutdown := input.leaving, input.shutdown()
+	portErr, restriction := input.portErr, input.restriction
+	restricted := restriction != ""
 	const sourceRangesReason = "UnsupportedLoadBalancerSourceRanges"
-	const sourceRangesMessage = "spec.loadBalancerSourceRanges prevents opening listeners"
+	sourceRangesMessage := "Unsupported source restriction in " + restriction
 	if restricted && !leaving {
 		r.warn(s, sourceRangesReason, sourceRangesMessage)
 	}
@@ -98,11 +98,27 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 	if err == nil {
 		r.metrics.pruneCleanupSlots(client.ObjectKeyFromObject(s), string(s.UID), b)
 	}
-	requested, requestErr := RequestedVIPs(s, r.Allowed)
+	requested, requestErr := input.request, input.requestErr
 	if leaving || shutdown {
 		r.metrics.replaceListeners(s, nil)
 	} else if err == nil {
 		r.metrics.pruneListeners(s, listenerFamilies(s, requested, b))
+	}
+	store := r.storeFor(s, b)
+	var parkErr, listErr error
+	var owned []netip.Addr
+	parking := !shutdown && input.hasParkedFamily()
+	if parking {
+		owned, listErr = store.inventory(ctx)
+		park := newReconcilePass(r, store, s, b)
+		park.unrecorded = owned
+		parkErr = park.parkRemoved(ctx, listErr)
+		if apierrors.IsConflict(parkErr) {
+			return ctrl.Result{}, parkErr
+		}
+		if parkErr != nil {
+			parkErr = errors.Join(errOwnership, parkErr)
+		}
 	}
 	if b == nil && (shutdown || leaving) && (err != nil || !leaving) {
 		// A damaged checkpoint cannot authorize writes. Only current-target
@@ -119,6 +135,9 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 	}
 	if b == nil {
 		records := publicationRecords(s)
+		if len(records) == 0 && parkErr != nil {
+			return ctrl.Result{}, parkErr
+		}
 		for _, addr := range records {
 			if !r.allowedAddress(addr) {
 				return ctrl.Result{}, fmt.Errorf("%w: published VIP %s outside allowedVIPCIDRs", errOwnership, addr)
@@ -126,7 +145,13 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		}
 		if len(records) > 0 {
 			if !leaving {
-				return r.restoreUnboundPublications(ctx, s, records)
+				// A failed inventory for a parked family does not invalidate
+				// direct ownership checks for a surviving publication.
+				result, restoreErr := r.restoreUnboundPublications(ctx, s, records)
+				if parkErr != nil {
+					return ctrl.Result{}, errors.Join(parkErr, restoreErr)
+				}
+				return result, restoreErr
 			}
 			// Close any verified listener before withdrawing the last evidence.
 			// The collector will delete remaining reservations for the exited Service.
@@ -150,7 +175,6 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 	if s.UID == "" {
 		return ctrl.Result{}, errors.New("missing Service UID")
 	}
-	store := r.storeFor(s, b)
 	// Classify recorded slots before recovery starts verifying their ownership.
 	store.observeBoundCleanup(s, b, leaving, requested)
 	if leaving {
@@ -162,13 +186,19 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		store.observeBoundCleanup(s, b, false, requested)
 	}
 	run := newReconcilePass(r, store, s, b)
+	run.serviceInput = input
 	for _, addr := range recovery.lostPublications {
 		run.tracked[addr] = true
 		run.forgetPublication(addressFamily(addr), addr)
 	}
 	var recoveryErr error // Report the failed family after advancing a healthy sibling.
-	if run.needsFreshInventory(ctx, requested, shutdown || recovery.changed || recovery.err != nil) {
-		inventoryErr := run.discoverUnrecorded(run.store.inventory(ctx))
+	// Parking already required a fresh inventory. Use it for the surviving
+	// family too, even if the shared snapshot predates a candidate.
+	if run.needsFreshInventory(ctx, requested, parking || shutdown || recovery.changed || recovery.err != nil) {
+		if !parking {
+			owned, listErr = store.inventory(ctx)
+		}
+		inventoryErr := run.discoverUnrecorded(owned, listErr)
 		var blockingErr error
 		if inventoryErr == nil && recovery.err == nil {
 			b.InventoryPending = len(run.unrecorded) != 0
@@ -176,7 +206,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 			familyErr := recovery.err
 			advanceHealthy := false
 			for _, f := range []corev1.IPFamily{corev1.IPv4Protocol, corev1.IPv6Protocol} {
-				if requested != nil && !requested[f].IsValid() {
+				if input.action(f) == releaseFamily {
 					// A removed family has no switch to reconstruct.
 					familyErr = errors.Join(familyErr, run.cleanupRemovedFamily(ctx, f, inventoryErr == nil))
 					continue
@@ -200,14 +230,16 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		}
 		if (blockingErr != nil || recovery.changed) && shutdown {
 			blockingErr = errors.Join(blockingErr, run.disableForRecovery(ctx))
+			if input.hasParkedFamily() && checkpointErr == nil {
+				blockingErr = errors.Join(blockingErr, run.withdrawParked(ctx))
+			}
 		} else if inventoryErr != nil {
-			run.request = requested
 			run.frozen = recovery.frozen
 			for _, addr := range run.unrecorded {
 				// An out-of-scope object can invalidate an otherwise readable
 				// inventory. Keep verified in-scope extras reserved and closed.
 				f := addressFamily(addr)
-				if !recovery.frozen[f] && !confirmedPublication(s, addr) {
+				if input.action(f) != parkFamily && !recovery.frozen[f] && !confirmedPublication(s, addr) {
 					blockingErr = errors.Join(blockingErr, run.disableAddress(ctx, f, addr))
 				}
 			}
@@ -218,16 +250,15 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		}
 		if blockingErr != nil {
 			r.warn(s, "BindingRecoveryFailed", blockingErr.Error())
-			return ctrl.Result{}, errors.Join(errOwnership, blockingErr)
+			return ctrl.Result{}, errors.Join(errOwnership, blockingErr, parkErr)
 		}
 		if recovery.changed {
-			return ctrl.Result{RequeueAfter: time.Millisecond}, recoveryErr
+			return ctrl.Result{RequeueAfter: time.Millisecond}, errors.Join(parkErr, recoveryErr)
 		}
 	}
 	if recovery.err == nil && run.inputReason != "OwnershipUnknown" {
 		defer r.metrics.observedCleanup(s)
 	}
-	run.request = requested
 	if requestErr != nil {
 		run.inputReason, run.inputMessage = "InvalidVIPRequest", requestErr.Error()
 		r.warn(s, "InvalidVIPRequest", requestErr.Error())
@@ -235,17 +266,17 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 	if restricted {
 		run.inputReason, run.inputMessage = sourceRangesReason, sourceRangesMessage
 	}
-	if portErr != nil {
+	if portErr != nil && !restricted {
 		run.inputReason, run.inputMessage = "InvalidPorts", portErr.Error()
 	}
-	if b == nil && (run.request == nil || restricted || portErr != nil) {
+	if b == nil && (run.request == nil || shutdown) {
 		return run.finish(ctx, nil)
 	}
 	if b == nil {
 		run.b = r.newBinding(s)
 	}
-	unrecordedErr := run.reconcileUnrecorded(ctx, shutdown)
-	run.prepareFamilies(!shutdown)
+	unrecordedErr := errors.Join(parkErr, run.reconcileUnrecorded(ctx, shutdown))
+	run.prepareFamilies()
 	changed, err := run.saveBinding(ctx)
 	if err != nil || changed {
 		if shutdown {
@@ -255,7 +286,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 		}
 		return ctrl.Result{RequeueAfter: time.Millisecond}, errors.Join(err, unrecordedErr, recoveryErr)
 	}
-	if restricted || portErr != nil {
+	if shutdown {
 		return run.finish(ctx, errors.Join(unrecordedErr, run.disable(ctx)))
 	}
 	return run.finish(ctx, errors.Join(recoveryErr, unrecordedErr, run.reconcileFamilies(ctx, false)))
@@ -263,10 +294,10 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 
 type reconcilePass struct {
 	*Reconciler
-	store                     serviceStore
-	s                         *corev1.Service
-	b                         *binding
-	request                   map[corev1.IPFamily]netip.Addr
+	store serviceStore
+	s     *corev1.Service
+	b     *binding
+	serviceInput
 	tracked                   map[netip.Addr]bool
 	published                 map[corev1.IPFamily]netip.Addr
 	acknowledged              map[corev1.IPFamily]netip.Addr
