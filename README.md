@@ -35,7 +35,9 @@ For both policies, an ingress node must match the configured labels, be Ready an
 
 ### 1. Prepare the environment
 
-This example uses the published `v0.1.1` image. To install another published version, change `RELEASE_TAG` below. The commands clone the matching deployment files and print the image reference for step 2.
+This example uses the published `v0.2.0` image. To install another published version, change `RELEASE_TAG` below. The commands clone the matching deployment files and print the image reference for step 2.
+
+> **Upgrading from v0.2.0?** Read the [upgrade checks](docs/operations.md#升级前检查) before deploying the code on `main`. It adds handling for the legacy source-range annotation and for address families removed from a Service. The `v0.2.0` image predates these changes.
 
 ```sh
 RELEASE_TAG=v0.1.1
@@ -111,6 +113,12 @@ Run `kubectl -n lb-test get service web --watch` and wait for your VIP to appear
 
 To remove the example, run `kubectl -n lb-test delete service web` while the controller is running so it can release the Incus load balancer. Then run `kubectl -n lb-test delete deployment web`.
 
+## Changing a live Service
+
+- **Moving a VIP.** Reserve the new address before changing `incus-lb-controller.io/vips`. The controller configures the new listener before writing Service status. If that write fails, both addresses can accept traffic while `EXTERNAL-IP` still shows only the old address. Check the Incus listeners and test both addresses before reusing the old one.
+- **Removing an address family.** Update `ipFamilyPolicy`, `ipFamilies` and the VIP annotation together. On `main`, if the annotation still lists the removed family, the controller closes its listeners and keeps its reservation until the declarations agree.
+- **Restricting clients.** The controller does not filter traffic by source CIDR. A nonempty `spec.loadBalancerSourceRanges` stops forwarding. On `main`, a nonempty `service.beta.kubernetes.io/load-balancer-source-ranges` annotation has the same effect. Enforce any required access policy independently before clearing either setting.
+
 ## Development
 
 From the repository root, build a development image for your node's architecture.
@@ -121,9 +129,11 @@ docker build -t incus-lb-controller:dev .
 
 Load the image onto each node that can run the controller, or push it to your registry and set that image reference in the [Deployment](config/manager/deployment.yaml).
 
+Run `./hack/test-envtest.sh` for the full race-enabled test suite. See [local test prerequisites](docs/validation.md#本地验证与现场验收) for the Kubernetes API server and etcd binaries.
+
 ## Further reading
 
-- [Roadmap](docs/roadmap.md) covers release distribution and multi-network support.
+- [Roadmap](docs/roadmap.md) covers completed milestones and plans for multi-network support.
 - [Service examples and troubleshooting (中文)](docs/services.md) covers dual stack, Local traffic policy, VIP changes and status conditions.
 - [Deployment and operations (中文)](docs/operations.md) covers authentication, RBAC, configuration changes, [per-Pod metrics](docs/operations.md#抓取控制器指标), recovery and downgrade.
 - [Testing and field validation (中文)](docs/validation.md) describes the local test suite and links to results from a dual-stack K3s deployment.

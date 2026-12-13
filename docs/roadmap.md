@@ -2,7 +2,13 @@
 
 One controller deployment can serve selected application namespaces or the entire Kubernetes cluster on one Incus OVN network. All watched Services share the configured VIP ranges.
 
-## Completed milestone — controller image publication
+## Completed milestones
+
+### Service reconciliation after v0.2.0
+
+The controller checks source restrictions in both the Service spec and the legacy annotation. It closes listeners for a removed address family while the VIP annotation catches up, recovers known VIPs after binding loss and checks Incus rule data before reporting a listener closed. The published `v0.2.0` image predates these changes. See the [design](../openspec/changes/archive/2026-12-13-harden-service-reconciliation/design.md) and [field results](validation.md#2026-12-13-sea-调谐与恢复回归).
+
+### Controller image publication
 
 GitHub Actions tested `v0.1.1` and published a single GHCR image tag for `linux/amd64` and `linux/arm64`. On the sea cluster, an amd64 node pulled the image with an empty controller image cache, and the controller reached Ready using the restricted manifests from the same tag. [Release verification](../openspec/changes/archive/2026-12-04-publish-controller-image/tasks.md#workflow-follow-up)
 
@@ -16,7 +22,7 @@ GitHub Actions tested `v0.1.1` and published a single GHCR image tag for `linux/
 ## Demand-driven features
 
 - **Automatic VIP allocation.** Add network-scoped pools when application teams need self-service allocation. Preserve explicit VIP requests. Verify exclusive allocation under concurrent requests, stable assignments across restarts and reuse after cleanup.
-- **Source CIDR restrictions.** Prioritize `loadBalancerSourceRanges` when a workload requires per-Service access control. First identify where the original client address is visible and the policy can be enforced. Verify allowed and denied traffic for each supported address family before relying on the feature.
+- **Source CIDR filtering.** Today a source restriction stops forwarding for the whole Service. If a workload needs selective access, first identify where the original client address is visible and the policy can be enforced. Verify allowed and denied traffic for each supported address family before relying on the feature.
 
 ## Operational boundary
 

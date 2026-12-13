@@ -16,7 +16,24 @@
 | 指定 namespace | 在[列表模式配置](../config/manager/config.yaml)填写 `services.watchNamespaces`，默认是 `[lb-test]`。每增加一个 namespace，复制一份 [lb-test 绑定](../config/rbac/restricted/binding.yaml)，修改 `metadata.namespace` 并加入安装清单。 | `config/default` |
 | 全集群 | 在[全集群配置](../config/cluster-wide/config.yaml)省略 `services.watchNamespaces` 或设置为 `[]`。ClusterRoleBinding 将应用权限授予所有现有和后续新建的 namespace。 | `config/cluster-wide` |
 
-升级前检查观察范围内使用本 class 的 Service 及其声明源。旧注解 `service.beta.kubernetes.io/load-balancer-source-ranges` 的任何非空值都会导致停转发。对于需要来源限制的入口，先在可验证来源地址的网络层落实访问控制，再决定是否移除注解和 spec 限制。不要为恢复可达性直接清除访问限制。核对 `ipFamilies` 与 VIP 注解，确认暂留入口按预期关闭，等待声明同步后再分配旧地址。回退前复核外部访问控制、地址族和遗留 LB，旧版本可能重新开放入口。
+### 升级前检查
+
+从 `v0.2.0` 升级到包含本次调谐变更的版本前，先检查受管 Service 及其声明源。以下只读命令依次列出 namespace、Service 名称、实际地址族、请求的 VIP、是否设置了 spec 来源限制、是否存在非空旧注解。使用指定 namespace 模式时，可将 `-A` 换成 `-n <namespace>`，逐个检查观察范围内的 namespace。
+
+```sh
+kubectl get services -A -o json | jq -r '
+  .items[]
+  | select(.spec.type == "LoadBalancer" and .spec.loadBalancerClass == "incus-lb-controller.io/ovn")
+  | [.metadata.namespace, .metadata.name, ((.spec.ipFamilies // []) | join(",")),
+     (.metadata.annotations["incus-lb-controller.io/vips"] // "-"),
+     ((.spec.loadBalancerSourceRanges | length) > 0),
+     ((.metadata.annotations["service.beta.kubernetes.io/load-balancer-source-ranges"] // "") != "")]
+  | @tsv'
+```
+
+- **检查两处来源限制**。即使 `spec.loadBalancerSourceRanges` 为空，旧注解的任何非空值也会导致新版停止转发。需要限制来源时，先在可验证来源地址的网络层落实访问控制，再决定是否移除两处限制。
+- **核对地址族**。若 `ipFamilies` 已缩减，先同步 VIP 注解，确认已移除族的 Incus LB 已释放后再分配旧地址。
+- **回退前复核外部访问控制、地址族和遗留 LB**。旧版本可能重新开放入口，尤其是仅通过旧注解声明来源限制的 Service。
 
 旧字段 `services.watchNamespace` 会使新版启动失败。升级单 namespace 部署时先将其改为单元素列表，应用新版 RBAC 并滚动升级控制器。确认新版就绪后，可移除旧业务 namespace 中名为 `incus-lb-controller` 的 RoleBinding 和 Role。两种模式均使用一个控制器部署、一个 Lease、同一个 Incus 项目、网络和 VIP 地址范围。扩展范围时先授予新范围权限，再更新配置并滚动重启。
 
@@ -37,6 +54,8 @@ incus config trust add-certificate tls.crt --projects "$INCUS_PROJECT" --restric
 收窄业务 namespace、VIP CIDR，或切换 Incus 项目、网络、服务器前，先在旧配置和权限下删除受影响的 Service，等其 finalizer 完成，确认新旧 VIP 的自有 LB 已清理，再调整配置并滚动重启。确认新配置就绪后，移除已退出 namespace 的应用 RoleBinding。由全集群切换到列表时先为保留的 namespace 建立 RoleBinding，再移除旧的应用 ClusterRoleBinding。仅执行 kubectl apply 不会删除旧授权。若已经误改，先恢复原配置、身份及权限并滚动重启，再继续清理。撤除部署时也应先清理 Service。管理员应在清理完成后再重新分配地址，Incus 按地址执行删除，归属读取与删除之间存在并发窗口。Kubernetes Lease 可协调副本接管，但旧副本已提交给 Incus 的请求仍可能执行；人工操作和其他地址分配器也须等待清理完成。
 
 Kubernetes 事件用于定位地址冲突、端口错误、无可用后端和外部 API 错误。应用状态可查看 `status.loadBalancer.ingress` 及 `incus-lb-controller.io/IPRequestSatisfied`。在 Local 策略下某族失去所有合格后端时，该族地址继续保留，控制器清空该族监听及后端。
+
+换址时若 `services/status` 写入失败，ingress 和条件都可能停留在上次成功写入的值。检查控制器日志中的状态写入错误，核对新旧 VIP 的 Incus 监听、后端及实际连通性。恢复写权限后，等待控制器完成发布和旧入口清理。参见[现场接管记录](validation.md#2026-12-13-sea-调谐与恢复回归)。
 
 恢复旧绑定或删除 Service 时，尚未发布的候选 VIP 可能只存在于 Incus。正常调谐每分钟共享一次目标网络 LB 快照，以发现绑定和状态均已遗漏的入口。发现额外 VIP 后会重新读取归属，再执行清理。请保留控制器列出目标网络 LB 的权限。若 finalizer 等待归属确认，先恢复原有范围和读取权限，让控制器按 Service UID 重试。
 
