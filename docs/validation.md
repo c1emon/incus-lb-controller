@@ -60,3 +60,19 @@
 12 轮均恢复。从发出解除限制的补丁到观察到两族监听恢复用时 0.97–2.73 秒，到完成路由及四个 LAN 探测用时 2.06–31.91 秒。最慢一轮的监听在 2.63 秒时已恢复，该轮未分别计时后续路由和四个探测。两个 leader 的 Incus API 错误计数均为 0，业务 namespace 无 IncusOperationFailed 事件。
 
 在 sea-worker-02 上另按上次顺序变更 EndpointSlice 和来源限制。部分监听阶段一次 IPv4 LAN 请求在 3 秒超时，保留现场后继续执行，随后 IPv4 返回 blue。最终解除来源限制后，路由检查用时 1.48 秒，两族各有 3 条有效路径，两个 VIP 的 8080 均返回 blue。此次未复现读取目标网络超时。同期 io 上仍有 129 条 vsock 关闭告警，无法据此推断上次 HTTP 请求超时的原因。
+
+## 2026-12-13 sea 调谐与恢复回归
+
+基于 [调谐加固变更](../openspec/changes/archive/2026-12-13-harden-service-reconciliation/tasks.md) 完成后的 `63d01f1`，在 sea K3s v1.36.6+k3s1 的两台 amd64 worker 上运行双副本。现场已有全局控制器。临时构建只替换了 class、VIP 和绑定注解、finalizer、两个状态条件的域名前缀，使用独立 Lease、受限 RBAC、独立测试 namespace 和 3 个空闲 VIP。未替换现网镜像，本次结果不覆盖原始发布镜像的升级过程。
+
+08:07–08:11（UTC+8）对 Local Service 采集 18 组快照。每组同时核对 Service、Incus LB、OPNsense 精确 BGP 路径和 LAN 到 TCP 8080 的新连接。A、B 表示两个 IPv4 VIP，另有一个 IPv6 VIP。下表的可达表示收到测试后端的特定回显，撤告表示对应前缀路径数为 0 且新连接在 2 秒内未成功。
+
+| 场景 | 现场结果 |
+| --- | --- |
+| 双栈与来源限制 | 初始两族各有 3 条路径并可达。分别单独设置 spec 来源限制与旧注解，两族均撤告，Incus 返回的 ports 和 backends 都为 null。两种限制并存后只清除一项仍保持关闭，重复调谐期间未观察到测试 LB 更新事件。清除全部限制后两族恢复。 |
+| 双栈缩减与恢复 | 保留双栈 VIP 注解，实际缩减为 IPv4，同时把 NodePort 从 31781 改到 31681。A 使用新端口且可达。IPv6 预留保留，监听清空，ingress 移除并撤告，条件报告 InvalidVIPRequest。恢复双栈后两族均使用 31681 并可达。 |
+| 换址与状态写入失败 | A → B 后 A 释放，B 和 IPv6 可达。仅撤销测试控制器对 services/status 的写权限，再申请 B → A。此时状态仍发布 B，绑定中 A 为候选，**A 和 B 均可达**。因此不能从 ingress 缺少某个 VIP 推断该地址已停止转发。 |
+| leader 接管 | 删除测试 leader 后添加旧来源限制注解。另一台 worker 接管时状态写入仍受阻，3 个入口均清空监听并撤告，状态仍保留旧值。恢复写权限后报告来源限制，解除限制后 A 与 IPv6 恢复，B 释放。 |
+| 删除与后台回收 | 正常删除释放两族 LB。同名新 Service 以新 UID 建立双栈入口。确认限制已关闭监听后，停止测试控制器，移除测试对象的绑定和清理 finalizer 再删除 Service。重启前两份空预留仍存在，重启后后台扫描将其回收。 |
+
+清场后 3 个测试 VIP 均无地址分配或精确路径。原有 4 个业务 Service 的双栈 ingress 保持不变，8 个 Incus LB 与基线一致，forward 数为 0。临时 namespace、集群级 RBAC、Incus 信任项和两台 worker 的候选镜像引用已清理。原控制器 2/2 就绪，6 个节点 Ready，双栈 API VIP 的 /readyz 均返回 ok。以上为分阶段采样，未测量接管期间的连续可达时间。残缺响应、清单超时与精确的状态写入冲突仍由本地测试覆盖。
