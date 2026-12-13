@@ -35,12 +35,12 @@ For both policies, an ingress node must match the configured labels, be Ready an
 
 ### 1. Prepare the environment
 
-This example uses the published `v0.2.0` image. To install another published version, change `RELEASE_TAG` below. The commands clone the matching deployment files and print the image reference for step 2.
+This example uses the [`v0.3.0` image](https://github.com/c1emon/incus-lb-controller/releases/tag/v0.3.0). To install another published version, change `RELEASE_TAG` below. The commands clone the matching deployment files and print the image reference for step 2.
 
-> **Upgrading from v0.2.0?** Read the [upgrade checks](docs/operations.md#升级前检查) before deploying the code on `main`. It adds handling for the legacy source-range annotation and for address families removed from a Service. The `v0.2.0` image predates these changes.
+> **Upgrading from v0.2.0?** Review the [upgrade checks](docs/operations.md#升级前检查) first. In `v0.3.0`, a nonempty legacy source-range annotation stops forwarding even if `spec.loadBalancerSourceRanges` is empty.
 
 ```sh
-RELEASE_TAG=v0.1.1
+RELEASE_TAG=v0.3.0
 git clone --branch "$RELEASE_TAG" --depth 1 https://github.com/c1emon/incus-lb-controller.git
 cd incus-lb-controller
 echo "ghcr.io/c1emon/incus-lb-controller:${RELEASE_TAG}"
@@ -116,8 +116,8 @@ To remove the example, run `kubectl -n lb-test delete service web` while the con
 ## Changing a live Service
 
 - **Moving a VIP.** Reserve the new address before changing `incus-lb-controller.io/vips`. The controller configures the new listener before writing Service status. If that write fails, both addresses can accept traffic while `EXTERNAL-IP` still shows only the old address. Check the Incus listeners and test both addresses before reusing the old one.
-- **Removing an address family.** Update `ipFamilyPolicy`, `ipFamilies` and the VIP annotation together. On `main`, if the annotation still lists the removed family, the controller closes its listeners and keeps its reservation until the declarations agree.
-- **Restricting clients.** The controller does not filter traffic by source CIDR. A nonempty `spec.loadBalancerSourceRanges` stops forwarding. On `main`, a nonempty `service.beta.kubernetes.io/load-balancer-source-ranges` annotation has the same effect. Enforce any required access policy independently before clearing either setting.
+- **Removing an address family.** Update `ipFamilyPolicy`, `ipFamilies` and the VIP annotation together. If the annotation still lists the removed family, the controller closes its listeners and keeps its reservation until the declarations agree.
+- **Restricting clients.** The controller does not filter traffic by source CIDR. A nonempty `spec.loadBalancerSourceRanges` or `service.beta.kubernetes.io/load-balancer-source-ranges` annotation stops forwarding. Enforce any required access policy independently before clearing either setting.
 
 ## Development
 

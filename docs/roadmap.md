@@ -4,9 +4,9 @@ One controller deployment can serve selected application namespaces or the entir
 
 ## Completed milestones
 
-### Service reconciliation after v0.2.0
+### Service reconciliation in v0.3.0
 
-The controller checks source restrictions in both the Service spec and the legacy annotation. It closes listeners for a removed address family while the VIP annotation catches up, recovers known VIPs after binding loss and checks Incus rule data before reporting a listener closed. The published `v0.2.0` image predates these changes. See the [design](../openspec/changes/archive/2026-12-13-harden-service-reconciliation/design.md) and [field results](validation.md#2026-12-13-sea-调谐与恢复回归).
+The [`v0.3.0` image](https://github.com/c1emon/incus-lb-controller/releases/tag/v0.3.0) checks source restrictions in both the Service spec and the legacy annotation. It closes listeners for a removed address family while the VIP annotation catches up, recovers known VIPs after binding loss and checks Incus rule data before reporting a listener closed. See the [design](../openspec/changes/archive/2026-12-13-harden-service-reconciliation/design.md) and [field results](validation.md#2026-12-13-sea-调谐与恢复回归).
 
 ### Controller image publication
 
