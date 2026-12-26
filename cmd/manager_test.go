@@ -46,15 +46,15 @@ type sharedLB struct {
 
 type replicaObject struct {
 	identity incus.ServiceOwner
-	owner    string
 	rules    incus.Rules
 }
 
 type replicaLB struct {
-	ready         <-chan struct{}
-	onBlockedRead func()
-	state         *sharedLB
-	replica       int
+	inventoryReady <-chan struct{}
+	ready          <-chan struct{}
+	onBlockedRead  func()
+	state          *sharedLB
+	replica        int
 }
 
 func (r replicaLB) Subnets(ctx context.Context) (map[bool]netip.Prefix, error) {
@@ -74,14 +74,22 @@ func (r replicaLB) OwnedVIPs(_ context.Context, uid string) ([]netip.Addr, error
 	defer r.state.Unlock()
 	var owned []netip.Addr
 	for addr, obj := range r.state.objects {
-		if obj.owner == uid {
+		if obj.identity.UID == uid {
 			owned = append(owned, addr)
 		}
 	}
 	return owned, nil
 }
 
-func (r replicaLB) Reservations(_ context.Context, deployment string) ([]incus.Reservation, error) {
+func (r replicaLB) Reservations(ctx context.Context, deployment string) ([]incus.Reservation, error) {
+	// Freeze the new leader before its first safety scan, not just the later backend read.
+	if r.inventoryReady != nil {
+		select {
+		case <-r.inventoryReady:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	r.state.Lock()
 	defer r.state.Unlock()
 	var result []incus.Reservation
@@ -118,8 +126,11 @@ func (r replicaLB) ReadVIP(_ context.Context, dep string, ip netip.Addr) (incus.
 	if !ok {
 		obj.identity.DeploymentUID = dep
 	}
+	if ok && (obj.identity.DeploymentUID == "" || obj.identity.UID == "" || obj.identity.Name == "" || obj.identity.Namespace == "") {
+		return incus.Snapshot{}, errors.New("incomplete replica identity")
+	}
 	if obj.identity.DeploymentUID != dep {
-		return incus.Snapshot{}, incus.ErrConflict
+		return incus.Snapshot{Reservation: incus.Reservation{VIP: ip, Owner: obj.identity}, Exists: true}, incus.ErrConflict
 	}
 	return incus.Snapshot{Reservation: incus.Reservation{VIP: ip, Owner: obj.identity}, Exists: ok, RulesKnown: ok, Rules: obj.rules}, nil
 }
@@ -144,7 +155,7 @@ func (r replicaLB) Commit(_ context.Context, old, next incus.Snapshot, _ string)
 	if !ok {
 		s.creates[a]++
 	}
-	s.objects[a] = replicaObject{identity: next.Owner, owner: next.Owner.UID, rules: next.Rules}
+	s.objects[a] = replicaObject{identity: next.Owner, rules: next.Rules}
 	return nil
 }
 
@@ -291,6 +302,7 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 		Endpoints:   []discovery.Endpoint{{NodeName: new("worker-a"), Addresses: []string{"10.8.0.2"}}},
 	}
 	must(api.Create(ctx, ep))
+	inventoryReady := make(chan struct{})
 	standbyReady := make(chan struct{})
 	standbyReading := make(chan struct{})
 	state := &sharedLB{objects: map[netip.Addr]replicaObject{}, creates: map[netip.Addr]int{}}
@@ -314,6 +326,7 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 		}
 		store := replicaLB{state: state, replica: id}
 		if id == 1 && reassigned {
+			store.inventoryReady = inventoryReady
 			store.ready = standbyReady
 			store.onBlockedRead = sync.OnceFunc(func() { close(standbyReading) })
 		}
@@ -447,9 +460,10 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 	var foreign replicaObject
 	if reassigned {
 		state.Lock()
-		foreign = replicaObject{owner: "another-service", rules: state.objects[next].rules}
+		foreign = replicaObject{identity: incus.ServiceOwner{DeploymentUID: "other-controller", Namespace: "other", Name: "successor", UID: "another-service"}, rules: state.objects[next].rules}
 		state.objects[old] = foreign
 		state.Unlock()
+		close(inventoryReady)
 		select {
 		case <-standbyReading:
 		case <-time.After(15 * time.Second):
@@ -508,7 +522,7 @@ func verifyTimedDriftRepair(t *testing.T, api client.Client, svc *core.Service, 
 	time.Sleep(2 * time.Second)
 	state.Lock()
 	desired := state.objects[vip]
-	state.objects[vip] = replicaObject{owner: desired.owner, identity: desired.identity}
+	state.objects[vip] = replicaObject{identity: desired.identity}
 	state.Unlock()
 	if len(desired.rules.Backends) == 0 || len(desired.rules.Ports) == 0 {
 		t.Fatal("expected working listener before injecting drift")

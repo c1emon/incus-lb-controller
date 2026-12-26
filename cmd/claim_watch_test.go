@@ -53,7 +53,7 @@ func (w watchLB) Commit(ctx context.Context, old, next incus.Snapshot, _ string)
 		w.marks[next.VIP] = slices.Clone(next.Claims)
 	}
 	if next.Exists {
-		w.state.objects[next.VIP] = replicaObject{identity: next.Owner, owner: next.Owner.UID, rules: next.Rules}
+		w.state.objects[next.VIP] = replicaObject{identity: next.Owner, rules: next.Rules}
 	} else {
 		delete(w.state.objects, next.VIP)
 	}
@@ -153,7 +153,7 @@ func TestIndependentClaimWatch(t *testing.T) {
 		Backends: []api.NetworkLoadBalancerBackend{{Name: "old", TargetAddress: "10.42.0.10", TargetPort: "30001"}},
 	}
 	state := &sharedLB{
-		objects: map[netip.Addr]replicaObject{vip: {identity: owner, owner: owner.UID, rules: rules}},
+		objects: map[netip.Addr]replicaObject{vip: {identity: owner, rules: rules}},
 		creates: map[netip.Addr]int{},
 	}
 	store := watchLB{replicaLB{state: state}, make(chan incus.Snapshot, 32), nil, nil}

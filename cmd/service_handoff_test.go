@@ -64,7 +64,7 @@ func verifyServiceHandoff(t *testing.T, api client.Client, state *sharedLB, owne
 	waitPublished(waiter)
 	state.Lock()
 	defer state.Unlock()
-	if state.objects[vip].owner != string(waiter.UID) || state.creates[vip] != 2 {
-		t.Fatalf("VIP %s: got owner %q and %d allocations, want owner %q and 2 allocations", vip, state.objects[vip].owner, state.creates[vip], waiter.UID)
+	if state.objects[vip].identity.UID != string(waiter.UID) || state.creates[vip] != 2 {
+		t.Fatalf("VIP %s: got owner %q and %d allocations, want owner %q and 2 allocations", vip, state.objects[vip].identity.UID, state.creates[vip], waiter.UID)
 	}
 }

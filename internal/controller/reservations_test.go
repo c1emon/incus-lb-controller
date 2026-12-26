@@ -14,40 +14,80 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// Simulate a synchronous request whose daemon work outlives the caller.
-type delayedReservationStore struct {
+type listedReservations struct {
 	*testLBStore
-	pending incus.Reservation
-	listed  []incus.Reservation
+	listed []incus.Reservation
 }
 
-func (m *delayedReservationStore) Commit(ctx context.Context, old, n incus.Snapshot, uid string) error {
-	if !old.Exists && n.Exists {
-		m.pending = n.Reservation
-		return context.DeadlineExceeded
-	}
-	return m.testLBStore.Commit(ctx, old, n, uid)
-}
-func (m *delayedReservationStore) commit() {
-	o := m.pending.Owner
-	m.lbs[m.pending.VIP] = storedLB{uid: o.UID, namespace: o.Namespace, name: o.Name, deploymentUID: o.DeploymentUID}
-	m.listed = append(m.listed, m.pending)
-}
-func (m *delayedReservationStore) Reservations(context.Context, string) ([]incus.Reservation, error) {
+func (m *listedReservations) Reservations(context.Context, string) ([]incus.Reservation, error) {
 	return m.listed, nil
 }
 
 func TestDelayedReservationRecoveredAfterRestart(t *testing.T) {
+	f := newReconcileFixture(t)
+	f.r.WatchNamespaces = []string{f.req.Namespace, "team-b"}
+	f.steps(1)
+	m := &lostCreation{testLBStore: f.store}
+	f.r.Store = m
+	if err := f.step(); !errors.Is(err, incus.ErrUncertain) || !m.sent {
+		t.Fatalf("expected unresolved POST, got %v", err)
+	}
+	owner := f.r.serviceOwner(f.get())
+	if !m.pending.Exists || m.pending.Owner != owner || !incus.EqualRules(m.pending.Rules, incus.Rules{}) {
+		t.Fatal("POST must reserve a closed VIP")
+	}
+	check := func() {
+		t.Helper()
+		s := f.get()
+		b, err := f.r.loadBinding(s)
+		if err != nil || b == nil || b.UnresolvedWrites[vipA] != "POST" || !slices.Contains(s.Finalizers, Finalizer) || hasIngress(s, vipA) {
+			t.Fatal("lost POST checkpoint or advertised unverified VIP", err)
+		}
+	}
+	check()
+	if err := f.k.Delete(f.ctx, f.get()); err != nil {
+		t.Fatal(err)
+	}
+	f.restart()
+	if !f.view().unresolved(vipA) || f.store.Unresolved(vipA) {
+		t.Fatal("expected durable evidence only")
+	}
+	waiter := secondNamespace(t, f, vipA)
+	waiter.steps(1)
+	for _, arrived := range []bool{false, true} {
+		if arrived {
+			// The daemon finally commits the exact request sent by the old leader.
+			old, err := f.store.ReadVIP(f.ctx, owner.DeploymentUID, vipA)
+			if err != nil || old.Exists {
+				t.Fatalf("expected absent VIP before late POST: %v", err)
+			}
+			if err = f.store.Commit(f.ctx, old, m.pending, ""); err != nil {
+				t.Fatal(err)
+			}
+			f.restart()
+			waiter.r, waiter.store = f.r, f.store
+		}
+		if err := f.step(); !errors.Is(err, incus.ErrUncertain) {
+			t.Fatalf("exit while POST unresolved: %v", err)
+		}
+		check()
+		if err := waiter.step(); !errors.Is(err, incus.ErrUncertain) || hasIngress(waiter.get(), vipA) {
+			t.Fatalf("unverified handoff: %v", err)
+		}
+		obj, exists := f.store.lbs[vipA]
+		if exists != arrived || exists && (obj.owner() != owner || !incus.EqualRules(obj.rules, incus.Rules{})) {
+			t.Fatal("unresolved VIP was modified")
+		}
+	}
+}
+
+// An orphan with no surviving dispute checkpoint is independently collectible.
+func TestOrphanReservationRecoveredAfterRestart(t *testing.T) {
 	for _, kind := range []string{"deleted", "recreated", "type exit", "other finalizer"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newReconcileFixture(t)
-			store := &delayedReservationStore{testLBStore: f.store}
-			f.r.Store = store
-			f.r.DeploymentUID = "deployment"
 			f.steps(1)
-			if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("create: %v", err)
-			}
+			owner := f.r.serviceOwner(f.get())
 			if kind == "other finalizer" {
 				f.edit(func(s *corev1.Service) { s.Finalizers = append(s.Finalizers, "example.net/wait") })
 			}
@@ -73,7 +113,7 @@ func TestDelayedReservationRecoveredAfterRestart(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			store.commit()
+			f.store.lbs[vipA] = storedLB{uid: owner.UID, name: owner.Name, namespace: owner.Namespace, deploymentUID: owner.DeploymentUID}
 			f.restart()
 			var notified bool
 			f.r.vipReleased = func(_ context.Context, exclude client.ObjectKey, addr netip.Addr) {
@@ -85,18 +125,18 @@ func TestDelayedReservationRecoveredAfterRestart(t *testing.T) {
 				if err := f.k.Status().Update(f.ctx, s); err != nil {
 					t.Fatal(err)
 				}
-				store.lbs[vipB] = storedLB{uid: store.pending.Owner.UID}
+				f.store.lbs[vipB] = storedLB{uid: owner.UID}
 			}
 			if err := f.view().collectReservations(f.ctx); err != nil {
 				t.Fatal(err)
 			}
 			if kind == "type exit" {
 				s := f.get()
-				if slices.Contains(s.Finalizers, Finalizer) || !hasIngress(s, vipA) || store.lbs[vipB].uid != store.pending.Owner.UID {
+				if slices.Contains(s.Finalizers, Finalizer) || !hasIngress(s, vipA) || f.store.lbs[vipB].uid != owner.UID {
 					t.Fatal("collector changed the surviving Service or its unlisted VIP")
 				}
 			}
-			if _, exists := store.lbs[vipA]; exists || !notified {
+			if _, exists := f.store.lbs[vipA]; exists || !notified {
 				t.Fatal("orphan reservation survived recovery")
 			}
 		})
@@ -110,7 +150,7 @@ func (failedOwnerReader) Get(context.Context, client.ObjectKey, client.Object, .
 }
 func TestReservationScopeAndUncertainRead(t *testing.T) {
 	f := newReconcileFixture(t)
-	store := &delayedReservationStore{testLBStore: f.store}
+	store := &listedReservations{testLBStore: f.store}
 	f.r.Store = store
 	f.r.DeploymentUID = "deployment"
 	owner := incus.ServiceOwner{DeploymentUID: "deployment", Namespace: "apps", Name: "deleted", UID: "old"}
@@ -174,7 +214,7 @@ func TestCollectorPreservesReservationReassignedSinceList(t *testing.T) {
 	current := f.store.lbs[vipA]
 	stale := current.owner()
 	stale.Namespace, stale.UID = "former-team", "former-uid"
-	f.r.Store = &delayedReservationStore{testLBStore: f.store, listed: []incus.Reservation{{Owner: stale, VIP: vipA}}}
+	f.r.Store = &listedReservations{testLBStore: f.store, listed: []incus.Reservation{{Owner: stale, VIP: vipA}}}
 	if err := f.view().collectReservations(f.ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -27,6 +27,8 @@ func secondNamespace(t *testing.T, first *reconcileFixture, secondVIP netip.Addr
 	t.Helper()
 	s := first.get()
 	s.Status = corev1.ServiceStatus{}
+	s.DeletionTimestamp = nil
+	s.DeletionGracePeriodSeconds = nil
 	s.Finalizers = nil
 	delete(s.Annotations, bindingKey)
 	s.Namespace, s.UID, s.ResourceVersion = "team-b", "second-uid", ""

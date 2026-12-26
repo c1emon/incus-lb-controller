@@ -133,7 +133,7 @@ func TestManagerNamespaceWatch(t *testing.T) {
 			defer state.Unlock()
 			obj := state.objects[netip.MustParseAddr(vip)]
 			bs := obj.rules.Backends
-			return len(ingress) == 1 && ingress[0].IP == vip && obj.owner == string(s.UID) && len(bs) == 1 && bs[0].TargetAddress == ip, nil
+			return len(ingress) == 1 && ingress[0].IP == vip && obj.identity.UID == string(s.UID) && len(bs) == 1 && bs[0].TargetAddress == ip, nil
 		})
 		if err != nil {
 			t.Fatalf("%s did not publish %s with backend %s: %v", client.ObjectKeyFromObject(s), vip, ip, err)

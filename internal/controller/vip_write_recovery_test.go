@@ -223,12 +223,14 @@ func TestNewDisputeCannotOverwriteOldAddress(t *testing.T) {
 
 type lostCreation struct {
 	*testLBStore
-	sent bool
+	pending incus.Snapshot
+	sent    bool
 }
 
 func (m *lostCreation) Commit(ctx context.Context, old, next incus.Snapshot, uid string) error {
 	if !old.Exists && old.VIP == vipA {
 		m.sent = true
+		m.pending = next.Clone()
 		return incus.ErrUncertain
 	}
 	return m.testLBStore.Commit(ctx, old, next, uid)

@@ -110,6 +110,8 @@ func TestCleanupCountsExitBeforeStatusWithdrawal(t *testing.T) {
 	}
 }
 
+// DELETE succeeded but its verification GET timed out. A lost DELETE
+// response would instead fence the address with ErrUncertain.
 type ambiguousRetirementStore struct {
 	*testLBStore
 	reassign bool

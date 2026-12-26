@@ -390,9 +390,8 @@ func TestAPICreateFailureOwnership(t *testing.T) {
 		post, readAfter, gets int
 		conflict, uncertain   bool
 	}{
-		{"forbidden", 403, 404, 2, false, false},
+		{"forbidden without post-write lookup", 403, 0, 2, false, false},
 		{"address occupied outside LB path", 409, 404, 3, true, false},
-		{"unreadable after rejection", 403, 503, 2, false, false},
 		{"unreadable after conflict", 409, 403, 3, true, false},
 		{"timeout can follow a write", 408, 0, 2, false, true},
 		{"server error can follow a write", 500, 0, 2, false, true},
@@ -406,8 +405,14 @@ func TestAPICreateFailureOwnership(t *testing.T) {
 			}
 			vip := netip.MustParseAddr("192.0.2.17")
 			err = c.ensureRules(t.Context(), Reservation{Owner: testOwner("owner"), VIP: vip}, Rules{})
-			if err == nil || !tc.conflict && !strings.Contains(err.Error(), fmt.Sprintf("POST: HTTP %d", tc.post)) || strings.Contains(err.Error(), "private") || errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) != tc.conflict || errors.Is(err, ErrUncertain) != tc.uncertain || c.Unresolved(vip) != tc.uncertain || tc.conflict && tc.readAfter == 403 && !strings.Contains(err.Error(), "HTTP 403") {
+			if err == nil || strings.Contains(err.Error(), "private") || errors.Is(err, ErrNotFound) {
 				t.Fatalf("unexpected create result: %v", err)
+			}
+			if !tc.conflict && !strings.Contains(err.Error(), fmt.Sprintf("POST: HTTP %d", tc.post)) || tc.readAfter == 403 && !strings.Contains(err.Error(), "HTTP 403") {
+				t.Fatalf("missing HTTP failure: %v", err)
+			}
+			if errors.Is(err, ErrConflict) != tc.conflict || errors.Is(err, ErrUncertain) != tc.uncertain || c.Unresolved(vip) != tc.uncertain {
+				t.Fatalf("unexpected POST classification: %v", err)
 			}
 			if f.posts != 1 || f.gets != tc.gets || f.puts != 0 || f.deletes != 0 {
 				t.Fatal("unexpected follow-up requests")
