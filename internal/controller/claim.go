@@ -128,6 +128,18 @@ func (r *Reconciler) allocated(ctx context.Context, c *claim, snap incus.Snapsho
 	if !confirmedPublication(&s, snap.VIP) || !snap.Exists || snap.Owner != r.serviceOwner(&s) {
 		return errors.New("allocation evidence incomplete")
 	}
+	if !snap.RulesKnown {
+		return errors.New("cannot verify allocation rules")
+	}
+	if len(snap.Rules.Ports) != 0 {
+		services, err := r.services(ctx)
+		if err != nil {
+			return err
+		}
+		if misdirected(c, snap, services) {
+			return errors.Join(errors.New("allocation forwards to another Service"), r.reduce(ctx, snap, nil))
+		}
+	}
 	return nil
 }
 func (r *Reconciler) claimFailure(ctx context.Context, c *claim, e error) error {

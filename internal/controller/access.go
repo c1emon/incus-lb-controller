@@ -105,6 +105,11 @@ func (r *Reconciler) access(ctx context.Context, snap incus.Snapshot, cs claimSe
 		if c == nil || !r.scope(c) || m.InvalidationPending != "" || c.Spec.Intent == "Release" || c.DeletionTimestamp != nil || address(c.Spec.VIP) != ip || c.Generation != m.Generation || c.Status.Result == "Unknown" || c.Status.Result == "Invalidated" {
 			return incus.ErrConflict
 		}
+		// A rebuilt marker cannot prove continuity. The Service key may
+		// run before the Claim key has reported the lost history.
+		if c.Spec.Intent == "Reserve" && (c.Status.Result == "" || history(c) == lost) {
+			return incus.ErrConflict
+		}
 		active = append(active, c.Spec.ServiceRef)
 	}
 	eligible := func(ref *v.ServiceReference) bool {
@@ -124,7 +129,7 @@ func (r *Reconciler) access(ctx context.Context, snap incus.Snapshot, cs claimSe
 		if address(c.Spec.VIP) != ip || !r.scope(c) {
 			continue
 		}
-		if c.Spec.Intent == "Release" || c.Spec.ReleasePolicy == "Explicit" && (c.DeletionTimestamp != nil || c.Status.Result == "Invalidated" || c.Status.Reason == "ReserveHistoryUnknown") {
+		if c.Spec.Intent == "Release" || c.Spec.ReleasePolicy == "Explicit" && (c.DeletionTimestamp != nil || c.Status.Result == "Invalidated" || history(c) != first) {
 			return incus.ErrConflict
 		}
 		if c.DeletionTimestamp != nil || c.Spec.RequireAllocated || !eligible(c.Spec.ServiceRef) {

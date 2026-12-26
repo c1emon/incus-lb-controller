@@ -140,3 +140,27 @@ func TestUnknownOperationBlocksHandoff(t *testing.T) {
 		})
 	}
 }
+
+func TestStopEvidenceAfterETagConflict(t *testing.T) {
+	c, f, vip, _ := activeLBForRetry(t)
+	ctx := t.Context()
+	f.object.Config[claimsKey] = `[{"uid":"a","generation":1}]`
+	f.staleTag = true
+	for attempt := 0; attempt < 2; attempt++ {
+		s, e := c.ReadVIP(ctx, "deployment", vip)
+		if e != nil || len(s.Rules.Ports) != 1 || s.Claims[0].InvalidationPending != "" {
+			t.Fatal("unexpected stop before commit", e)
+		}
+		n := s.Clone()
+		n.Rules = Rules{}
+		n.Claims[0].InvalidationPending = "Confirmed"
+		e = c.Commit(ctx, s, n, "")
+		if attempt == 0 && !errors.Is(e, ErrConflict) || attempt == 1 && e != nil {
+			t.Fatalf("attempt %d: %v", attempt, e)
+		}
+	}
+	got, e := c.ReadVIP(ctx, "deployment", vip)
+	if e != nil || !EqualRules(got.Rules, Rules{}) || got.Claims[0].InvalidationPending != "Confirmed" {
+		t.Fatal("lost stop evidence", e)
+	}
+}

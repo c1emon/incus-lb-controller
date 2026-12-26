@@ -68,6 +68,11 @@ func (r *Reconciler) applyService(ctx context.Context, s *core.Service, ip netip
 	if snap.Owner != r.serviceOwner(s) {
 		return incus.ErrConflict
 	}
+	// The prune PUT may have conflicted, or the rules may have drifted
+	// after prune. Never overwrite stale forwarding without its evidence.
+	if !incus.EqualRules(snap.Rules, retainedRules(s, snap.Rules)) {
+		return errors.Join(errors.New("stale forwarding, recheck before updating"), r.reduce(ctx, snap, s))
+	}
 	n := snap.Clone()
 	n.Rules = rules
 	return r.commit(ctx, snap, n, "")
@@ -143,6 +148,11 @@ func (r *Reconciler) reduce(ctx context.Context, snap incus.Snapshot, s *core.Se
 	keep := retainedRules(s, snap.Rules)
 	if incus.EqualRules(snap.Rules, keep) {
 		return nil
+	}
+	// An uncertain write permits a full stop only. Leave unrelated VIPs
+	// alone and preserve the owner and every outstanding protection.
+	if r.unresolved(snap.VIP) {
+		keep = incus.Rules{}
 	}
 	n := snap.Clone()
 	n.Rules = keep

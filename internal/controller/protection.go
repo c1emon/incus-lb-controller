@@ -168,8 +168,14 @@ func (r *Reconciler) recordStop(ctx context.Context, s incus.Snapshot, n *incus.
 	}
 	services, err := r.services(ctx)
 	for _, c := range r.claims {
-		if c.Spec.Intent == "Reserve" && history(c) == previous && address(c.Spec.VIP) == s.VIP && s.Index(string(c.UID)) < 0 && misdirected(c, s, services) && c.DeletionTimestamp == nil {
-			n.Claims = append(n.Claims, incus.Mark{UID: string(c.UID), Generation: c.Generation, InvalidationPending: "Confirmed"})
+		if c.Spec.Intent == "Reserve" && history(c) == previous && address(c.Spec.VIP) == s.VIP && s.Index(string(c.UID)) < 0 && misdirected(c, s, services) {
+			// Deletion can advance the observed generation without
+			// changing the original protection.
+			generation := c.Status.ObservedGeneration
+			if c.DeletionTimestamp != nil && generation == c.Generation && generation > 1 {
+				generation--
+			}
+			n.Claims = append(n.Claims, incus.Mark{UID: string(c.UID), Generation: generation, InvalidationPending: "Confirmed"})
 		}
 	}
 	for i, m := range s.Claims {
