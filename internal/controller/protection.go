@@ -281,22 +281,26 @@ func (r *Reconciler) recoverExplicit(ctx context.Context, c *claim) (bool, error
 	if r.unresolved(ip) {
 		return true, r.unknown(ctx, c, incus.ErrUncertain)
 	}
-	if st.Result == "Invalidated" && !sameRound(c) && st.RequestID != c.Spec.RequestID && st.ObservedGeneration+1 == c.Generation {
-		return true, r.report(ctx, c, receipt{}, "Pending", "CheckingRequest", "checking new Reserve")
+	renewing := st.Result == "Invalidated" && !sameRound(c) && st.RequestID != c.Spec.RequestID && st.ObservedGeneration+1 == c.Generation
+	if renewing && i >= 0 {
+		return true, r.report(ctx, c, st, "Pending", "CheckingRequest", "checking new Reserve")
 	}
-	if !knownInvalid && history(c) == first && !(st.Result == "" && i >= 0) {
+	// Restore the old hold before acknowledging a new round. A lost LB
+	// during a pending renewal must not turn this into a fresh allocation.
+	restoreHold := renewing || (i < 0 && sameRound(c) && history(c) == first && refers(c, ip) && c.Generation > 1)
+	if !restoreHold && !knownInvalid && history(c) == first && !(st.Result == "" && i >= 0) {
 		if c.DeletionTimestamp != nil {
 			return true, r.report(ctx, c, st, "Rejected", "Deleting", "waiting for Release")
 		}
 		return false, nil
 	}
-	if !knownInvalid && history(c) != previous {
+	if !restoreHold && !knownInvalid && history(c) != previous {
 		return true, r.report(ctx, c, st, "Unknown", lost, "cannot recover confirmation history")
 	}
 	if s.Exists && !s.RulesKnown {
 		return true, r.unknown(ctx, c, errors.New("rules not observable"))
 	}
-	if !s.Exists && !knownInvalid {
+	if !s.Exists && !knownInvalid && !restoreHold {
 		return true, r.invalid(ctx, c)
 	}
 	if s.Exists && len(s.Rules.Ports) > 0 {
@@ -305,7 +309,7 @@ func (r *Reconciler) recoverExplicit(ctx context.Context, c *claim) (bool, error
 			if e = r.reduce(ctx, s, nil); e != nil {
 				return true, r.unknown(ctx, c, e)
 			}
-			if i < 0 && issue == "Confirmed" {
+			if i < 0 && !restoreHold && issue == "Confirmed" {
 				return true, r.invalid(ctx, c)
 			}
 			return true, nil
@@ -313,6 +317,12 @@ func (r *Reconciler) recoverExplicit(ctx context.Context, c *claim) (bool, error
 		if err != nil {
 			return true, r.unknown(ctx, c, err)
 		}
+	}
+	if s.Owner.UID != "" && !ownerMatches(c, s.Owner) {
+		if restoreHold {
+			return true, incus.ErrConflict
+		}
+		return true, r.invalid(ctx, c)
 	}
 	if i < 0 {
 		// Do not mask an interruption for a sibling by immediately rebuilding.
@@ -323,9 +333,6 @@ func (r *Reconciler) recoverExplicit(ctx context.Context, c *claim) (bool, error
 				}
 			}
 		}
-		if s.Owner.UID != "" && !ownerMatches(c, s.Owner) {
-			return true, r.invalid(ctx, c)
-		}
 		if e = r.fresh(ctx, c); e != nil {
 			return true, e
 		}
@@ -334,7 +341,11 @@ func (r *Reconciler) recoverExplicit(ctx context.Context, c *claim) (bool, error
 		}
 		n := s.Clone()
 		n.Exists = true
-		n.Claims = append(n.Claims, incus.Mark{UID: uid, Generation: st.ObservedGeneration})
+		generation := st.ObservedGeneration
+		if restoreHold {
+			generation = c.Generation - 1
+		}
+		n.Claims = append(n.Claims, incus.Mark{UID: uid, Generation: generation})
 		return true, r.commit(ctx, s, n, "")
 	}
 	if knownInvalid {

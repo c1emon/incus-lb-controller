@@ -15,6 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -41,6 +42,7 @@ type Reconciler struct {
 	snapshots                  SnapshotStore
 	disputed                   map[netip.Addr]bool
 	pendingBindings            map[incus.Reservation]string // single worker, until the Service patch succeeds
+	pendingClaims              map[types.UID]claimWrite
 	Client                     client.Client
 	Reader                     client.Reader
 	Recorder                   events.EventRecorder

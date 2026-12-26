@@ -16,6 +16,11 @@ import (
 
 const unresolvedPrefix = "UnresolvedIncusWrite "
 
+type claimWrite struct {
+	ip netip.Addr
+	op string
+}
+
 func (r *Reconciler) unresolved(a netip.Addr) bool { return r.disputed[a] || r.snapshots.Unresolved(a) }
 
 // The worker rechecks durable evidence before relying on a newly empty
@@ -93,7 +98,15 @@ func (r *Reconciler) commit(ctx context.Context, old, next incus.Snapshot, uid s
 			result, reason = c.Status.Result, c.Status.Reason
 		}
 		msg := fmt.Sprintf("%s%s %s", unresolvedPrefix, a, operation)
-		e = errors.Join(e, r.report(ctx, c, c.Status, result, reason, msg))
+		err := r.report(ctx, c, c.Status, result, reason, msg)
+		if err != nil && c.Spec.ReleasePolicy == "OnDelete" {
+			// This address may have come from inventory alone. The spec
+			// and the three status slots can all change before retry.
+			if _, pending := r.pendingClaims[c.UID]; !pending {
+				r.pendingClaims[c.UID] = claimWrite{a, operation}
+			}
+		}
+		e = errors.Join(e, err)
 	}
 	return e
 }
@@ -101,7 +114,18 @@ func (r *Reconciler) commit(ctx context.Context, old, next incus.Snapshot, uid s
 // Ordinary deletion may never reach report again while a write is pending.
 // Retry the checkpoint even if the next inventory request failed.
 func (r *Reconciler) retryClaimCheckpoint(ctx context.Context, c *claim) error {
-	if c.Spec.ReleasePolicy != "OnDelete" || !slices.Contains(c.Finalizers, r.marker()) || strings.HasPrefix(c.Status.Message, unresolvedPrefix) {
+	if c.Spec.ReleasePolicy != "OnDelete" || !slices.Contains(c.Finalizers, r.marker()) {
+		return nil
+	}
+	if w, ok := r.pendingClaims[c.UID]; ok {
+		msg := fmt.Sprintf("%s%s %s", unresolvedPrefix, w.ip, w.op)
+		err := r.report(ctx, c, c.Status, "Unknown", "WriteUnresolved", msg)
+		if err == nil {
+			delete(r.pendingClaims, c.UID)
+		}
+		return errors.Join(incus.ErrUncertain, err)
+	}
+	if strings.HasPrefix(c.Status.Message, unresolvedPrefix) {
 		return nil
 	}
 	for _, raw := range []string{c.Status.CurrentVIP, c.Status.CandidateVIP, c.Status.RetiringVIP, c.Spec.VIP} {

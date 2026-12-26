@@ -134,6 +134,11 @@ func (r *Reconciler) allocated(ctx context.Context, c *claim, snap incus.Snapsho
 	if fb.Current != snap.VIP || fb.Retiring == snap.VIP {
 		return errRejected
 	}
+	if snap.Owner.UID == "" && snap.Index(string(c.UID)) >= 0 && refers(c, snap.VIP) {
+		// The old reservation is present but the original user's
+		// allocation still has to be restored and republished.
+		return errCandidate
+	}
 	if !confirmedPublication(&s, snap.VIP) || !snap.Exists || snap.Owner != r.serviceOwner(&s) {
 		return errors.New("allocation evidence incomplete")
 	}
@@ -253,7 +258,9 @@ func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
 		return r.claimFailure(ctx, c, incus.ErrUncertain)
 	}
 	i := snap.Index(uid)
-	established := refers(c, ip) && st.RequestID == c.Spec.RequestID
+	// Explicit confirmed requests are handled by recoverExplicit. A
+	// retained address during renewal is not confirmation of the new ID.
+	established := c.Spec.Intent == "" && refers(c, ip) && st.RequestID == c.Spec.RequestID
 	if !established {
 		if e := r.verifyFirst(ctx, c, snap); e != nil {
 			return r.claimFailure(ctx, c, e)

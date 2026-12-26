@@ -25,8 +25,14 @@ func (r *Reconciler) checkOthers(ctx context.Context, s incus.Snapshot, except s
 			continue
 		}
 		c := cs.uid(m.UID)
-		if c == nil || !r.scope(c) || m.InvalidationPending != "" || released(c) || !validProtectionGeneration(c, m.Generation) {
+		// Releasing one UID leaves sibling events intact. Only detaching
+		// the Service could erase the evidence needed to attribute them.
+		if c == nil || !r.scope(c) || released(c) || !validProtectionGeneration(c, m.Generation) {
 			return errors.New("unverified remaining protection")
+		}
+		if except == "" && (m.InvalidationPending != "" ||
+			c.Spec.Intent == "Reserve" && history(c) == previous && !ownerMatches(c, s.Owner)) {
+			return errors.New("unreported protection interruption")
 		}
 	}
 	for _, c := range cs {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	core "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"net/netip"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"slices"
@@ -21,11 +22,17 @@ func (r *Reconciler) view(ctx context.Context) (*Reconciler, error) {
 	if r.pendingBindings == nil {
 		r.pendingBindings = make(map[incus.Reservation]string)
 	}
+	if r.pendingClaims == nil {
+		r.pendingClaims = make(map[types.UID]claimWrite)
+	}
 	pass := *r
 	pass.snapshots = store
 	pass.disputed = map[netip.Addr]bool{}
 	for res := range r.pendingBindings {
 		pass.disputed[res.VIP] = true
+	}
+	for _, w := range r.pendingClaims {
+		pass.disputed[w.ip] = true
 	}
 	cs, e := r.listClaims(ctx)
 	if e != nil {
