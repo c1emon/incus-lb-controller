@@ -4,101 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	v "github.com/c1emon/incus-lb-controller/api/v1alpha1"
-	"github.com/c1emon/incus-lb-controller/internal/incus"
-	core "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"net/netip"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"slices"
 	"strings"
-	"time"
+
+	"github.com/c1emon/incus-lb-controller/internal/incus"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
-
-func (r *Reconciler) reconcileClaim(ctx context.Context, key client.ObjectKey) (ctrl.Result, error) {
-	var c claim
-	if err := r.Reader.Get(ctx, key, &c); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
-	}
-	if c.UID == "" || c.Generation < 1 {
-		return ctrl.Result{}, errors.New("missing Claim identity")
-	}
-	if !r.scope(&c) {
-		if slices.Contains(c.Finalizers, r.marker()) {
-			return ctrl.Result{}, r.report(ctx, &c, c.Status, "Rejected", "OutsideDeployment", "restore the original deployment scope")
-		}
-		return ctrl.Result{}, nil
-	}
-	if c.Spec.ReleasePolicy == "OnDelete" && len(c.Finalizers) == 0 {
-		if c.DeletionTimestamp != nil {
-			return ctrl.Result{}, nil
-		}
-		old := c.DeepCopy()
-		c.Finalizers = []string{r.marker()}
-		return ctrl.Result{RequeueAfter: time.Millisecond}, r.Client.Patch(ctx, &c, client.MergeFromWithOptions(old, client.MergeFromWithOptimisticLock{}))
-	}
-	return ctrl.Result{RequeueAfter: time.Minute}, r.reserve(ctx, &c)
-}
-
-type receipt = v.VIPReservationClaimStatus
-
-func (r *Reconciler) fresh(ctx context.Context, c *claim) error {
-	var live claim
-	if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(c), &live); err != nil {
-		return err
-	}
-	if live.UID != c.UID || live.ResourceVersion != c.ResourceVersion || live.Generation != c.Generation {
-		return errors.New("Claim changed, recompute")
-	}
-	return nil
-}
-func (r *Reconciler) report(ctx context.Context, c *claim, st receipt, result, reason, msg string) error {
-	// The initial checkpoint may have failed while Kubernetes was
-	// unreachable. Do not replace a known operation with a generic error
-	// once status writes recover.
-	if result == "Unknown" && r.snapshots != nil && !strings.HasPrefix(msg, unresolvedPrefix) {
-		ip := address(c.Spec.VIP)
-		if op := r.snapshots.UnresolvedOperation(ip); op != "" {
-			msg = fmt.Sprintf("%s%s %s", unresolvedPrefix, ip, op)
-		}
-	}
-	if strings.HasPrefix(c.Status.Message, unresolvedPrefix) && msg != c.Status.Message {
-		if result == "Invalidated" && sameRound(c) {
-			msg = c.Status.Message
-		} else {
-			return incus.ErrUncertain
-		}
-	}
-	st.ObservedGeneration = c.Generation
-	st.RequestID = c.Spec.RequestID
-	st.Result = result
-	st.Reason = reason
-	st.Message = msg
-	if st.Result != c.Status.Result || st.Reason != c.Status.Reason || st.RequestID != c.Status.RequestID || st.LastTransitionTime.IsZero() {
-		st.LastTransitionTime = meta.Now().Rfc3339Copy()
-	}
-	return r.persistStatus(ctx, c, st)
-}
-
-func (r *Reconciler) persistStatus(ctx context.Context, c *claim, st receipt) error {
-	if st == c.Status {
-		return nil
-	}
-	if e := r.fresh(ctx, c); e != nil {
-		return e
-	}
-	next := c.DeepCopy()
-	next.Status = st
-	if e := r.Client.Status().Update(ctx, next); e != nil {
-		var got claim
-		if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(c), &got); err != nil || got.UID != c.UID || got.Generation != c.Generation || got.Status != st {
-			return e
-		}
-	}
-	return nil
-}
 
 var errRejected = errors.New("allocation does not match")
 var errCandidate = errors.New("awaiting publication")
@@ -108,7 +22,7 @@ func (r *Reconciler) allocated(ctx context.Context, c *claim, snap incus.Snapsho
 	if ref == nil {
 		return errRejected
 	}
-	var s core.Service
+	var s corev1.Service
 	if e := r.Reader.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, &s); e != nil {
 		if apierrors.IsNotFound(e) {
 			return errRejected
@@ -119,7 +33,7 @@ func (r *Reconciler) allocated(ctx context.Context, c *claim, snap incus.Snapsho
 	if !matches(ref, &s) || s.DeletionTimestamp != nil || !Managed(&s, r.WatchNamespaces) || removedFromSpec(&s, f) {
 		return errRejected
 	}
-	if c.Spec.Protocol != "" && !slices.ContainsFunc(s.Spec.Ports, func(p core.ServicePort) bool {
+	if c.Spec.Protocol != "" && !slices.ContainsFunc(s.Spec.Ports, func(p corev1.ServicePort) bool {
 		return string(p.Protocol) == c.Spec.Protocol && p.Port == c.Spec.ServicePort
 	}) {
 		return errRejected
@@ -173,25 +87,7 @@ func (r *Reconciler) verifyFirst(ctx context.Context, c *claim, snap incus.Snaps
 	}
 	return nil
 }
-func (r *Reconciler) claimFailure(ctx context.Context, c *claim, e error) error {
-	result, reason := "Unknown", "VerificationFailed"
-	switch {
-	case errors.Is(e, errRejected):
-		result, reason = "Rejected", "AllocationMismatch"
-	case errors.Is(e, errCandidate):
-		result, reason = "Pending", "AwaitingPublication"
-	case errors.Is(e, incus.ErrConflict):
-		result, reason = "Pending", "VIPConflict"
-	}
-	if result == "Unknown" && c.Spec.ReleasePolicy == "Explicit" {
-		return r.unknown(ctx, c, e)
-	}
-	err := r.report(ctx, c, c.Status, result, reason, e.Error())
-	if result == "Unknown" {
-		return errors.Join(e, err)
-	}
-	return err
-}
+
 func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
 	if strings.HasPrefix(c.Status.Message, unresolvedPrefix) && c.Spec.Intent != "Reserve" {
 		if c.Spec.Intent == "Release" {
@@ -363,56 +259,12 @@ func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
 	return r.report(ctx, c, st, "Reserved", reason, msg)
 }
 
-// Until the switch commits, the previous VIP still needs its own mark.
-// ObservedGeneration may describe a new destination several edits later.
-func (r *Reconciler) protectPrevious(ctx context.Context, c *claim) (int64, error) {
-	ip := address(c.Status.CurrentVIP)
-	if !r.allowedAddress(ip) || ip.Is4() != address(c.Spec.VIP).Is4() || r.unresolved(ip) {
-		return 0, errors.New("unverified previous VIP")
-	}
-	snap, err := r.safeSnapshot(ctx, ip)
-	if e := r.beforeRepair(ctx, c, ip, snap, err); e != nil || err != nil {
-		return 0, errors.Join(e, err)
-	}
-	g := c.Status.CurrentVIPGeneration
-	uid := string(c.UID)
-	if i := snap.Index(uid); i >= 0 {
-		m := snap.Claims[i]
-		// A previous authorization change can reach Incus before its
-		// status write. Accept progress, never a rollback or this move.
-		if m.Generation < 1 || m.Generation < g || m.Generation >= c.Generation {
-			return 0, errors.New("inconsistent previous protection generation")
-		}
-		if m.InvalidationPending != "" {
-			return m.Generation, r.clearEvent(ctx, c, snap, i)
-		}
-		return m.Generation, nil
-	}
-	if g < 1 || g >= c.Generation {
-		return 0, errors.New("missing previous protection generation")
-	}
-	if err := r.fresh(ctx, c); err != nil {
-		return 0, err
-	}
-	next := snap.Clone()
-	next.Exists = true
-	next.Claims = append(next.Claims, incus.Mark{UID: uid, Generation: g})
-	if err := r.commit(ctx, snap, next, ""); err != nil {
-		return 0, err
-	}
-	return g, nil
-}
-
-func ownerMatches(c *claim, o incus.ServiceOwner) bool {
-	ref := c.Spec.ServiceRef
-	return ref != nil && ref.Name == o.Name && ref.Namespace == o.Namespace && (ref.UID == "" || string(ref.UID) == o.UID)
-}
 func (r *Reconciler) waitForSwitch(ctx context.Context, c *claim, ip netip.Addr) (bool, error) {
 	ref := c.Spec.ServiceRef
 	if ref == nil {
 		return false, nil
 	}
-	var s core.Service
+	var s corev1.Service
 	if e := r.Reader.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, &s); e != nil {
 		return false, client.IgnoreNotFound(e)
 	}

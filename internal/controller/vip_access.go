@@ -4,77 +4,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
+	"slices"
+
 	v "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
-	core "k8s.io/api/core/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"net/netip"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"slices"
 )
 
-type SnapshotStore interface {
-	ReadVIP(context.Context, string, netip.Addr) (incus.Snapshot, error)
-	Commit(context.Context, incus.Snapshot, incus.Snapshot, string) error
-	Unresolved(netip.Addr) bool
-	UnresolvedOperation(netip.Addr) string
-}
-
-var _ SnapshotStore = (*incus.Client)(nil)
-
-func (r *Reconciler) marker() string { return Finalizer + "-" + r.DeploymentUID }
-func (r *Reconciler) scope(c *claim) bool {
-	s := c.Spec
-	ip, e := netip.ParseAddr(s.VIP)
-	if e != nil || !r.allowedAddress(ip) || s.ServiceRef != nil && !r.WatchNamespaces.Contains(s.ServiceRef.Namespace) {
-		return false
-	}
-	if s.LoadBalancerClass != LoadBalancerClass && (s.LoadBalancerClass != "" || s.ReleasePolicy == "Explicit") {
-		return false
-	}
-	if s.ReleasePolicy == "Explicit" {
-		return s.Requester != "" && s.RequestID != "" && len(c.Finalizers) == 1
-	}
-	return len(c.Finalizers) == 0 && c.Status == (receipt{}) || len(c.Finalizers) == 1 && c.Finalizers[0] == r.marker()
-}
-func (cs claimSet) uid(uid string) *claim {
-	for _, c := range cs {
-		if string(c.UID) == uid {
-			return c
-		}
-	}
-	return nil
-}
-func address(raw string) netip.Addr { a, _ := netip.ParseAddr(raw); return a }
-func (c claimSet) forScope(r *Reconciler) claimSet {
-	out := claimSet{}
-	for name, x := range c {
-		if r.scope(x) {
-			out[name] = x
-		}
-	}
-	return out
-}
-func compatible(a, b *v.ServiceReference) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return a.Name == b.Name && a.Namespace == b.Namespace && (a.UID == "" || b.UID == "" || a.UID == b.UID)
-}
-func refers(c *claim, ip netip.Addr) bool {
-	return address(c.Status.CurrentVIP) == ip || address(c.Status.CandidateVIP) == ip || address(c.Status.RetiringVIP) == ip
-}
-func released(c *claim) bool {
-	return c.Spec.Intent == "Release" && c.Status.Result == "Released" && c.Status.RequestID == c.Spec.RequestID && c.Generation == c.Status.ObservedGeneration
-}
-func (r *Reconciler) services(ctx context.Context) ([]core.Service, error) {
+func (r *Reconciler) services(ctx context.Context) ([]corev1.Service, error) {
 	ns := []string(r.WatchNamespaces)
 	if len(ns) == 0 {
 		ns = []string{""}
 	}
-	var services []core.Service
+	var services []corev1.Service
 	for _, n := range ns {
-		var list core.ServiceList
+		var list corev1.ServiceList
 		if e := r.Reader.List(ctx, &list, client.InNamespace(n)); e != nil {
 			return nil, e
 		}
@@ -83,7 +30,7 @@ func (r *Reconciler) services(ctx context.Context) ([]core.Service, error) {
 	return services, nil
 }
 
-func (r *Reconciler) userEvidence(s *core.Service, ip netip.Addr) bool {
+func (r *Reconciler) userEvidence(s *corev1.Service, ip netip.Addr) bool {
 	if b, _ := r.loadBinding(s); b != nil {
 		if fb := b.Families[addressFamily(ip)]; fb != nil && fb.Current == ip {
 			return true
@@ -107,7 +54,7 @@ func (r *Reconciler) verifyNoUser(ctx context.Context, ip netip.Addr) error {
 
 // Check all eligible applicants together. An unresolved first allocation
 // request cannot exclude the Service whose allocation it needs to verify.
-func (r *Reconciler) access(ctx context.Context, snap incus.Snapshot, cs claimSet, svc *core.Service, target *claim) error {
+func (r *Reconciler) access(ctx context.Context, snap incus.Snapshot, cs claimSet, svc *corev1.Service, target *claim) error {
 	ip := snap.VIP
 	if r.unresolved(ip) {
 		return incus.ErrUncertain
@@ -219,7 +166,7 @@ func (r *Reconciler) access(ctx context.Context, snap incus.Snapshot, cs claimSe
 // A historical Current can now be a new, unpublished candidate at the
 // same IP. Without a matching publication it cannot inherit an exemption
 // from a transferred reservation solely because the Service UID matches.
-func (r *Reconciler) permitsPrevious(s *core.Service, snap incus.Snapshot, cs claimSet) bool {
+func (r *Reconciler) permitsPrevious(s *corev1.Service, snap incus.Snapshot, cs claimSet) bool {
 	records, sources := readPublications(s)
 	published := records[addressFamily(snap.VIP)]
 	for _, m := range snap.Claims {
@@ -242,7 +189,7 @@ func (r *Reconciler) permitsPrevious(s *core.Service, snap incus.Snapshot, cs cl
 	return true
 }
 
-func (r *Reconciler) authorize(ctx context.Context, s *core.Service, ip netip.Addr) (incus.Snapshot, error) {
+func (r *Reconciler) authorize(ctx context.Context, s *corev1.Service, ip netip.Addr) (incus.Snapshot, error) {
 	snap, e := r.safeSnapshot(ctx, ip)
 	if e != nil {
 		return snap, e
@@ -251,7 +198,7 @@ func (r *Reconciler) authorize(ctx context.Context, s *core.Service, ip netip.Ad
 	if e != nil {
 		return snap, e
 	}
-	var live core.Service
+	var live corev1.Service
 	if e = r.Reader.Get(ctx, client.ObjectKeyFromObject(s), &live); e != nil {
 		return snap, e
 	}

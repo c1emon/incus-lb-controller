@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/c1emon/incus-lb-controller/internal/incus"
-	core "k8s.io/api/core/v1"
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -58,6 +58,7 @@ func (r *Reconciler) recoverDisputes(ctx context.Context) error {
 	_, e = r.Store.Reservations(ctx, r.DeploymentUID)
 	return e
 }
+
 func (r *Reconciler) commit(ctx context.Context, old, next incus.Snapshot, uid string) error {
 	a := old.VIP
 	if r.unresolved(a) && (!next.Exists || !old.Exists || old.Owner != next.Owner || !incus.EqualRules(next.Rules, incus.Rules{}) || len(old.Claims) != len(next.Claims)) {
@@ -167,7 +168,7 @@ func (r *Reconciler) retryClaimCheckpoint(ctx context.Context, c *claim) error {
 }
 
 func (r *Reconciler) checkpointBinding(ctx context.Context, res incus.Reservation, op string) error {
-	var s core.Service
+	var s corev1.Service
 	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: res.Owner.Namespace, Name: res.Owner.Name}, &s); err != nil {
 		return err
 	}
