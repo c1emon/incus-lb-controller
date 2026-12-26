@@ -13,7 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func (r *Reconciler) applyService(ctx context.Context, s *corev1.Service, ip netip.Addr, rules incus.Rules, create bool) error {
+func (r *reconcileView) applyService(ctx context.Context, s *corev1.Service, ip netip.Addr, rules incus.Rules, create bool) error {
 	snap, e := r.authorize(ctx, s, ip)
 	if e != nil {
 		if b, _ := r.loadBinding(s); b != nil {
@@ -75,7 +75,7 @@ func (r *Reconciler) applyService(ctx context.Context, s *corev1.Service, ip net
 	return nil
 }
 
-func (r *Reconciler) closeVIP(ctx context.Context, owner incus.ServiceOwner, ip netip.Addr) error {
+func (r *reconcileView) closeVIP(ctx context.Context, owner incus.ServiceOwner, ip netip.Addr) error {
 	snap, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
 	if e != nil || snap.Owner != owner || !snap.Exists {
 		return e
@@ -120,7 +120,7 @@ func retainedRules(s *corev1.Service, rules incus.Rules) incus.Rules {
 	return keep
 }
 
-func (r *Reconciler) reduce(ctx context.Context, snap incus.Snapshot, s *corev1.Service) error {
+func (r *reconcileView) reduce(ctx context.Context, snap incus.Snapshot, s *corev1.Service) error {
 	if !snap.RulesKnown {
 		return errors.New("cannot verify forwarding rules")
 	}
@@ -148,7 +148,7 @@ func (r *Reconciler) reduce(ctx context.Context, snap incus.Snapshot, s *corev1.
 	return err
 }
 
-func (r *Reconciler) prune(ctx context.Context, s *corev1.Service) error {
+func (r *reconcileView) prune(ctx context.Context, s *corev1.Service) error {
 	if r.snapshots == nil {
 		return nil
 	}
@@ -186,7 +186,7 @@ func (r *Reconciler) prune(ctx context.Context, s *corev1.Service) error {
 
 // Called only after verifying the complete Incus owner. A failed Claim
 // LIST permits pruning Current, but cannot authorize a pending handoff.
-func (r *Reconciler) forwardingService(ctx context.Context, s *corev1.Service, b *binding, snap incus.Snapshot) *corev1.Service {
+func (r *reconcileView) forwardingService(ctx context.Context, s *corev1.Service, b *binding, snap incus.Snapshot) *corev1.Service {
 	in := r.classify(s)
 	f := addressFamily(snap.VIP)
 	if in.leaving {
@@ -223,7 +223,7 @@ func (r *Reconciler) forwardingService(ctx context.Context, s *corev1.Service, b
 	return s
 }
 
-func (r *Reconciler) shrink(ctx context.Context) error {
+func (r *reconcileView) shrink(ctx context.Context) error {
 	entries, e := r.Store.Reservations(ctx, r.DeploymentUID)
 	for _, o := range entries {
 		if !r.allowedAddress(o.VIP) || o.Owner.UID != "" && !r.WatchNamespaces.Contains(o.Owner.Namespace) {

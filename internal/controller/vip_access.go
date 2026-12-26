@@ -14,7 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func (r *Reconciler) services(ctx context.Context) ([]corev1.Service, error) {
+func (r *reconcileView) services(ctx context.Context) ([]corev1.Service, error) {
 	ns := []string(r.WatchNamespaces)
 	if len(ns) == 0 {
 		ns = []string{""}
@@ -30,7 +30,7 @@ func (r *Reconciler) services(ctx context.Context) ([]corev1.Service, error) {
 	return services, nil
 }
 
-func (r *Reconciler) userEvidence(s *corev1.Service, ip netip.Addr) bool {
+func (r *reconcileView) userEvidence(s *corev1.Service, ip netip.Addr) bool {
 	if b, _ := r.loadBinding(s); b != nil {
 		if fb := b.Families[addressFamily(ip)]; fb != nil && fb.Current == ip {
 			return true
@@ -39,7 +39,7 @@ func (r *Reconciler) userEvidence(s *corev1.Service, ip netip.Addr) bool {
 	return Managed(s, r.WatchNamespaces) && confirmedPublication(s, ip)
 }
 
-func (r *Reconciler) verifyNoUser(ctx context.Context, ip netip.Addr) error {
+func (r *reconcileView) verifyNoUser(ctx context.Context, ip netip.Addr) error {
 	services, err := r.services(ctx)
 	if err != nil {
 		return err
@@ -54,7 +54,7 @@ func (r *Reconciler) verifyNoUser(ctx context.Context, ip netip.Addr) error {
 
 // Check all eligible applicants together. An unresolved first allocation
 // request cannot exclude the Service whose allocation it needs to verify.
-func (r *Reconciler) access(ctx context.Context, snap incus.Snapshot, cs claimSet, svc *corev1.Service, target *claim) error {
+func (r *reconcileView) access(ctx context.Context, snap incus.Snapshot, cs claimSet, svc *corev1.Service, target *claim) error {
 	ip := snap.VIP
 	if r.unresolved(ip) {
 		return incus.ErrUncertain
@@ -130,7 +130,7 @@ func (r *Reconciler) access(ctx context.Context, snap incus.Snapshot, cs claimSe
 		if e != nil {
 			return e
 		}
-		scoped := cs.forScope(r)
+		scoped := cs.forScope(r.Reconciler)
 		for i := range services {
 			x := &services[i]
 			if svc != nil && x.UID != svc.UID {
@@ -166,7 +166,7 @@ func (r *Reconciler) access(ctx context.Context, snap incus.Snapshot, cs claimSe
 // A historical Current can now be a new, unpublished candidate at the
 // same IP. Without a matching publication it cannot inherit an exemption
 // from a transferred reservation solely because the Service UID matches.
-func (r *Reconciler) permitsPrevious(s *corev1.Service, snap incus.Snapshot, cs claimSet) bool {
+func (r *reconcileView) permitsPrevious(s *corev1.Service, snap incus.Snapshot, cs claimSet) bool {
 	records, sources := readPublications(s)
 	published := records[addressFamily(snap.VIP)]
 	for _, m := range snap.Claims {
@@ -189,7 +189,7 @@ func (r *Reconciler) permitsPrevious(s *corev1.Service, snap incus.Snapshot, cs 
 	return true
 }
 
-func (r *Reconciler) authorize(ctx context.Context, s *corev1.Service, ip netip.Addr) (incus.Snapshot, error) {
+func (r *reconcileView) authorize(ctx context.Context, s *corev1.Service, ip netip.Addr) (incus.Snapshot, error) {
 	snap, e := r.safeSnapshot(ctx, ip)
 	if e != nil {
 		return snap, e
@@ -234,7 +234,7 @@ func (r *Reconciler) authorize(ctx context.Context, s *corev1.Service, ip netip.
 		}
 		return snap, nil
 	}
-	scoped := cs.forScope(r)
+	scoped := cs.forScope(r.Reconciler)
 	req, _ := scoped.resolve(&live, r.Allowed)
 	if req[f] != ip {
 		return snap, incus.ErrConflict

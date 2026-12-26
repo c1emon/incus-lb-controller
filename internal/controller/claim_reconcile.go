@@ -10,7 +10,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func (r *Reconciler) reconcileClaim(ctx context.Context, key client.ObjectKey) (ctrl.Result, error) {
+func (r *reconcileView) reconcileClaim(ctx context.Context, key client.ObjectKey) (ctrl.Result, error) {
 	var c claim
 	if err := r.Reader.Get(ctx, key, &c); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)

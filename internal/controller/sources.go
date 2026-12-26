@@ -64,7 +64,7 @@ func (cs claimSet) resolve(s *core.Service, allowed []netip.Prefix) (map[core.IP
 	return out, problem
 }
 
-func (r *Reconciler) classify(s *core.Service) serviceInput {
+func (r *reconcileView) classify(s *core.Service) serviceInput {
 	in := classifyService(s, r.WatchNamespaces, r.Allowed)
 	if r.claims != nil {
 		in.request, in.requestErr = r.claims.resolve(s, r.Allowed)

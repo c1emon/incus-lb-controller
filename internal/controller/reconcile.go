@@ -18,17 +18,20 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+// leaderState lives for one manager leadership term. Only the worker
+// changes pending checkpoints. Watch callbacks use earlyReleases concurrently.
+type leaderState struct {
+	watch           cache.SharedIndexInformer
+	earlyReleases   *sync.Map
+	notify          func(context.Context, []string, client.ObjectKey)
+	pendingBindings map[incus.Reservation]string // single worker, until the Service patch succeeds
+	pendingClaims   map[types.UID]claimWrite
+	vipReleased     func(context.Context, client.ObjectKey, netip.Addr)
+}
+
+// Reconciler holds the deployment dependencies shared across queue items.
 type Reconciler struct {
-	watch                      cache.SharedIndexInformer
-	earlyReleases              *sync.Map
-	notify                     func(context.Context, []string, client.ObjectKey)
-	claims                     claimSet
-	incompleteView             bool
-	stopHints                  func(netip.Addr) claimSet
-	snapshots                  SnapshotStore
-	disputed                   map[netip.Addr]bool
-	pendingBindings            map[incus.Reservation]string // single worker, until the Service patch succeeds
-	pendingClaims              map[types.UID]claimWrite
+	leaderState
 	Client                     client.Client
 	Reader                     client.Reader
 	Recorder                   events.EventRecorder
@@ -40,7 +43,6 @@ type Reconciler struct {
 	Store                      LBStore
 	DriftInterval              time.Duration // Zero uses the one-minute drift check.
 	metrics                    *controllerMetrics
-	vipReleased                func(context.Context, client.ObjectKey, netip.Addr)
 }
 
 func (r *Reconciler) warn(s *corev1.Service, reason, message string) {
@@ -51,8 +53,8 @@ func (r *Reconciler) warn(s *corev1.Service, reason, message string) {
 
 // A direct Service read and resourceVersion-guarded writes prevent an older
 // request from publishing a candidate after an annotation or policy change.
-func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	r, viewErr := r.view(ctx)
+func (controller *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	r, viewErr := controller.view(ctx)
 	claimCtx := ctx
 	var hint *claim
 	if viewErr != nil {

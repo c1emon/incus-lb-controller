@@ -189,7 +189,7 @@ func TestUnboundShrinkOrdering(t *testing.T) {
 		}
 		f.r.vipReleased = observeRelease
 		collect := func() {
-			if err := f.r.collectReservations(f.ctx); err != nil {
+			if err := f.view().collectReservations(f.ctx); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -306,7 +306,7 @@ func TestUnboundLegacyRestrictionAndHints(t *testing.T) {
 	}
 	f.r.Store = f.store
 	f.store.disableFailure = netip.Addr{}
-	if err := f.r.collectReservations(f.ctx); err != nil {
+	if err := f.view().collectReservations(f.ctx); err != nil {
 		t.Fatal(err)
 	}
 	if lb, ok := f.store.lbs[vipA]; !ok || len(lb.rules.Ports) > 0 {
@@ -366,7 +366,7 @@ func TestCollectorClosesRequestedButUncommittedCandidate(t *testing.T) {
 	if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected former publication recovery to stall, got %v", err)
 	}
-	if err := f.r.collectReservations(f.ctx); err != nil {
+	if err := f.view().collectReservations(f.ctx); err != nil {
 		t.Fatal(err)
 	}
 	if lb, ok := f.store.lbs[vipB]; !ok || len(lb.rules.Ports)+len(lb.rules.Backends) != 0 {

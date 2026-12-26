@@ -221,6 +221,15 @@ func (f *reconcileFixture) edit(fn func(*corev1.Service)) {
 func (f *reconcileFixture) request(vip netip.Addr) {
 	f.edit(func(s *corev1.Service) { s.Annotations[VIP4Annotation] = vip.String() })
 }
+func (f *reconcileFixture) view() *reconcileView {
+	f.t.Helper()
+	v, err := f.r.view(f.ctx)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return v
+}
+
 func (f *reconcileFixture) step() error {
 	_, err := f.r.Reconcile(f.ctx, f.req)
 	return err

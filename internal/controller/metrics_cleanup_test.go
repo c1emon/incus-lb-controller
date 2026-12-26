@@ -36,7 +36,7 @@ func TestPendingCleanupAcrossRetirementAndOrphanRecovery(t *testing.T) {
 	f.store.lbs[vipC] = other
 	f.store.deleteFailure = vipC
 	for range 2 {
-		if err := f.r.collectReservations(f.ctx); !errors.Is(err, context.DeadlineExceeded) || m.count() != 2 || !m.cleanupEvidenceReady() {
+		if err := f.view().collectReservations(f.ctx); !errors.Is(err, context.DeadlineExceeded) || m.count() != 2 || !m.cleanupEvidenceReady() {
 			t.Fatalf("orphan retry: count=%d baseline=%t err=%v", m.count(), m.cleanupEvidenceReady(), err)
 		}
 	}
@@ -44,12 +44,12 @@ func TestPendingCleanupAcrossRetirementAndOrphanRecovery(t *testing.T) {
 	// absent from the scoped inventory. An incomplete identity stays unknown.
 	other.deploymentUID = ""
 	f.store.lbs[vipC] = other
-	if err := f.r.collectReservations(f.ctx); err == nil || m.count() != 2 {
+	if err := f.view().collectReservations(f.ctx); err == nil || m.count() != 2 {
 		t.Fatalf("ambiguous ownership: count=%d err=%v", m.count(), err)
 	}
 	other.uid = "foreign"
 	f.store.lbs[vipC] = other
-	if err := f.r.collectReservations(f.ctx); err != nil || m.count() != 1 {
+	if err := f.view().collectReservations(f.ctx); err != nil || m.count() != 1 {
 		t.Fatalf("after reassignment: count=%d err=%v", m.count(), err)
 	}
 	f.steps(2)
@@ -85,11 +85,11 @@ func TestCleanupUnknownOwnerDelaysScanBaseline(t *testing.T) {
 	f.r.metrics = m
 	f.store.lbs[vipC] = storedLB{deploymentUID: f.r.DeploymentUID, namespace: f.req.Namespace, name: "gone", uid: "old"}
 	f.r.Reader = failedOwnerReader{f.k}
-	if err := f.r.collectReservations(f.ctx); !errors.Is(err, context.DeadlineExceeded) || m.count() != 0 || m.cleanupEvidenceReady() {
+	if err := f.view().collectReservations(f.ctx); !errors.Is(err, context.DeadlineExceeded) || m.count() != 0 || m.cleanupEvidenceReady() {
 		t.Fatalf("unknown ownership published a baseline: count=%d err=%v", m.count(), err)
 	}
 	f.r.Reader = f.k
-	if err := f.r.collectReservations(f.ctx); err != nil || !m.cleanupEvidenceReady() || m.count() != 0 {
+	if err := f.view().collectReservations(f.ctx); err != nil || !m.cleanupEvidenceReady() || m.count() != 0 {
 		t.Fatalf("completed scan: count=%d err=%v", m.count(), err)
 	}
 }
@@ -174,7 +174,7 @@ func TestCleanupGaugeWhenLastInitialCandidateIsResolved(t *testing.T) {
 			}
 			scan := func() {
 				t.Helper()
-				if err := f.r.collectReservations(f.ctx); err != nil {
+				if err := f.view().collectReservations(f.ctx); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -222,7 +222,7 @@ func TestCleanupOfUnpublishedCandidate(t *testing.T) {
 		if err := f.r.startMetrics(f.ctx, func(client.ObjectKey) {}); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.r.collectReservations(f.ctx); err != nil {
+		if err := f.view().collectReservations(f.ctx); err != nil {
 			t.Fatal(err)
 		}
 		f.r.Store = unavailableRetirement{f.store, vipA}
@@ -350,7 +350,7 @@ func TestPendingCleanupClearedByDisableAfterAmbiguousDelete(t *testing.T) {
 		// If the previous owner actually reappears, a fresh inventory can
 		// establish the same pending address again.
 		f.store.lbs[vipA] = previous
-		if err := f.r.collectReservations(f.ctx); err != nil || f.r.metrics.count() != 1 {
+		if err := f.view().collectReservations(f.ctx); err != nil || f.r.metrics.count() != 1 {
 			t.Fatalf("after confirmed reappearance: count=%d err=%v", f.r.metrics.count(), err)
 		}
 		f.r.Store = f.store
@@ -389,7 +389,7 @@ func TestUnboundExitReportedUntilReleaseOrAdoption(t *testing.T) {
 		m := new(controllerMetrics)
 		f.r.metrics = m
 		f.steps(4)
-		if err := f.r.collectReservations(f.ctx); err != nil {
+		if err := f.view().collectReservations(f.ctx); err != nil {
 			t.Fatal(err)
 		}
 		bindingBeforeExit := f.get().Annotations[bindingKey]
@@ -409,7 +409,7 @@ func TestUnboundExitReportedUntilReleaseOrAdoption(t *testing.T) {
 			t.Fatal("expected retained disabled reservation")
 		}
 		f.store.deleteFailure = vipA
-		if err := f.r.collectReservations(f.ctx); (!damaged) != errors.Is(err, context.DeadlineExceeded) || m.count() != 1 {
+		if err := f.view().collectReservations(f.ctx); (!damaged) != errors.Is(err, context.DeadlineExceeded) || m.count() != 1 {
 			t.Fatalf("background retry (damage=%t): count=%d err=%v", damaged, m.count(), err)
 		}
 		if damaged {
@@ -420,7 +420,7 @@ func TestUnboundExitReportedUntilReleaseOrAdoption(t *testing.T) {
 			f.steps(1)
 		} else {
 			f.store.deleteFailure = netip.Addr{}
-			if err := f.r.collectReservations(f.ctx); err != nil {
+			if err := f.view().collectReservations(f.ctx); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -473,7 +473,7 @@ func TestGoneServiceReleasesRemainingCleanupState(t *testing.T) {
 		t.Fatal("disappearance discarded pending Incus work")
 	}
 	f.store.deleteFailure = netip.Addr{}
-	if err := f.r.collectReservations(f.ctx); err != nil {
+	if err := f.view().collectReservations(f.ctx); err != nil {
 		t.Fatal(err)
 	}
 	if len(m.targets) != 0 {

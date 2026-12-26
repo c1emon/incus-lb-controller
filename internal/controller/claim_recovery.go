@@ -13,7 +13,7 @@ import (
 
 // Until the switch commits, the previous VIP still needs its own mark.
 // ObservedGeneration may describe a new destination several edits later.
-func (r *Reconciler) protectPrevious(ctx context.Context, c *claim) (int64, error) {
+func (r *reconcileView) protectPrevious(ctx context.Context, c *claim) (int64, error) {
 	ip := address(c.Status.CurrentVIP)
 	if !r.allowedAddress(ip) || ip.Is4() != address(c.Spec.VIP).Is4() || r.unresolved(ip) {
 		return 0, errors.New("unverified previous VIP")
@@ -51,7 +51,7 @@ func (r *Reconciler) protectPrevious(ctx context.Context, c *claim) (int64, erro
 	return g, nil
 }
 
-func (r *Reconciler) clearEvent(ctx context.Context, c *claim, s incus.Snapshot, i int) error {
+func (r *reconcileView) clearEvent(ctx context.Context, c *claim, s incus.Snapshot, i int) error {
 	if e := r.fresh(ctx, c); e != nil {
 		return e
 	}
@@ -60,7 +60,7 @@ func (r *Reconciler) clearEvent(ctx context.Context, c *claim, s incus.Snapshot,
 	return r.commit(ctx, s, n, string(c.UID))
 }
 
-func (r *Reconciler) invalid(ctx context.Context, c *claim) error {
+func (r *reconcileView) invalid(ctx context.Context, c *claim) error {
 	return r.report(ctx, c, c.Status, "Invalidated", "ProtectionInterrupted", "a new Reserve request is required")
 }
 
@@ -72,7 +72,7 @@ func protectionGeneration(c *claim) int64 {
 	return generation
 }
 
-func (r *Reconciler) recoverExplicit(ctx context.Context, c *claim) (bool, error) {
+func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, error) {
 	ip := address(c.Spec.VIP)
 	st := c.Status
 	uid := string(c.UID)
@@ -206,7 +206,7 @@ func (r *Reconciler) recoverExplicit(ctx context.Context, c *claim) (bool, error
 // Report all demonstrable interruptions before any ordinary repair can
 // obscure the original disappearance. Successful siblings are idempotent.
 // Use the actual write precondition, never an earlier independent read.
-func (r *Reconciler) beforeRepair(ctx context.Context, c *claim, ip netip.Addr, s incus.Snapshot, e error) error {
+func (r *reconcileView) beforeRepair(ctx context.Context, c *claim, ip netip.Addr, s incus.Snapshot, e error) error {
 	var failures error
 	for _, x := range r.claims {
 		if x.UID == c.UID || x.Spec.Intent != "Reserve" || address(x.Spec.VIP) != ip || history(x) != previous {
@@ -226,7 +226,7 @@ func (r *Reconciler) beforeRepair(ctx context.Context, c *claim, ip netip.Addr, 
 	return failures
 }
 
-func (r *Reconciler) locations(ctx context.Context, c *claim) (map[netip.Addr]int64, error) {
+func (r *reconcileView) locations(ctx context.Context, c *claim) (map[netip.Addr]int64, error) {
 	uid := string(c.UID)
 	if index, ok := r.snapshots.(interface {
 		ClaimVIPs(context.Context, string, string) (map[netip.Addr]int64, error)
@@ -252,7 +252,7 @@ func (r *Reconciler) locations(ctx context.Context, c *claim) (map[netip.Addr]in
 
 // A second address can be a switch in progress, never permission to add
 // a third. Recover lost slot evidence before acting on a new generation.
-func (r *Reconciler) restoreLocations(ctx context.Context, c *claim) (bool, error) {
+func (r *reconcileView) restoreLocations(ctx context.Context, c *claim) (bool, error) {
 	known, e := r.locations(ctx, c)
 	if e != nil {
 		return false, e
@@ -293,7 +293,7 @@ func (r *Reconciler) restoreLocations(ctx context.Context, c *claim) (bool, erro
 
 // Before giving up a superseded destination, distinguish a completed move
 // from an abandoned unpublished listener and a disputed status commit.
-func (r *Reconciler) priorDestination(ctx context.Context, c *claim, ip netip.Addr) (int64, error) {
+func (r *reconcileView) priorDestination(ctx context.Context, c *claim, ip netip.Addr) (int64, error) {
 	snap, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
 	if errors.Is(e, incus.ErrConflict) && r.verifiedSuccessor(snap, c, ip) {
 		return 0, nil

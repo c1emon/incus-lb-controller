@@ -83,7 +83,7 @@ func TestDelayedReservationRecoveredAfterRestart(t *testing.T) {
 				}
 				store.lbs[vipB] = storedLB{uid: store.pending.Owner.UID}
 			}
-			if err := f.r.collectReservations(f.ctx); err != nil {
+			if err := f.view().collectReservations(f.ctx); err != nil {
 				t.Fatal(err)
 			}
 			if kind == "type exit" {
@@ -124,7 +124,7 @@ func TestReservationScopeAndUncertainRead(t *testing.T) {
 		store.listed = append(store.listed, res)
 		store.lbs[res.VIP] = storedLB{uid: owner.UID}
 	}
-	c := f.r
+	c := f.view()
 	if err := c.collectReservations(f.ctx); err != nil || len(store.lbs) != len(store.listed) {
 		t.Fatalf("out-of-scope cleanup: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestOrphanDeleteFailureStopsForwarding(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.store.deleteFailure = vipA
-	if err := f.r.collectReservations(f.ctx); !errors.Is(err, context.DeadlineExceeded) {
+	if err := f.view().collectReservations(f.ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("missing delete failure: %v", err)
 	}
 	obj, ok := f.store.lbs[vipA]
@@ -153,7 +153,7 @@ func TestOrphanDeleteFailureStopsForwarding(t *testing.T) {
 		t.Fatal("ambiguous orphan delete left forwarding active")
 	}
 	f.store.deleteFailure = netip.Addr{}
-	if err := f.r.collectReservations(f.ctx); err != nil {
+	if err := f.view().collectReservations(f.ctx); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := f.store.lbs[vipA]; ok {
@@ -169,7 +169,7 @@ func TestCollectorPreservesReservationReassignedSinceList(t *testing.T) {
 	stale := current.owner()
 	stale.Namespace, stale.UID = "former-team", "former-uid"
 	f.r.Store = &delayedReservationStore{testLBStore: f.store, listed: []incus.Reservation{{Owner: stale, VIP: vipA}}}
-	if err := f.r.collectReservations(f.ctx); err != nil {
+	if err := f.view().collectReservations(f.ctx); err != nil {
 		t.Fatal(err)
 	}
 	if remaining := f.store.lbs[vipA]; remaining.owner() != current.owner() || len(remaining.rules.Ports) == 0 {

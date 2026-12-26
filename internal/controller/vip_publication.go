@@ -9,7 +9,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-func (r *Reconciler) checkPublication(ctx context.Context, s *corev1.Service, records map[corev1.IPFamily]netip.Addr, expected map[corev1.IPFamily]incus.Rules) error {
+func (r *reconcileView) checkPublication(ctx context.Context, s *corev1.Service, records map[corev1.IPFamily]netip.Addr, expected map[corev1.IPFamily]incus.Rules) error {
 	if r.snapshots == nil {
 		return nil
 	}
@@ -35,7 +35,7 @@ func (r *Reconciler) checkPublication(ctx context.Context, s *corev1.Service, re
 
 // A committed status alone cannot promote a candidate across authorization
 // changes. The same test applies when part or all of the binding was lost.
-func (r *Reconciler) verifyRecovered(ctx context.Context, s *corev1.Service, ip netip.Addr) error {
+func (r *reconcileView) verifyRecovered(ctx context.Context, s *corev1.Service, ip netip.Addr) error {
 	if r.snapshots == nil {
 		return nil
 	}
@@ -82,7 +82,7 @@ func (r *Reconciler) verifyRecovered(ctx context.Context, s *corev1.Service, ip 
 var errDisputedPublication = errors.New("published candidate authorization disputed")
 var errLostPublication = errors.New("published candidate lost ownership")
 
-func (r *Reconciler) checkRecovered(ctx context.Context, s *corev1.Service, snap incus.Snapshot) error {
+func (r *reconcileView) checkRecovered(ctx context.Context, s *corev1.Service, snap incus.Snapshot) error {
 	cs, err := r.listClaims(ctx)
 	if err != nil {
 		return err

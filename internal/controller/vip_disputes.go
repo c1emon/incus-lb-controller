@@ -21,11 +21,13 @@ type claimWrite struct {
 	op string
 }
 
-func (r *Reconciler) unresolved(a netip.Addr) bool { return r.disputed[a] || r.snapshots.Unresolved(a) }
+func (r *reconcileView) unresolved(a netip.Addr) bool {
+	return r.disputed[a] || r.snapshots.Unresolved(a)
+}
 
 // The worker rechecks durable evidence before relying on a newly empty
 // address. A successful retry cannot fence a request already sent to OVN.
-func (r *Reconciler) recoverDisputes(ctx context.Context) error {
+func (r *reconcileView) recoverDisputes(ctx context.Context) error {
 	for _, c := range r.claims {
 		r.noteDispute(c)
 	}
@@ -59,7 +61,7 @@ func (r *Reconciler) recoverDisputes(ctx context.Context) error {
 	return e
 }
 
-func (r *Reconciler) commit(ctx context.Context, old, next incus.Snapshot, uid string) error {
+func (r *reconcileView) commit(ctx context.Context, old, next incus.Snapshot, uid string) error {
 	a := old.VIP
 	if r.unresolved(a) && (!next.Exists || !old.Exists || old.Owner != next.Owner || !incus.EqualRules(next.Rules, incus.Rules{}) || len(old.Claims) != len(next.Claims)) {
 		return incus.ErrUncertain
@@ -120,7 +122,7 @@ func (r *Reconciler) commit(ctx context.Context, old, next incus.Snapshot, uid s
 
 // The old receipt may still be needed to acknowledge a pending event.
 // Never stamp that invalidation with the renewing request's ID.
-func (r *Reconciler) recordInvalidatedWrite(ctx context.Context, c *claim, ip netip.Addr, op string) error {
+func (r *reconcileView) recordInvalidatedWrite(ctx context.Context, c *claim, ip netip.Addr, op string) error {
 	st := c.Status
 	st.Message = fmt.Sprintf("%s%s %s", unresolvedPrefix, ip, op)
 	return r.persistStatus(ctx, c, st)
@@ -128,7 +130,7 @@ func (r *Reconciler) recordInvalidatedWrite(ctx context.Context, c *claim, ip ne
 
 // Ordinary deletion may never reach report again while a write is pending.
 // Retry the checkpoint even if the next inventory request failed.
-func (r *Reconciler) retryClaimCheckpoint(ctx context.Context, c *claim) error {
+func (r *reconcileView) retryClaimCheckpoint(ctx context.Context, c *claim) error {
 	if c.Spec.ReleasePolicy == "Explicit" && !strings.HasPrefix(c.Status.Message, unresolvedPrefix) {
 		ip := address(c.Spec.VIP)
 		if op := r.snapshots.UnresolvedOperation(ip); op != "" {
@@ -167,7 +169,7 @@ func (r *Reconciler) retryClaimCheckpoint(ctx context.Context, c *claim) error {
 	return nil
 }
 
-func (r *Reconciler) checkpointBinding(ctx context.Context, res incus.Reservation, op string) error {
+func (r *reconcileView) checkpointBinding(ctx context.Context, res incus.Reservation, op string) error {
 	var s corev1.Service
 	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: res.Owner.Namespace, Name: res.Owner.Name}, &s); err != nil {
 		return err
@@ -197,7 +199,7 @@ func (r *Reconciler) checkpointBinding(ctx context.Context, res incus.Reservatio
 	return nil
 }
 
-func (r *Reconciler) noteDispute(c *claim) {
+func (r *reconcileView) noteDispute(c *claim) {
 	if strings.HasPrefix(c.Status.Message, unresolvedPrefix) {
 		ip, _, _ := strings.Cut(strings.TrimPrefix(c.Status.Message, unresolvedPrefix), " ")
 		if a := address(ip); r.allowedAddress(a) {

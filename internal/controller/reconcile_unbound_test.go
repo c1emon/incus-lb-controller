@@ -131,7 +131,7 @@ func TestUnsafeServiceWithoutBinding(t *testing.T) {
 			}
 			if damage == "both absent" {
 				store.lbs[vipA] = store.lbs[vipB]
-				if err := f.r.collectReservations(f.ctx); err != nil {
+				if err := f.view().collectReservations(f.ctx); err != nil {
 					t.Fatal(err)
 				}
 				if obj, ok := store.lbs[vipA]; !ok || len(obj.rules.Ports)+len(obj.rules.Backends) != 0 {
@@ -192,7 +192,7 @@ func TestRecoverConfirmedPublicationWithoutMetadata(t *testing.T) {
 			case "type exit":
 				f.steps(1)
 			default:
-				if err := f.r.collectReservations(f.ctx); err != nil {
+				if err := f.view().collectReservations(f.ctx); err != nil {
 					t.Fatal(err)
 				}
 				f.steps(1)

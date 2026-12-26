@@ -15,7 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (ctrl.Result, error) {
+func (r *reconcileView) reconcileService(ctx context.Context, s *corev1.Service) (ctrl.Result, error) {
 	input := r.classify(s)
 	leaving, shutdown := input.leaving, input.shutdown()
 	portErr, restriction := input.portErr, input.restriction

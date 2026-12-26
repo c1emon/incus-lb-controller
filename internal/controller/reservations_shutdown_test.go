@@ -55,7 +55,7 @@ func TestUnboundShutdownGuardedDisable(t *testing.T) {
 			}
 			store := &shutdownProbe{testLBStore: f.store, disableErr: tc.disableErr}
 			f.r.Store = store
-			found, err := f.r.disableUnboundReservations(f.ctx, s)
+			found, err := f.view().disableUnboundReservations(f.ctx, s)
 			if found != tc.wantFound || !errors.Is(err, tc.wantErr) {
 				t.Fatalf("got found=%v err=%v", found, err)
 			}

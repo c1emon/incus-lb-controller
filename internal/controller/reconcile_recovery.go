@@ -18,7 +18,7 @@ type bindingRecovery struct {
 	err              error
 }
 
-func (r *Reconciler) recoverBinding(ctx context.Context, store serviceStore, s *corev1.Service, b *binding) bindingRecovery {
+func (r *reconcileView) recoverBinding(ctx context.Context, store serviceStore, s *corev1.Service, b *binding) bindingRecovery {
 	var result bindingRecovery
 	if b == nil {
 		return result
@@ -62,7 +62,7 @@ type familyRecovery struct {
 // A Service may be restored with an older copy of its binding annotation.
 // Reconstruct missing published addresses only when Incus confirms this UID owns
 // them. A status entry alone is never permission to update or delete an LB.
-func (r *Reconciler) recoverPublishedFamily(ctx context.Context, store serviceStore, s *corev1.Service, b *binding, family corev1.IPFamily) (familyRecovery, error) {
+func (r *reconcileView) recoverPublishedFamily(ctx context.Context, store serviceStore, s *corev1.Service, b *binding, family corev1.IPFamily) (familyRecovery, error) {
 	var result familyRecovery
 	if fb := b.Families[family]; fb != nil {
 		if !fb.PreexistingIngress && hasIngress(s, fb.Current) && fb.externalCandidate(s) {

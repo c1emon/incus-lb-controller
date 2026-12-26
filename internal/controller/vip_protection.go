@@ -67,7 +67,7 @@ func forwardingIssue(c *claim, s incus.Snapshot, others []corev1.Service) string
 // A different NodePort must be stopped even if its recipient is unknown.
 // With a complete Service list and no other UID using it, a port change
 // alone does not establish an interruption.
-func (r *Reconciler) stopEvidence(c *claim, s incus.Snapshot, services []corev1.Service, listErr error) string {
+func (r *reconcileView) stopEvidence(c *claim, s incus.Snapshot, services []corev1.Service, listErr error) string {
 	issue := forwardingIssue(c, s, services)
 	if listErr != nil && issue != "Confirmed" {
 		for _, p := range s.Rules.Ports {
@@ -84,7 +84,7 @@ func (r *Reconciler) stopEvidence(c *claim, s incus.Snapshot, services []corev1.
 
 // A Claim can run before the Service key. Apply the same NodePort pruning
 // so that a removed TCP listener cannot take down an unrelated UDP port.
-func (r *Reconciler) stopAffected(ctx context.Context, c *claim, snap incus.Snapshot, services []corev1.Service) error {
+func (r *reconcileView) stopAffected(ctx context.Context, c *claim, snap incus.Snapshot, services []corev1.Service) error {
 	for i := range services {
 		s := &services[i]
 		if r.serviceOwner(s) != snap.Owner || !ownerMatches(c, snap.Owner) {
@@ -99,7 +99,7 @@ func (r *Reconciler) stopAffected(ctx context.Context, c *claim, snap incus.Snap
 }
 
 // Capture evidence in the same conditional update that stops forwarding.
-func (r *Reconciler) recordStop(ctx context.Context, s incus.Snapshot, n *incus.Snapshot) (direct []*claim) {
+func (r *reconcileView) recordStop(ctx context.Context, s incus.Snapshot, n *incus.Snapshot) (direct []*claim) {
 	if len(s.Rules.Ports) == 0 {
 		return nil
 	}

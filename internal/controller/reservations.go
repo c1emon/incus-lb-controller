@@ -13,7 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func (c *Reconciler) disableUnboundReservations(ctx context.Context, s *corev1.Service) (bool, error) {
+func (c *reconcileView) disableUnboundReservations(ctx context.Context, s *corev1.Service) (bool, error) {
 	leaving := !s.DeletionTimestamp.IsZero() || !Managed(s, c.WatchNamespaces)
 	owner := c.serviceOwner(s)
 	if owner.DeploymentUID == "" || owner.Namespace == "" || owner.Name == "" || owner.UID == "" {
@@ -52,7 +52,7 @@ func (c *Reconciler) disableUnboundReservations(ctx context.Context, s *corev1.S
 	return found, err
 }
 
-func (c *Reconciler) collectReservations(ctx context.Context) error {
+func (c *reconcileView) collectReservations(ctx context.Context) error {
 	if c.DeploymentUID == "" {
 		return errors.New("missing deployment scope")
 	}
@@ -110,7 +110,7 @@ func (c *Reconciler) collectReservations(ctx context.Context) error {
 
 // The boolean reports whether this reservation's disposition is known, even
 // when the subsequent mutation fails and leaves confirmed work pending.
-func (c *Reconciler) recoverReservation(ctx context.Context, res incus.Reservation) (bool, error) {
+func (c *reconcileView) recoverReservation(ctx context.Context, res incus.Reservation) (bool, error) {
 	var s corev1.Service
 	key := client.ObjectKey{Namespace: res.Owner.Namespace, Name: res.Owner.Name}
 	// A finalizer defers the cleanup decision to the Service pass. Only its

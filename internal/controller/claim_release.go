@@ -10,7 +10,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func (r *Reconciler) release(ctx context.Context, c *claim) error {
+func (r *reconcileView) release(ctx context.Context, c *claim) error {
 	st := c.Status
 	ip := address(c.Spec.VIP)
 	done := sameRound(c) && st.Result == "Released"
@@ -73,12 +73,12 @@ func validProtectionGeneration(c *claim, generation int64) bool {
 		(c.Spec.Intent != "Release" || generation < c.Generation)
 }
 
-func (r *Reconciler) verifiedSuccessor(s incus.Snapshot, c *claim, ip netip.Addr) bool {
+func (r *reconcileView) verifiedSuccessor(s incus.Snapshot, c *claim, ip netip.Addr) bool {
 	return s.Exists && s.VIP == ip && s.Owner.DeploymentUID != "" &&
 		s.Owner.DeploymentUID != r.DeploymentUID && !s.Unmarked() && s.Index(string(c.UID)) < 0
 }
 
-func (r *Reconciler) drop(ctx context.Context, c *claim, ip netip.Addr) error {
+func (r *reconcileView) drop(ctx context.Context, c *claim, ip netip.Addr) error {
 	if !r.allowedAddress(ip) || r.unresolved(ip) {
 		return errors.New("cleanup address unverified")
 	}
@@ -123,7 +123,7 @@ func (r *Reconciler) drop(ctx context.Context, c *claim, ip netip.Addr) error {
 	return r.commit(ctx, s, n, uid)
 }
 
-func (r *Reconciler) deleteClaim(ctx context.Context, c *claim) error {
+func (r *reconcileView) deleteClaim(ctx context.Context, c *claim) error {
 	entries, e := r.locations(ctx, c)
 	if e != nil {
 		return e

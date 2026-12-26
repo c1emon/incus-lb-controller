@@ -14,7 +14,7 @@ import (
 
 type receipt = v.VIPReservationClaimStatus
 
-func (r *Reconciler) fresh(ctx context.Context, c *claim) error {
+func (r *reconcileView) fresh(ctx context.Context, c *claim) error {
 	var live claim
 	if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(c), &live); err != nil {
 		return err
@@ -25,7 +25,7 @@ func (r *Reconciler) fresh(ctx context.Context, c *claim) error {
 	return nil
 }
 
-func (r *Reconciler) report(ctx context.Context, c *claim, st receipt, result, reason, msg string) error {
+func (r *reconcileView) report(ctx context.Context, c *claim, st receipt, result, reason, msg string) error {
 	// The initial checkpoint may have failed while Kubernetes was
 	// unreachable. Do not replace a known operation with a generic error
 	// once status writes recover.
@@ -53,7 +53,7 @@ func (r *Reconciler) report(ctx context.Context, c *claim, st receipt, result, r
 	return r.persistStatus(ctx, c, st)
 }
 
-func (r *Reconciler) persistStatus(ctx context.Context, c *claim, st receipt) error {
+func (r *reconcileView) persistStatus(ctx context.Context, c *claim, st receipt) error {
 	if st == c.Status {
 		return nil
 	}
@@ -71,7 +71,7 @@ func (r *Reconciler) persistStatus(ctx context.Context, c *claim, st receipt) er
 	return nil
 }
 
-func (r *Reconciler) claimFailure(ctx context.Context, c *claim, e error) error {
+func (r *reconcileView) claimFailure(ctx context.Context, c *claim, e error) error {
 	result, reason := "Unknown", "VerificationFailed"
 	switch {
 	case errors.Is(e, errRejected):
@@ -131,7 +131,7 @@ func history(c *claim) string {
 	return lost
 }
 
-func (r *Reconciler) unknown(ctx context.Context, c *claim, e error) error {
+func (r *reconcileView) unknown(ctx context.Context, c *claim, e error) error {
 	if c.Status.Result == "Released" && sameRound(c) {
 		return e
 	}

@@ -10,7 +10,7 @@ import (
 
 // Check both sides before removing an identity. Never infer a free address
 // from a missing marker or treat missing status as a release receipt.
-func (r *Reconciler) checkOthers(ctx context.Context, s incus.Snapshot, except string) error {
+func (r *reconcileView) checkOthers(ctx context.Context, s incus.Snapshot, except string) error {
 	if r.unresolved(s.VIP) {
 		return incus.ErrUncertain
 	}
@@ -41,7 +41,7 @@ func (r *Reconciler) checkOthers(ctx context.Context, s incus.Snapshot, except s
 	return nil
 }
 
-func (r *Reconciler) detach(ctx context.Context, res incus.Reservation) error {
+func (r *reconcileView) detach(ctx context.Context, res incus.Reservation) error {
 	if r.snapshots == nil {
 		return r.Store.DeleteReservation(ctx, res)
 	}
@@ -81,7 +81,7 @@ func (r *Reconciler) detach(ctx context.Context, res incus.Reservation) error {
 	return r.commit(ctx, old, n, "")
 }
 
-func (r *Reconciler) stop(ctx context.Context, res incus.Reservation) error {
+func (r *reconcileView) stop(ctx context.Context, res incus.Reservation) error {
 	if r.snapshots == nil {
 		return r.Store.DisableReservation(ctx, res)
 	}
@@ -107,7 +107,7 @@ func (r *Reconciler) stop(ctx context.Context, res incus.Reservation) error {
 
 // An unbound VIP is never a legitimate forwarding source. Stop first so
 // that binding, repairing or confirming it cannot erase interruption evidence.
-func (r *Reconciler) safeSnapshot(ctx context.Context, ip netip.Addr) (incus.Snapshot, error) {
+func (r *reconcileView) safeSnapshot(ctx context.Context, ip netip.Addr) (incus.Snapshot, error) {
 	s, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
 	if e != nil || !s.Exists || s.Owner.UID != "" {
 		return s, e

@@ -13,7 +13,7 @@ import (
 )
 
 type reconcilePass struct {
-	*Reconciler
+	*reconcileView
 	store serviceStore
 	s     *corev1.Service
 	b     *binding
@@ -30,8 +30,8 @@ type reconcilePass struct {
 	blockCandidate            map[corev1.IPFamily]bool
 }
 
-func newReconcilePass(r *Reconciler, store serviceStore, s *corev1.Service, b *binding) *reconcilePass {
-	p := &reconcilePass{Reconciler: r, store: store, s: s, b: b, tracked: map[netip.Addr]bool{}, published: map[corev1.IPFamily]netip.Addr{}, acknowledged: map[corev1.IPFamily]netip.Addr{}}
+func newReconcilePass(r *reconcileView, store serviceStore, s *corev1.Service, b *binding) *reconcilePass {
+	p := &reconcilePass{reconcileView: r, store: store, s: s, b: b, tracked: map[netip.Addr]bool{}, published: map[corev1.IPFamily]netip.Addr{}, acknowledged: map[corev1.IPFamily]netip.Addr{}}
 	if b != nil {
 		records := publicationRecords(s)
 		for f, fb := range b.Families {

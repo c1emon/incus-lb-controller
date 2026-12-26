@@ -17,7 +17,7 @@ import (
 var errRejected = errors.New("allocation does not match")
 var errCandidate = errors.New("awaiting publication")
 
-func (r *Reconciler) allocated(ctx context.Context, c *claim, snap incus.Snapshot) error {
+func (r *reconcileView) allocated(ctx context.Context, c *claim, snap incus.Snapshot) error {
 	ref := c.Spec.ServiceRef
 	if ref == nil {
 		return errRejected
@@ -63,7 +63,7 @@ func (r *Reconciler) allocated(ctx context.Context, c *claim, snap incus.Snapsho
 	return nil
 }
 
-func (r *Reconciler) verifyFirst(ctx context.Context, c *claim, snap incus.Snapshot) error {
+func (r *reconcileView) verifyFirst(ctx context.Context, c *claim, snap incus.Snapshot) error {
 	if c.Spec.RequireAllocated {
 		if err := r.allocated(ctx, c, snap); err != nil {
 			return err
@@ -88,7 +88,7 @@ func (r *Reconciler) verifyFirst(ctx context.Context, c *claim, snap incus.Snaps
 	return nil
 }
 
-func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
+func (r *reconcileView) reserve(ctx context.Context, c *claim) error {
 	if strings.HasPrefix(c.Status.Message, unresolvedPrefix) && c.Spec.Intent != "Reserve" {
 		if c.Spec.Intent == "Release" {
 			return r.unknown(ctx, c, incus.ErrUncertain)
@@ -259,7 +259,7 @@ func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
 	return r.report(ctx, c, st, "Reserved", reason, msg)
 }
 
-func (r *Reconciler) waitForSwitch(ctx context.Context, c *claim, ip netip.Addr) (bool, error) {
+func (r *reconcileView) waitForSwitch(ctx context.Context, c *claim, ip netip.Addr) (bool, error) {
 	ref := c.Spec.ServiceRef
 	if ref == nil {
 		return false, nil

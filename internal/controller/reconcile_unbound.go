@@ -18,7 +18,7 @@ func (r *Reconciler) serviceOwner(s *corev1.Service) incus.ServiceOwner {
 
 // With both metadata checkpoints missing, only an acknowledged publication and
 // the full Incus reservation identity can establish the old current address.
-func (r *Reconciler) restoreUnboundPublications(ctx context.Context, s *corev1.Service, records map[corev1.IPFamily]netip.Addr) (ctrl.Result, error) {
+func (r *reconcileView) restoreUnboundPublications(ctx context.Context, s *corev1.Service, records map[corev1.IPFamily]netip.Addr) (ctrl.Result, error) {
 	b := r.newBinding(s)
 	store := r.storeFor(s, nil)
 	var recoveryErr error

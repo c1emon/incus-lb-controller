@@ -23,7 +23,7 @@ func sourceRestriction(s *corev1.Service) string {
 
 // These are lookup hints only. Never use partially parsed input to allocate,
 // publish or retire an address. Inventory covers overflow beyond the slot pair.
-func (r *Reconciler) addRequestHints(s *corev1.Service, targets map[netip.Addr]bool) {
+func (r *reconcileView) addRequestHints(s *corev1.Service, targets map[netip.Addr]bool) {
 	counts := map[corev1.IPFamily]int{}
 	for _, key := range []string{VIP4ClaimAnnotation, VIP6ClaimAnnotation} {
 		if c := r.claims[s.Annotations[key]]; c != nil {
