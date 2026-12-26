@@ -81,6 +81,11 @@ func (c *Reconciler) collectReservations(ctx context.Context) error {
 	// A filtered reservation inventory can omit incomplete or legacy markers.
 	// Confirm ambiguous deletions and reassignments before withdrawing a claim.
 	for res, claims := range remaining {
+		if c.snapshots != nil && c.snapshots.Unresolved(res.VIP) {
+			known = false
+			result = errors.Join(result, incus.ErrUncertain)
+			continue
+		}
 		res.AllowUnmarked = claims.allowUnmarked
 		owned, err := c.Store.OwnsReservation(ctx, res)
 		if err != nil {
@@ -126,7 +131,7 @@ func (c *Reconciler) recoverReservation(ctx context.Context, res incus.Reservati
 		switch input.action(f) {
 		case parkFamily, closeFamily:
 			c.metrics.setCleanup(res, slotCleanup, false)
-			return true, c.Store.DisableReservation(ctx, res)
+			return true, c.stop(ctx, res)
 		case reconcileFamily, maintainCurrent:
 			if confirmedPublication(&s, res.VIP) {
 				// The Service pass can reconstruct this lost metadata checkpoint.
@@ -137,17 +142,17 @@ func (c *Reconciler) recoverReservation(ctx context.Context, res incus.Reservati
 				// A request alone cannot keep uncommitted forwarding active.
 				// Retain the reservation for a fresh Service checkpoint.
 				c.metrics.setCleanup(res, slotCleanup, false)
-				return true, c.Store.DisableReservation(ctx, res)
+				return true, c.stop(ctx, res)
 			}
 		}
 	}
 	// The Service has no checkpoint for this reservation. Recover only the
 	// listed Incus object, without changing Service metadata or shared status.
 	c.metrics.setCleanup(res, orphanCleanup, true)
-	if err := c.Store.DeleteReservation(ctx, res); err != nil {
+	if err := c.detach(ctx, res); err != nil {
 		// A denied or ambiguous DELETE can leave an active listener. The
 		// disable operation performs its own identity check before the PUT.
-		disableErr := c.Store.DisableReservation(ctx, res)
+		disableErr := c.stop(ctx, res)
 		if errors.Is(disableErr, incus.ErrNotFound) || errors.Is(disableErr, incus.ErrConflict) {
 			c.metrics.released(res)
 			disableErr = nil

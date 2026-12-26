@@ -96,7 +96,7 @@ func (p *reconcilePass) cleanupExit(ctx context.Context) error {
 func (p *reconcilePass) retire(ctx context.Context, f corev1.IPFamily, addr netip.Addr) error {
 	res := p.store.reservation(addr)
 	p.metrics.setCleanup(res, bindingCleanup, true)
-	if err := p.store.delete(ctx, addr); err != nil {
+	if err := p.detach(ctx, res); err != nil {
 		return errors.Join(errRetirement, p.failure(f, addr, err), p.disableAddress(ctx, f, addr))
 	}
 	p.metrics.released(p.store.reservation(addr))
@@ -183,7 +183,7 @@ func (p *reconcilePass) disableAddress(ctx context.Context, f corev1.IPFamily, a
 
 // Return true only for a verified reservation that was successfully closed.
 func (p *reconcilePass) disableTarget(ctx context.Context, f corev1.IPFamily, addr netip.Addr) (bool, error) {
-	err := p.store.disable(ctx, addr)
+	err := p.stop(ctx, p.store.reservation(addr))
 	if errors.Is(err, incus.ErrNotFound) || errors.Is(err, incus.ErrConflict) {
 		p.metrics.released(p.store.reservation(addr))
 		p.forgetPublication(f, addr)

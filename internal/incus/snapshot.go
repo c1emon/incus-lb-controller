@@ -221,3 +221,31 @@ func sameProtection(a, b []Mark) bool {
 	return slices.EqualFunc(a, b, func(x, y Mark) bool { return x.UID == y.UID && x.Generation == y.Generation })
 }
 func (c *Client) Unresolved(vip netip.Addr) bool { _, ok := c.unresolved.Load(vip); return ok }
+
+// ClaimVIPs locates a Claim even if a status write never reached Kubernetes.
+// Only the point read and conditional commit can authorize a change.
+func (c *Client) ClaimVIPs(ctx context.Context, dep, uid string) (map[netip.Addr]int64, error) {
+	list, e := c.listLoadBalancers(ctx)
+	if e != nil {
+		return nil, e
+	}
+	out := map[netip.Addr]int64{}
+	for _, lb := range list {
+		if lb.Config[deploymentKey] != dep {
+			continue
+		}
+		marks, e := decodeMarks(lb.Config)
+		if e != nil {
+			if strings.Contains(lb.Config[claimsKey], uid) {
+				return nil, e
+			}
+			continue
+		}
+		for _, m := range marks {
+			if m.UID == uid {
+				out[netip.MustParseAddr(lb.ListenAddress)] = m.Generation
+			}
+		}
+	}
+	return out, nil
+}

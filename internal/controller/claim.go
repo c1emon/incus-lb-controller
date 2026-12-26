@@ -3,8 +3,16 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
+	v "github.com/c1emon/incus-lb-controller/api/v1alpha1"
+	"github.com/c1emon/incus-lb-controller/internal/incus"
+	core "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"net/netip"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"slices"
 	"time"
 )
 
@@ -17,6 +25,9 @@ func (r *Reconciler) reconcileClaim(ctx context.Context, key client.ObjectKey) (
 		return ctrl.Result{}, errors.New("missing Claim identity")
 	}
 	if !r.scope(&c) {
+		if slices.Contains(c.Finalizers, r.marker()) {
+			return ctrl.Result{}, r.report(ctx, &c, c.Status, "Rejected", "OutsideDeployment", "restore the original deployment scope")
+		}
 		return ctrl.Result{}, nil
 	}
 	if c.Spec.ReleasePolicy == "OnDelete" && len(c.Finalizers) == 0 {
@@ -27,5 +38,247 @@ func (r *Reconciler) reconcileClaim(ctx context.Context, key client.ObjectKey) (
 		c.Finalizers = []string{r.marker()}
 		return ctrl.Result{RequeueAfter: time.Millisecond}, r.Client.Patch(ctx, &c, client.MergeFromWithOptions(old, client.MergeFromWithOptimisticLock{}))
 	}
-	return ctrl.Result{RequeueAfter: time.Minute}, nil
+	return ctrl.Result{RequeueAfter: time.Minute}, r.reserve(ctx, &c)
+}
+
+type receipt = v.VIPReservationClaimStatus
+
+func (r *Reconciler) fresh(ctx context.Context, c *claim) error {
+	var live claim
+	if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(c), &live); err != nil {
+		return err
+	}
+	if live.UID != c.UID || live.ResourceVersion != c.ResourceVersion || live.Generation != c.Generation {
+		return errors.New("Claim changed, recompute")
+	}
+	return nil
+}
+func (r *Reconciler) report(ctx context.Context, c *claim, st receipt, result, reason, msg string) error {
+	st.ObservedGeneration = c.Generation
+	st.RequestID = c.Spec.RequestID
+	st.Result = result
+	st.Reason = reason
+	st.Message = msg
+	if st.Result != c.Status.Result || st.Reason != c.Status.Reason || st.RequestID != c.Status.RequestID || st.LastTransitionTime.IsZero() {
+		st.LastTransitionTime = meta.Now().Rfc3339Copy()
+	}
+	if st == c.Status {
+		return nil
+	}
+	if e := r.fresh(ctx, c); e != nil {
+		return e
+	}
+	next := c.DeepCopy()
+	next.Status = st
+	if e := r.Client.Status().Update(ctx, next); e != nil {
+		var got claim
+		if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(c), &got); err != nil || got.UID != c.UID || got.Generation != c.Generation || got.Status != st {
+			return e
+		}
+	}
+	return nil
+}
+
+var errRejected = errors.New("allocation does not match")
+var errCandidate = errors.New("awaiting publication")
+
+func (r *Reconciler) allocated(ctx context.Context, c *claim, snap incus.Snapshot) error {
+	ref := c.Spec.ServiceRef
+	if ref == nil {
+		return errRejected
+	}
+	var s core.Service
+	if e := r.Reader.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, &s); e != nil {
+		if apierrors.IsNotFound(e) {
+			return errRejected
+		}
+		return e
+	}
+	f := addressFamily(snap.VIP)
+	if !matches(ref, &s) || s.DeletionTimestamp != nil || !Managed(&s, r.WatchNamespaces) || removedFromSpec(&s, f) {
+		return errRejected
+	}
+	if c.Spec.Protocol != "" && !slices.ContainsFunc(s.Spec.Ports, func(p core.ServicePort) bool {
+		return string(p.Protocol) == c.Spec.Protocol && p.Port == c.Spec.ServicePort
+	}) {
+		return errRejected
+	}
+	b, e := r.loadBinding(&s)
+	if e != nil {
+		return e
+	}
+	if b == nil || b.Families[f] == nil {
+		return errors.New("no formal allocation")
+	}
+	fb := b.Families[f]
+	if fb.Candidate == snap.VIP {
+		return errCandidate
+	}
+	if fb.Current != snap.VIP || fb.Retiring == snap.VIP {
+		return errRejected
+	}
+	if !confirmedPublication(&s, snap.VIP) || !snap.Exists || snap.Owner != r.serviceOwner(&s) {
+		return errors.New("allocation evidence incomplete")
+	}
+	return nil
+}
+func (r *Reconciler) claimFailure(ctx context.Context, c *claim, e error) error {
+	result, reason := "Unknown", "VerificationFailed"
+	switch {
+	case errors.Is(e, errRejected):
+		result, reason = "Rejected", "AllocationMismatch"
+	case errors.Is(e, errCandidate):
+		result, reason = "Pending", "AwaitingPublication"
+	case errors.Is(e, incus.ErrConflict):
+		result, reason = "Pending", "VIPConflict"
+	}
+	err := r.report(ctx, c, c.Status, result, reason, e.Error())
+	if result == "Unknown" {
+		return errors.Join(e, err)
+	}
+	return err
+}
+func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
+	ip := address(c.Spec.VIP)
+	uid := string(c.UID)
+	st := c.Status
+	if c.Spec.Intent == "Release" {
+		return nil
+	}
+	if c.Spec.ReleasePolicy == "OnDelete" && c.DeletionTimestamp != nil {
+		return r.deleteClaim(ctx, c)
+	}
+	if c.DeletionTimestamp != nil {
+		return nil
+	}
+	if st.Result == "Invalidated" && st.RequestID == c.Spec.RequestID {
+		return nil
+	}
+	if !c.Spec.RequireAllocated && c.Spec.ReleasePolicy == "OnDelete" && (st.CurrentVIP == "" || st.ObservedGeneration != c.Generation) {
+		if changed, e := r.restoreLocations(ctx, c); e != nil || changed {
+			return e
+		}
+	}
+	if st.RetiringVIP != "" || st.CandidateVIP != "" && address(st.CandidateVIP) != ip {
+		old := st.RetiringVIP
+		if old == "" {
+			old = st.CandidateVIP
+			published, e := r.priorDestination(ctx, address(old))
+			if e != nil {
+				return e
+			}
+			if published {
+				st.RetiringVIP = st.CurrentVIP
+				st.CurrentVIP = old
+				st.CandidateVIP = ""
+				return r.report(ctx, c, st, "Pending", "Rechecking", "recovering completed switch")
+			}
+		}
+		if e := r.drop(ctx, c, address(old)); e != nil {
+			return e
+		}
+		if old == st.RetiringVIP {
+			st.RetiringVIP = ""
+			if address(st.CurrentVIP) == ip && st.ObservedGeneration == c.Generation && st.Result == "Reserved" {
+				return r.report(ctx, c, st, st.Result, st.Reason, st.Message)
+			}
+		} else {
+			st.CandidateVIP = ""
+		}
+		return r.report(ctx, c, st, "Pending", "Rechecking", "previous address retired")
+	}
+	snap, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
+	if e != nil {
+		return r.claimFailure(ctx, c, e)
+	}
+	if r.snapshots.Unresolved(ip) {
+		return r.claimFailure(ctx, c, incus.ErrUncertain)
+	}
+	i := snap.Index(uid)
+	established := refers(c, ip) && st.RequestID == c.Spec.RequestID
+	if c.Spec.RequireAllocated && !established {
+		if e := r.allocated(ctx, c, snap); e != nil {
+			return r.claimFailure(ctx, c, e)
+		}
+	}
+	if i < 0 && !established {
+		cs, e := r.listClaims(ctx)
+		if e != nil {
+			return e
+		}
+		if e = r.access(ctx, snap, cs, nil, c); e != nil {
+			return r.claimFailure(ctx, c, e)
+		}
+	}
+	if i < 0 || snap.Claims[i].Generation != c.Generation {
+		if e = r.fresh(ctx, c); e != nil {
+			return e
+		}
+		n := snap.Clone()
+		n.Exists = true
+		mark := incus.Mark{UID: uid, Generation: c.Generation}
+		if i < 0 {
+			n.Claims = append(n.Claims, mark)
+		} else {
+			n.Claims[i] = mark
+		}
+		if e = r.snapshots.Commit(ctx, snap, n, ""); e != nil {
+			return r.claimFailure(ctx, c, e)
+		}
+	}
+	snap, e = r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
+	if e != nil {
+		return r.claimFailure(ctx, c, e)
+	}
+	i = snap.Index(uid)
+	if !snap.Exists || !snap.RulesKnown || i < 0 || snap.Claims[i].Generation != c.Generation || snap.Claims[i].InvalidationPending != "" {
+		return r.claimFailure(ctx, c, errors.New("protection not verified"))
+	}
+	if c.Spec.RequireAllocated && !established {
+		if e := r.allocated(ctx, c, snap); e != nil {
+			return r.claimFailure(ctx, c, e)
+		}
+	}
+	reason, msg := "Protected", "VIP reservation verified"
+	if snap.Owner.UID != "" && !ownerMatches(c, snap.Owner) {
+		reason = "WaitingForCurrentService"
+		msg = fmt.Sprintf("waiting for %s/%s (%s)", snap.Owner.Namespace, snap.Owner.Name, snap.Owner.UID)
+	}
+	if st.CurrentVIP != "" && address(st.CurrentVIP) != ip {
+		wait, e := r.waitForSwitch(ctx, c, ip)
+		if e != nil {
+			return e
+		}
+		if wait {
+			st.CandidateVIP = ip.String()
+			return r.report(ctx, c, st, "Reserved", "WaitingForPublication", "new address protected")
+		}
+		st.RetiringVIP = st.CurrentVIP
+	}
+	st.CurrentVIP = ip.String()
+	st.CandidateVIP = ""
+	return r.report(ctx, c, st, "Reserved", reason, msg)
+}
+func ownerMatches(c *claim, o incus.ServiceOwner) bool {
+	ref := c.Spec.ServiceRef
+	return ref != nil && ref.Name == o.Name && ref.Namespace == o.Namespace && (ref.UID == "" || string(ref.UID) == o.UID)
+}
+func (r *Reconciler) waitForSwitch(ctx context.Context, c *claim, ip netip.Addr) (bool, error) {
+	ref := c.Spec.ServiceRef
+	if ref == nil {
+		return false, nil
+	}
+	var s core.Service
+	if e := r.Reader.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, &s); e != nil {
+		return false, client.IgnoreNotFound(e)
+	}
+	f := addressFamily(ip)
+	if !matches(ref, &s) || !Managed(&s, r.WatchNamespaces) || s.DeletionTimestamp != nil || removedFromSpec(&s, f) || s.Annotations[directKey(f)+"-claim"] != c.Name {
+		return false, nil
+	}
+	b, e := r.loadBinding(&s)
+	if e != nil {
+		return false, e
+	}
+	return b == nil || b.Families[f] == nil || b.Families[f].Current != ip || !confirmedPublication(&s, ip), nil
 }

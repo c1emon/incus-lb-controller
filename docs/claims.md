@@ -17,3 +17,9 @@
 在目标项目和网络按规范化 VIP 回读，检查 `user.incus-lb.clemon.icu.` 下的 deployment-namespace-uid 和 family。仅使用时 service-namespace、service-name、uid 三项齐全。使用且保留时另有 claims，例如 `[{"uid":"a","generation":1}]`。仅保留时移除三项使用者字段，claims 非空，ports 和 backends 均显式为空数组或 null。description 和其他 user 属性不授予权限。
 
 遇到残缺身份、重复 UID、未知代次或字段缺失时保留现场，核对 Kubernetes UID 和原部署。ETag 冲突后按新快照重新计算。已知 POST、PUT、DELETE 结果不明时，核实服务端原操作、回滚和最终规则，不能凭一次 GET、重试成功或等待固定时长解除争议。其他地址可独立继续。Confirmed 表示须补报失效，Unverified 需要额外证据才能归因。不要手工覆盖清单或删除再建空 LB。
+
+## 换址与退出
+
+同族普通预留可修改 VIP。先看 observedGeneration，再看 currentVIP、candidateVIP、retiringVIP 和 Service 发布条件。Reserved 只证明申请地址上的保护已落实，切换还需要目标有后端并完成发布。WaitingForCurrentService 表示原合法使用者继续运行。跨部署请在目标部署另建申请，迁移完成再删除旧申请。
+
+确认 Service 退出时，对照 Incus 监听和后端、使用者三项、每份 Claim 的 UID 与生效代次。清理失败时同址积压只计一次。安全解绑后即使有空 LB，原 Service 的清理积压也应清零。保留对象没有业务监听，不能据此认定缺少合格后端，也不能将该地址分配给无资格的 Service。

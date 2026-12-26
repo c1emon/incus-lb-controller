@@ -1,0 +1,235 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"github.com/c1emon/incus-lb-controller/internal/incus"
+	core "k8s.io/api/core/v1"
+	"net/netip"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"slices"
+)
+
+// Check both sides before removing an identity. Never infer a free address
+// from a missing marker or treat missing status as a release receipt.
+func (r *Reconciler) checkOthers(ctx context.Context, s incus.Snapshot, except string) error {
+	if r.snapshots.Unresolved(s.VIP) {
+		return incus.ErrUncertain
+	}
+	cs, e := r.listClaims(ctx)
+	if e != nil {
+		return e
+	}
+	for _, m := range s.Claims {
+		if m.UID == except {
+			continue
+		}
+		c := cs.uid(m.UID)
+		if c == nil || !r.scope(c) || m.InvalidationPending != "" || released(c) {
+			return errors.New("unverified remaining protection")
+		}
+	}
+	for _, c := range cs {
+		if string(c.UID) != except && refers(c, s.VIP) && !released(c) && s.Index(string(c.UID)) < 0 {
+			return errors.New("missing protection marker")
+		}
+	}
+	return nil
+}
+func (r *Reconciler) detach(ctx context.Context, res incus.Reservation) error {
+	if r.snapshots == nil {
+		return r.Store.DeleteReservation(ctx, res)
+	}
+	if r.snapshots.Unresolved(res.VIP) {
+		return incus.ErrUncertain
+	}
+	old, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, res.VIP)
+	if errors.Is(e, incus.ErrConflict) {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	if !old.Exists || old.Owner != res.Owner {
+		return nil
+	}
+	if e = r.checkOthers(ctx, old, ""); e != nil {
+		return e
+	}
+	n := old.Clone()
+	n.Owner = incus.ServiceOwner{DeploymentUID: r.DeploymentUID}
+	n.Rules = incus.Rules{}
+	n.Exists = len(n.Claims) > 0
+	return r.snapshots.Commit(ctx, old, n, "")
+}
+func (r *Reconciler) drop(ctx context.Context, c *claim, ip netip.Addr) error {
+	if !r.allowedAddress(ip) || r.snapshots.Unresolved(ip) {
+		return errors.New("cleanup address unverified")
+	}
+	s, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
+	if errors.Is(e, incus.ErrConflict) && !refers(c, ip) {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	uid := string(c.UID)
+	i := s.Index(uid)
+	if i < 0 {
+		return nil
+	}
+	if e = r.checkOthers(ctx, s, uid); e != nil {
+		return e
+	}
+	if e = r.fresh(ctx, c); e != nil {
+		return e
+	}
+	n := s.Clone()
+	n.Claims = slices.Delete(n.Claims, i, i+1)
+	n.Exists = n.Owner.UID != "" || len(n.Claims) > 0
+	return r.snapshots.Commit(ctx, s, n, uid)
+}
+func (r *Reconciler) deleteClaim(ctx context.Context, c *claim) error {
+	entries, e := r.locations(ctx, c)
+	if e != nil {
+		return e
+	}
+	for _, raw := range []string{c.Spec.VIP, c.Status.CurrentVIP, c.Status.CandidateVIP, c.Status.RetiringVIP} {
+		if raw != "" {
+			a := address(raw)
+			entries[a] = 0
+			if !r.allowedAddress(a) || r.snapshots.Unresolved(a) {
+				return incus.ErrUncertain
+			}
+		}
+	}
+	for a := range entries {
+		if e = r.drop(ctx, c, a); e != nil {
+			return e
+		}
+	}
+	if e = r.fresh(ctx, c); e != nil {
+		return e
+	}
+	old := c.DeepCopy()
+	c.Finalizers = nil
+	return r.Client.Patch(ctx, c, client.MergeFromWithOptions(old, client.MergeFromWithOptimisticLock{}))
+}
+
+func (r *Reconciler) locations(ctx context.Context, c *claim) (map[netip.Addr]int64, error) {
+	uid := string(c.UID)
+	if index, ok := r.snapshots.(interface {
+		ClaimVIPs(context.Context, string, string) (map[netip.Addr]int64, error)
+	}); ok {
+		return index.ClaimVIPs(ctx, r.DeploymentUID, uid)
+	}
+	entries, e := r.Store.Reservations(ctx, r.DeploymentUID)
+	if e != nil {
+		return nil, e
+	}
+	out := map[netip.Addr]int64{}
+	for _, entry := range entries {
+		s, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, entry.VIP)
+		if e != nil {
+			return nil, e
+		}
+		if i := s.Index(uid); i >= 0 {
+			out[entry.VIP] = s.Claims[i].Generation
+		}
+	}
+	return out, nil
+}
+
+// A second address can be a switch in progress, never permission to add
+// a third. Recover lost slot evidence before acting on a new generation.
+func (r *Reconciler) restoreLocations(ctx context.Context, c *claim) (bool, error) {
+	known, e := r.locations(ctx, c)
+	if e != nil {
+		return false, e
+	}
+	st := c.Status
+	if len(known) > 2 {
+		return false, errors.New("ambiguous Claim inventory")
+	}
+	for a, g := range known {
+		if !r.allowedAddress(a) || g > c.Generation {
+			return false, errors.New("invalid protection scope or generation")
+		}
+		if refers(c, a) {
+			continue
+		}
+		if st.CurrentVIP == "" {
+			st.CurrentVIP = a.String()
+			continue
+		}
+		if st.CandidateVIP != "" || st.RetiringVIP != "" {
+			return false, errors.New("inconsistent protection slots")
+		}
+		if g < known[address(st.CurrentVIP)] {
+			st.CandidateVIP = st.CurrentVIP
+			st.CurrentVIP = a.String()
+		} else {
+			st.CandidateVIP = a.String()
+		}
+	}
+	if st != c.Status {
+		return true, r.report(ctx, c, st, "Pending", "Recovered", "checking recovered protection")
+	}
+	return false, nil
+}
+
+// Before giving up a superseded destination, distinguish a completed move
+// from an abandoned unpublished listener and a disputed status commit.
+func (r *Reconciler) priorDestination(ctx context.Context, ip netip.Addr) (bool, error) {
+	snap, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
+	if e != nil || snap.Owner.UID == "" {
+		return false, e
+	}
+	o := snap.Owner
+	if !r.WatchNamespaces.Contains(o.Namespace) {
+		return false, errors.New("owner outside deployment")
+	}
+	var svc core.Service
+	e = r.Reader.Get(ctx, client.ObjectKey{Namespace: o.Namespace, Name: o.Name}, &svc)
+	if e != nil && client.IgnoreNotFound(e) != nil {
+		return false, e
+	}
+	if e == nil && r.serviceOwner(&svc) == o {
+		b, e := r.loadBinding(&svc)
+		if e != nil {
+			return false, e
+		}
+		f := addressFamily(ip)
+		if b != nil && b.Families[f] != nil && b.Families[f].Current == ip {
+			return true, nil
+		}
+		if confirmedPublication(&svc, ip) {
+			return false, errors.Join(errors.New("unresolved publication"), r.reduce(ctx, snap, nil))
+		}
+	}
+	return false, r.detach(ctx, snap.Reservation)
+}
+
+func (r *Reconciler) stop(ctx context.Context, res incus.Reservation) error {
+	if r.snapshots == nil {
+		return r.Store.DisableReservation(ctx, res)
+	}
+	s, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, res.VIP)
+	if e == nil {
+		switch {
+		case !s.Exists:
+			e = incus.ErrNotFound
+		case s.Owner != res.Owner:
+			e = incus.ErrConflict
+		default:
+			e = r.reduce(ctx, s, nil)
+			if errors.Is(e, incus.ErrConflict) {
+				return errors.New("conditional stop conflicted, recheck ownership")
+			}
+		}
+	}
+	if r.snapshots.Unresolved(res.VIP) {
+		return incus.ErrUncertain
+	}
+	return e
+}

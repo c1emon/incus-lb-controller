@@ -9,6 +9,8 @@ import (
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"net/netip"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"testing"
 )
@@ -144,5 +146,198 @@ func TestLatePublicationCannotPromoteTransferredCandidate(t *testing.T) {
 	}
 	if len(m.lbs[vipB].rules.Ports) != 0 || m.lbs[vipA].uid == "" {
 		t.Fatal("unsafe handoff")
+	}
+}
+func runClaim(t *testing.T, f *reconcileFixture, c *claim, count int) *claim {
+	t.Helper()
+	for range count {
+		_, e := f.r.Reconcile(f.ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: c.Name}})
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	var live claim
+	if e := f.k.Get(f.ctx, client.ObjectKey{Name: c.Name}, &live); e != nil {
+		t.Fatal(e)
+	}
+	return &live
+}
+func makeClaim(t *testing.T, f *reconcileFixture, c *claim) *claim {
+	t.Helper()
+	if e := f.k.Create(f.ctx, c); e != nil {
+		t.Fatal(e)
+	}
+	return runClaim(t, f, c, 3)
+}
+func explicit(name string, s *core.Service) *claim {
+	c := proposal(name, s)
+	c.Spec.ReleasePolicy = "Explicit"
+	c.Spec.Requester = "consumer"
+	c.Spec.Intent = "Reserve"
+	c.Spec.RequestID = "one"
+	c.Spec.LoadBalancerClass = LoadBalancerClass
+	c.Spec.RequireAllocated = true
+	c.Spec.Protocol = "TCP"
+	c.Spec.ServicePort = 80
+	c.Finalizers = []string{"example.org/protection"}
+	return c
+}
+func TestClaimProtectsAfterExit(t *testing.T) {
+	f, m := claimFixture(t)
+	f.r.metrics = new(controllerMetrics)
+	f.steps(5)
+	s := f.get()
+	for _, c := range []*claim{proposal("admin", s), explicit("endpoint", s)} {
+		got := makeClaim(t, f, c)
+		if got.Status.Result != "Reserved" {
+			t.Fatal(got.Status)
+		}
+	}
+	if e := f.k.Delete(f.ctx, f.get()); e != nil {
+		t.Fatal(e)
+	}
+	f.steps(3)
+	if f.r.metrics.count() != 0 {
+		t.Fatal("retained VIP counted as pending")
+	}
+	if obj, ok := m.lbs[vipA]; !ok || obj.uid != "" || len(obj.rules.Ports)+len(obj.rules.Backends) != 0 || len(m.marks[vipA]) != 2 {
+		t.Fatal("unsafe exit", obj)
+	}
+	s.UID = "replacement"
+	s.ResourceVersion = ""
+	s.Finalizers = nil
+	delete(s.Annotations, bindingKey)
+	s.Status = core.ServiceStatus{}
+	if e := f.k.Create(f.ctx, s); e != nil {
+		t.Fatal(e)
+	}
+	f.restart()
+	for range 4 {
+		_ = f.step()
+	}
+	if m.lbs[vipA].uid != "" || hasIngress(f.get(), vipA) {
+		t.Fatal("unexpected takeover")
+	}
+}
+func TestClaimSwitchAndTransfer(t *testing.T) {
+	f, m := claimFixture(t)
+	c := makeClaim(t, f, proposal("pre", f.get()))
+	if c.Status.Result != "Reserved" || m.lbs[vipA].uid != "" {
+		t.Fatal(c.Status)
+	}
+	f.edit(func(s *core.Service) {
+		delete(s.Annotations, VIP4Annotation)
+		s.Annotations[VIP4ClaimAnnotation] = c.Name
+	})
+	f.steps(5)
+	f.status(true, vipA)
+	c.Spec.VIP = vipB.String()
+	c.Generation++
+	if e := f.k.Update(f.ctx, c); e != nil {
+		t.Fatal(e)
+	}
+	c = runClaim(t, f, c, 1)
+	if c.Status.CurrentVIP != vipA.String() || c.Status.CandidateVIP != vipB.String() {
+		t.Fatal(c.Status)
+	}
+	f.steps(6)
+	f.status(true, vipB)
+	c = runClaim(t, f, c, 1)
+	if c.Status.RetiringVIP != vipA.String() {
+		t.Fatal(c.Status)
+	}
+	c = runClaim(t, f, c, 3)
+	if _, ok := m.lbs[vipA]; ok || c.Status.CurrentVIP != vipB.String() {
+		t.Fatal("retirement", c.Status)
+	}
+	c.Spec.ServiceRef = nil
+	c.Generation++
+	if e := f.k.Update(f.ctx, c); e != nil {
+		t.Fatal(e)
+	}
+	c = runClaim(t, f, c, 2)
+	f.steps(3)
+	f.status(false, vipB)
+	if c.Status.Reason != "WaitingForCurrentService" {
+		t.Fatal(c.Status)
+	}
+}
+func TestFirstVerification(t *testing.T) {
+	for _, mode := range []string{"no-backend", "exit", "removed", "endpoint", "candidate", "ingress"} {
+		t.Run(mode, func(t *testing.T) {
+			f, m := claimFixture(t)
+			f.r.Selector = map[string]string{"missing": "yes"}
+			f.steps(5)
+			c := explicit("check", f.get())
+			expected := "Reserved"
+			switch mode {
+			case "exit", "removed":
+				expected = "Rejected"
+				m.after = func() {
+					f.edit(func(s *core.Service) {
+						if mode == "exit" {
+							s.Spec.Type = core.ServiceTypeClusterIP
+						} else {
+							s.Spec.IPFamilies = []core.IPFamily{core.IPv6Protocol}
+						}
+					})
+				}
+			case "endpoint":
+				c.Spec.ServicePort++
+				expected = "Rejected"
+			case "candidate":
+				f.request(vipB)
+				f.steps(2)
+				c.Spec.VIP = vipB.String()
+				expected = "Pending"
+			case "ingress":
+				f.edit(func(s *core.Service) { s.Finalizers = nil; delete(s.Annotations, bindingKey) })
+				expected = "Unknown"
+			}
+			if e := f.k.Create(f.ctx, c); e != nil {
+				t.Fatal(e)
+			}
+			_, _ = f.r.Reconcile(f.ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: c.Name}})
+			if e := f.k.Get(f.ctx, client.ObjectKey{Name: c.Name}, c); e != nil {
+				t.Fatal(e)
+			}
+			if c.Status.Result != expected {
+				t.Fatal(c.Status)
+			}
+		})
+	}
+}
+
+func TestRestoreBeforeThirdAddress(t *testing.T) {
+	f, m := claimFixture(t)
+	c := makeClaim(t, f, proposal("moving", f.get()))
+	f.edit(func(s *core.Service) {
+		delete(s.Annotations, VIP4Annotation)
+		s.Annotations[VIP4ClaimAnnotation] = c.Name
+	})
+	f.steps(5)
+	c.Spec.VIP = vipB.String()
+	c.Generation++
+	if e := f.k.Update(f.ctx, c); e != nil {
+		t.Fatal(e)
+	}
+	c = runClaim(t, f, c, 1)
+	c.Status = receipt{}
+	if e := f.k.Status().Update(f.ctx, c); e != nil {
+		t.Fatal(e)
+	}
+	c.Generation++
+	c.Spec.VIP = vipC.String()
+	if e := f.k.Update(f.ctx, c); e != nil {
+		t.Fatal(e)
+	}
+	for range 4 {
+		c = runClaim(t, f, c, 1)
+		if len(m.marks) > 2 {
+			t.Fatal("third address acquired")
+		}
+	}
+	if c.Status.CurrentVIP != vipA.String() || c.Status.CandidateVIP != vipC.String() {
+		t.Fatal(c.Status)
 	}
 }
