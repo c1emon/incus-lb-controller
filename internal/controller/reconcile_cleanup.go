@@ -36,6 +36,11 @@ func (p *reconcilePass) cleanupExit(ctx context.Context) error {
 		return errors.Join(errOwnership, err, p.disableForRecovery(ctx))
 	}
 	targets := p.boundAndDiscoveredVIPs()
+	for addr := range p.b.UnresolvedWrites {
+		if p.allowedAddress(addr) && p.unresolved(addr) {
+			targets[addr] = true
+		}
+	}
 	for addr := range targets {
 		p.metrics.setCleanup(p.store.reservation(addr), bindingCleanup, true)
 	}

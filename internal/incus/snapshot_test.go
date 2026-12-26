@@ -109,7 +109,7 @@ func TestUnknownOperationBlocksHandoff(t *testing.T) {
 				n.Claims = []Mark{{UID: "a", Generation: 1}}
 			}
 			f.loseResponseFor = method
-			if !errors.Is(c.Commit(ctx, s, n, ""), ErrUncertain) || !c.Unresolved(vip) || c.Unresolved(vip.Next()) {
+			if !errors.Is(c.Commit(ctx, s, n, ""), ErrUncertain) || !c.Unresolved(vip) || c.UnresolvedOperation(vip) != method || c.Unresolved(vip.Next()) {
 				t.Fatal("missing ambiguity")
 			}
 			f.loseResponseFor = ""

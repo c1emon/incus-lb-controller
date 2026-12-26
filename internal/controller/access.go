@@ -17,6 +17,7 @@ type SnapshotStore interface {
 	ReadVIP(context.Context, string, netip.Addr) (incus.Snapshot, error)
 	Commit(context.Context, incus.Snapshot, incus.Snapshot, string) error
 	Unresolved(netip.Addr) bool
+	UnresolvedOperation(netip.Addr) string
 }
 
 func (r *Reconciler) marker() string { return Finalizer + "-" + r.DeploymentUID }

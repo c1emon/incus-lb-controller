@@ -222,6 +222,14 @@ func sameProtection(a, b []Mark) bool {
 }
 func (c *Client) Unresolved(vip netip.Addr) bool { _, ok := c.unresolved.Load(vip); return ok }
 
+// UnresolvedOperation lets the controller retry a failed dispute checkpoint
+// while this process still knows which request may arrive late.
+func (c *Client) UnresolvedOperation(vip netip.Addr) string {
+	value, _ := c.unresolved.Load(vip)
+	op, _ := value.(string)
+	return op
+}
+
 // ClaimVIPs locates a Claim even if a status write never reached Kubernetes.
 // Only the point read and conditional commit can authorize a change.
 func (c *Client) ClaimVIPs(ctx context.Context, dep, uid string) (map[netip.Addr]int64, error) {

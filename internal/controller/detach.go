@@ -25,7 +25,7 @@ func (r *Reconciler) checkOthers(ctx context.Context, s incus.Snapshot, except s
 			continue
 		}
 		c := cs.uid(m.UID)
-		if c == nil || !r.scope(c) || m.InvalidationPending != "" || released(c) {
+		if c == nil || !r.scope(c) || m.InvalidationPending != "" || released(c) || !validProtectionGeneration(c, m.Generation) {
 			return errors.New("unverified remaining protection")
 		}
 	}
@@ -65,6 +65,14 @@ func (r *Reconciler) detach(ctx context.Context, res incus.Reservation) error {
 	}
 	return r.commit(ctx, old, n, "")
 }
+
+// A superseded address can still carry an earlier effective generation.
+// Release is a distinct spec change and cannot itself establish protection.
+func validProtectionGeneration(c *claim, generation int64) bool {
+	return generation > 0 && generation <= c.Generation &&
+		(c.Spec.Intent != "Release" || generation < c.Generation)
+}
+
 func (r *Reconciler) drop(ctx context.Context, c *claim, ip netip.Addr) error {
 	if !r.allowedAddress(ip) || r.unresolved(ip) {
 		return errors.New("cleanup address unverified")
@@ -81,6 +89,9 @@ func (r *Reconciler) drop(ctx context.Context, c *claim, ip netip.Addr) error {
 	if i < 0 {
 		return nil
 	}
+	if !validProtectionGeneration(c, s.Claims[i].Generation) {
+		return errors.New("inconsistent protection generation")
+	}
 	if e = r.checkOthers(ctx, s, uid); e != nil {
 		return e
 	}
@@ -96,6 +107,11 @@ func (r *Reconciler) deleteClaim(ctx context.Context, c *claim) error {
 	entries, e := r.locations(ctx, c)
 	if e != nil {
 		return e
+	}
+	for a, generation := range entries {
+		if !r.allowedAddress(a) || !validProtectionGeneration(c, generation) {
+			return errors.New("invalid protection scope or generation")
+		}
 	}
 	for _, raw := range []string{c.Spec.VIP, c.Status.CurrentVIP, c.Status.CandidateVIP, c.Status.RetiringVIP} {
 		if raw != "" {

@@ -55,6 +55,15 @@ func (r *Reconciler) fresh(ctx context.Context, c *claim) error {
 	return nil
 }
 func (r *Reconciler) report(ctx context.Context, c *claim, st receipt, result, reason, msg string) error {
+	// The initial checkpoint may have failed while Kubernetes was
+	// unreachable. Do not replace a known operation with a generic error
+	// once status writes recover.
+	if result == "Unknown" && r.snapshots != nil && !strings.HasPrefix(msg, unresolvedPrefix) {
+		ip := address(c.Spec.VIP)
+		if op := r.snapshots.UnresolvedOperation(ip); op != "" {
+			msg = fmt.Sprintf("%s%s %s", unresolvedPrefix, ip, op)
+		}
+	}
 	if strings.HasPrefix(c.Status.Message, unresolvedPrefix) && !strings.HasPrefix(msg, unresolvedPrefix) {
 		if result == "Invalidated" && sameRound(c) {
 			msg = c.Status.Message

@@ -374,6 +374,9 @@ func (p *reconcilePass) saveBinding(ctx context.Context) (bool, error) {
 	}
 	s := p.s
 	if len(p.b.Families) == 0 {
+		if len(p.b.UnresolvedWrites) != 0 {
+			return false, incus.ErrUncertain
+		}
 		delete(s.Annotations, bindingKey)
 		s.Finalizers = slices.DeleteFunc(s.Finalizers, func(f string) bool { return f == Finalizer })
 	} else {

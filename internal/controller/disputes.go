@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"slices"
 	"strings"
 
 	"github.com/c1emon/incus-lb-controller/internal/incus"
@@ -35,8 +34,9 @@ func (r *Reconciler) recoverDisputes(ctx context.Context) error {
 			continue
 		}
 		for ip, op := range b.UnresolvedWrites {
-			fb := b.Families[addressFamily(ip)]
-			if fb != nil && slices.Contains(fb.addresses(), ip) && (op == "PUT" || op == "POST" || op == "DELETE") {
+			// Inventory can discover an owned address outside every slot.
+			// A temporarily absent LB does not settle its last write.
+			if r.allowedAddress(ip) && (op == "PUT" || op == "POST" || op == "DELETE") {
 				r.disputed[ip] = true
 			}
 		}

@@ -22,7 +22,8 @@ type claimStore struct {
 	after   func()
 }
 
-func (m *claimStore) Unresolved(a netip.Addr) bool { return a == m.blocked }
+func (m *claimStore) Unresolved(a netip.Addr) bool          { return a == m.blocked }
+func (m *claimStore) UnresolvedOperation(netip.Addr) string { return "" }
 func (m *claimStore) ReadVIP(ctx context.Context, d string, a netip.Addr) (incus.Snapshot, error) {
 	o, ok := m.lbs[a]
 	if !ok {
