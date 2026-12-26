@@ -12,6 +12,20 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+// A transferred reservation protects the published Current but revokes an
+// unpublished candidate, including one requested by literal IP.
+func (p *reconcilePass) candidateTarget(f corev1.IPFamily) netip.Addr {
+	want := p.request[f]
+	if want.IsValid() {
+		for _, c := range p.claims {
+			if c.Spec.ReleasePolicy == "OnDelete" && address(c.Spec.VIP) == want && refers(c, want) && !matches(c.Spec.ServiceRef, p.s) {
+				return netip.Addr{}
+			}
+		}
+	}
+	return want
+}
+
 func (p *reconcilePass) prepareFamilies() {
 	records := publicationRecords(p.s)
 	for _, f := range []corev1.IPFamily{corev1.IPv4Protocol, corev1.IPv6Protocol} {
@@ -20,7 +34,10 @@ func (p *reconcilePass) prepareFamilies() {
 		}
 		var want netip.Addr
 		if p.action(f) == reconcileFamily {
-			want = p.request[f]
+			want = p.candidateTarget(f)
+			if !want.IsValid() && p.inputReason == "" {
+				p.inputReason, p.inputMessage = "VIPConflict", fmt.Sprintf("%s reserved for another user", p.request[f])
+			}
 		}
 		fb := p.b.Families[f]
 		if fb == nil {
@@ -79,7 +96,7 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 	var result error
 	records := publicationRecords(p.s)
 	for f, fb := range p.b.Families {
-		want := p.request[f]
+		want := p.candidateTarget(f)
 		action := p.action(f)
 		removed := action == releaseFamily
 		// Recovery has already stopped removed families using every available hint.
@@ -112,6 +129,21 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 		}
 		// A discovery failure must not keep obsolete forwarding active.
 		decision := fb.decideSlot(want, p.blockCandidate[f])
+		if decision.disable.IsValid() && p.snapshots != nil && !publishedOnly &&
+			(p.s.Annotations[directKey(f)+"-claim"] != "" || p.request[f].IsValid()) {
+			// Recheck the checkpoint before discarding the candidate. A
+			// concurrent status commit may have published it since the read.
+			var live corev1.Service
+			if err := p.Reader.Get(ctx, client.ObjectKeyFromObject(p.s), &live); err != nil {
+				result = errors.Join(result, err, p.disableAddress(ctx, f, fb.Candidate))
+				continue
+			}
+			if live.UID != p.s.UID || live.ResourceVersion != p.s.ResourceVersion || confirmedPublication(&live, fb.Candidate) {
+				result = errors.Join(result, errors.New("candidate publication changed, recheck"))
+				continue
+			}
+			decision = slotDecision{retire: fb.Candidate}
+		}
 		if addr := decision.disable; addr.IsValid() {
 			result = errors.Join(result, p.disableAddress(ctx, f, addr))
 		}
@@ -120,6 +152,10 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 				result = errors.Join(result, err)
 			} else {
 				fb.retired(addr, want, p.s)
+				if !fb.Current.IsValid() && !fb.Candidate.IsValid() {
+					delete(p.b.Families, f)
+					continue
+				}
 			}
 		}
 		address := fb.addresses()[0]

@@ -65,6 +65,11 @@ func (r *Reconciler) warn(s *corev1.Service, reason, message string) {
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	r, viewErr := r.view(ctx)
 	if req.Namespace == "" && viewErr != nil {
+		// Inventory failure blocks allocation, but a scoped Claim read can
+		// still revoke a stale success while the Kubernetes API is healthy.
+		if c := r.claims[req.Name]; c != nil && c.Status.Result == "Reserved" && sameRound(c) && c.Spec.Intent != "Release" {
+			viewErr = r.unknown(ctx, c, viewErr)
+		}
 		return ctrl.Result{}, errors.Join(viewErr, r.shrink(ctx))
 	}
 	if req.Namespace == "" && req.Name != "" {
@@ -376,6 +381,9 @@ func (p *reconcilePass) saveBinding(ctx context.Context) (bool, error) {
 	if len(p.b.Families) == 0 {
 		if len(p.b.UnresolvedWrites) != 0 {
 			return false, incus.ErrUncertain
+		}
+		if _, bound := s.Annotations[bindingKey]; !bound && !slices.Contains(s.Finalizers, Finalizer) {
+			return false, nil
 		}
 		delete(s.Annotations, bindingKey)
 		s.Finalizers = slices.DeleteFunc(s.Finalizers, func(f string) bool { return f == Finalizer })

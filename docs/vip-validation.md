@@ -17,6 +17,21 @@
 
 复审后的重点回归包括只改保留标记的条件写入、完整替换旧配置、异常归属逐址核实、争议候选复核、仅保留对象停转发、未决写入与回执丢失。测试中区分聚合事件的时钟采样，防止同一 Service 下不同警告因同名碰撞影响聚合断言。详细边界见[排障说明](claims.md)。
 
+### 故障组合回归
+
+| 故障顺序 | 断言及本地用例 |
+| --- | --- |
+| 丢失状态、切主、Service 先出队 | 有历史线索或重建标记时不能抢先取得地址。TestServiceBeforeHistoryRecovery |
+| 首次确认遇到误投，或停转发遇到 412、误删与缺标 | 不确认错误端点，原请求不能因覆盖规则恢复成功。TestMisdirectionAtConfirmationAndRepair、TestStopEvidenceAfterETagConflict |
+| 未决写入期间多端口撤销其中一项 | 无法局部裁剪时清空转发。TestPartialShutdownDuringUncertainWrite |
+| 槽位外 DELETE 超时，或释放时未决回执首次写入失败，随后切主 | 保留清理责任和未决操作，不能按暂时缺失确认释放。TestExitDisputeOutsideSlots、TestRetryDisputeReceiptBeforeFailover |
+| 保护标记来自不可能的未来代次 | 显式释放和普通删除均停止清理。TestCleanupRejectsFutureMarker |
+| Incus 清单与单址均不可读 | Kubernetes 仍可写时撤回旧成功。TestInventoryFailureWithdrawsSuccess、TestOfflineInventoryAndPointRead |
+| 未发布候选转交 | 直填地址和引用均保留旧 Current，解除候选使用者并允许新授权方取得地址。TestTransferUnpublishedCandidate |
+| 无使用者的自有 LB 丢失全部保留标记 | 拒绝接管和删除，凭原保护证据原地补标。TestUnmarkedReservationRequiresEvidence、TestUnmarkedEmptyReservationRepair |
+
+这些用例分别在控制器替身与 Incus HTTP 替身上验证状态机和请求行为。切主用例重建调谐器并保留持久记录，未执行真实网关切换。
+
 ## External NAT 仓库接入要求
 
 - 替换旧 VIPReservation 的类型、清单、监听、读取、创建和状态判据。配置负责方范围、允许的类、账号、前缀和消费者 Finalizer，使用[预检](../config/examples/preflight.go)。按规范化 VIP、协议、十进制端口组成的 `VIP/协议/端口` 计算 SHA-256，取前 28 字节小写十六进制，加 `ext-nat-`。同端点跨网关、命名空间和申请聚合责任。

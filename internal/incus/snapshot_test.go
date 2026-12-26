@@ -164,3 +164,46 @@ func TestStopEvidenceAfterETagConflict(t *testing.T) {
 		t.Fatal("lost stop evidence", e)
 	}
 }
+
+func TestUnmarkedEmptyReservationRepair(t *testing.T) {
+	c, f, vip, _ := activeLBForRetry(t)
+	ctx := t.Context()
+	f.object.Ports = nil
+	f.object.Backends = nil
+	for _, k := range []string{uidKey, nameKey, namespaceKey, claimsKey} {
+		delete(f.object.Config, k)
+	}
+	s, e := c.ReadVIP(ctx, "deployment", vip)
+	if e != nil || !s.Exists || s.Owner.UID != "" || len(s.Claims) != 0 {
+		t.Fatal("cannot inspect marker loss", e)
+	}
+	n := s.Clone()
+	n.Owner = testOwner("new")
+	if c.Commit(ctx, s, n, "") == nil {
+		t.Fatal("unverified takeover")
+	}
+	n = s.Clone()
+	n.Exists = false
+	if c.Commit(ctx, s, n, "") == nil {
+		t.Fatal("unverified deletion")
+	}
+	n = s.Clone()
+	n.Claims = []Mark{{UID: "admin", Generation: 1}}
+	if e := c.Commit(ctx, s, n, ""); e != nil {
+		t.Fatal(e)
+	}
+	if f.deletes != 0 || f.object.Config[claimsKey] == "" {
+		t.Fatal("did not repair in place")
+	}
+}
+func TestOfflineInventoryAndPointRead(t *testing.T) {
+	c, f, vip, _ := activeLBForRetry(t)
+	f.proxyMethod = "GET"
+	f.proxyStatus = 503
+	if _, e := c.Reservations(t.Context(), "deployment"); e == nil {
+		t.Fatal("inventory outage interpreted as empty")
+	}
+	if _, e := c.ReadVIP(t.Context(), "deployment", vip); e == nil || errors.Is(e, ErrNotFound) {
+		t.Fatal("offline VIP treated as absent", e)
+	}
+}

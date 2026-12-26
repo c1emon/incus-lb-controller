@@ -32,6 +32,12 @@ type Snapshot struct {
 }
 
 func (s Snapshot) Clone() Snapshot { s.Claims = slices.Clone(s.Claims); return s }
+
+// Unmarked is a deployment-owned object with no remaining allocation
+// evidence. It may be inspected for repair, never taken as a free VIP.
+func (s Snapshot) Unmarked() bool {
+	return s.Exists && s.Owner.UID == "" && len(s.Claims) == 0
+}
 func (s Snapshot) Index(uid string) int {
 	return slices.IndexFunc(s.Claims, func(m Mark) bool { return m.UID == uid })
 }
@@ -52,16 +58,16 @@ func decodeMarks(cfg api.ConfigMap) ([]Mark, error) {
 	}
 	return marks, nil
 }
-func validIdentity(cfg api.ConfigMap) bool {
+func readableIdentity(cfg api.ConfigMap) bool {
 	o := reservationOwner(cfg)
-	marks, err := decodeMarks(cfg)
+	_, err := decodeMarks(cfg)
 	if err != nil || o.DeploymentUID == "" {
 		return false
 	}
 	_, u := cfg[uidKey]
 	_, n := cfg[nameKey]
 	_, ns := cfg[namespaceKey]
-	return o.UID != "" && o.Namespace != "" && o.Name != "" || !u && !n && !ns && len(marks) > 0
+	return o.UID != "" && o.Namespace != "" && o.Name != "" || !u && !n && !ns
 }
 
 // ReadVIP verifies the network even on absence. Rule evidence is independent
@@ -86,7 +92,7 @@ func (c *Client) ReadVIP(ctx context.Context, deployment string, vip netip.Addr)
 	if o.DeploymentUID != "" && o.DeploymentUID != deployment {
 		return s, ErrConflict
 	}
-	if !validIdentity(obj.Config) || obj.Config[familyKey] != family(vip) {
+	if !readableIdentity(obj.Config) || obj.Config[familyKey] != family(vip) {
 		return s, errors.New("unverified VIP ownership")
 	}
 	s.Owner = o
@@ -110,6 +116,9 @@ func sameSnapshot(a, b Snapshot) bool {
 // Commit changes only managed fields. resolvedUID is set only after a
 // durable receipt or verified release of that specific protection.
 func (c *Client) Commit(ctx context.Context, old, next Snapshot, resolvedUID string) error {
+	if old.Unmarked() && (!next.Exists || next.Owner != old.Owner) {
+		return errors.New("cannot transfer or delete an unmarked VIP")
+	}
 	if old.VIP != next.VIP || old.Owner.DeploymentUID != next.Owner.DeploymentUID {
 		return ErrConflict
 	}
@@ -176,7 +185,7 @@ func (c *Client) Commit(ctx context.Context, old, next Snapshot, resolvedUID str
 			}
 			cfg[claimsKey] = string(raw)
 		}
-		if !validIdentity(cfg) {
+		if !readableIdentity(cfg) || next.Unmarked() && !old.Unmarked() {
 			return errors.New("incomplete target identity")
 		}
 		next.RulesKnown = true

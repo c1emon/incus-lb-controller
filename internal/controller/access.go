@@ -88,6 +88,9 @@ func (r *Reconciler) access(ctx context.Context, snap incus.Snapshot, cs claimSe
 	if r.unresolved(ip) {
 		return incus.ErrUncertain
 	}
+	if snap.Unmarked() {
+		return errors.New("unmarked VIP requires recovery of existing protection")
+	}
 	var active, applicants []*v.ServiceReference
 	var wanted *v.ServiceReference
 	if svc != nil {

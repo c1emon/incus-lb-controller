@@ -114,7 +114,7 @@ func (r *Reconciler) release(ctx context.Context, c *claim) error {
 	if e != nil && !errors.Is(e, incus.ErrConflict) {
 		return r.unknown(ctx, c, e)
 	}
-	if snap.Index(string(c.UID)) >= 0 || r.unresolved(ip) {
+	if snap.Unmarked() || snap.Index(string(c.UID)) >= 0 || r.unresolved(ip) {
 		return r.unknown(ctx, c, errors.New("release incomplete"))
 	}
 	if e = r.report(ctx, c, receipt{}, "Released", "ReleaseComplete", "protection removed"); e != nil {

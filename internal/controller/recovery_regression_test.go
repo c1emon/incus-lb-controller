@@ -1,0 +1,111 @@
+package controller
+
+import (
+	"context"
+	"testing"
+
+	"github.com/c1emon/incus-lb-controller/internal/incus"
+	core "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+type offlineInventory struct{ failedVIPRead }
+
+func (offlineInventory) Reservations(context.Context, string) ([]incus.Reservation, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func TestInventoryFailureWithdrawsSuccess(t *testing.T) {
+	f, m := claimFixture(t)
+	f.steps(5)
+	c := makeClaim(t, f, explicit("endpoint", f.get()))
+	if c.Status.Result != "Reserved" {
+		t.Fatal(c.Status)
+	}
+	f.r.Store = offlineInventory{failedVIPRead{m}}
+	for range 2 {
+		c = attemptClaim(t, f, c)
+		if c.Status.Result != "Unknown" || c.Status.Reason != previous {
+			t.Fatal("stale receipt", c.Status)
+		}
+		f.restart()
+	}
+	f.r.Store = m
+	c = runClaim(t, f, c, 1)
+	if c.Status.Result != "Reserved" {
+		t.Fatal(c.Status)
+	}
+}
+
+func TestTransferUnpublishedCandidate(t *testing.T) {
+	for _, mode := range []string{"reference", "direct"} {
+		t.Run(mode, func(t *testing.T) {
+			f, m := claimFixture(t)
+			successor := f.get()
+			successor.UID = "new"
+			successor.Name = "successor"
+			successor.ResourceVersion = ""
+			successor.Spec.Ports[0].NodePort++
+			successor.Annotations[VIP4Annotation] = vipB.String()
+			f.steps(5)
+			c := proposal("reserved", f.get())
+			c.Spec.VIP = vipB.String()
+			c = makeClaim(t, f, c)
+			f.edit(func(s *core.Service) {
+				s.Spec.ExternalTrafficPolicy = core.ServiceExternalTrafficPolicyLocal
+				if mode == "reference" {
+					delete(s.Annotations, VIP4Annotation)
+					s.Annotations[VIP4ClaimAnnotation] = c.Name
+				} else {
+					s.Annotations[VIP4Annotation] = vipB.String()
+				}
+			})
+			f.steps(4)
+			if m.lbs[vipB].uid != string(f.get().UID) || confirmedPublication(f.get(), vipB) {
+				t.Fatal("missing unpublished candidate")
+			}
+			c.Spec.ServiceRef = proposal("new", successor).Spec.ServiceRef
+			c.Generation++
+			if err := f.k.Update(f.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			c = runClaim(t, f, c, 2)
+			if err := f.k.Create(f.ctx, successor); err != nil {
+				t.Fatal(err)
+			}
+			f.restart()
+			for range 3 {
+				_ = f.step()
+			}
+			b, e := f.r.loadBinding(f.get())
+			if e != nil || b == nil || b.Families[core.IPv4Protocol].Current != vipA || b.Families[core.IPv4Protocol].Candidate.IsValid() || m.lbs[vipB].uid != "" || len(m.marks[vipB]) != 1 {
+				t.Fatal("old candidate retained", e, m.lbs[vipB])
+			}
+			f.req.NamespacedName = client.ObjectKeyFromObject(successor)
+			f.steps(5)
+			if !confirmedPublication(f.get(), vipB) || m.lbs[vipB].uid != "new" {
+				t.Fatal("successor cannot acquire")
+			}
+		})
+	}
+}
+func TestUnmarkedReservationRequiresEvidence(t *testing.T) {
+	f, m := claimFixture(t)
+	c := makeClaim(t, f, proposal("admin", f.get()))
+	delete(m.marks, vipA)
+	r, e := f.r.view(f.ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	snap, e := m.ReadVIP(f.ctx, f.r.DeploymentUID, vipA)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = r.access(f.ctx, snap, claimSet{}, f.get(), nil); e == nil {
+		t.Fatal("unmarked reservation available to new applicant")
+	}
+	c = runClaim(t, f, c, 1)
+	if c.Status.Result != "Reserved" || len(m.marks[vipA]) != 1 || m.marks[vipA][0].UID != string(c.UID) {
+		t.Fatal("did not restore verified protection")
+	}
+}

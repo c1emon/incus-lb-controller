@@ -85,6 +85,9 @@ func (r *Reconciler) drop(ctx context.Context, c *claim, ip netip.Addr) error {
 		return e
 	}
 	uid := string(c.UID)
+	if s.Unmarked() {
+		return errors.New("cannot verify cleanup of unmarked VIP")
+	}
 	i := s.Index(uid)
 	if i < 0 {
 		return nil
