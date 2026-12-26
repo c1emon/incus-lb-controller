@@ -341,3 +341,17 @@ func TestRestoreBeforeThirdAddress(t *testing.T) {
 		t.Fatal(c.Status)
 	}
 }
+func (m *claimStore) ClaimVIPs(_ context.Context, dep, uid string) (map[netip.Addr]int64, error) {
+	out := map[netip.Addr]int64{}
+	for ip, marks := range m.marks {
+		if m.lbs[ip].deploymentUID != dep {
+			continue
+		}
+		for _, mark := range marks {
+			if mark.UID == uid {
+				out[ip] = mark.Generation
+			}
+		}
+	}
+	return out, nil
+}

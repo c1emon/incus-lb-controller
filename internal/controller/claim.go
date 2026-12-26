@@ -13,6 +13,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -54,6 +55,9 @@ func (r *Reconciler) fresh(ctx context.Context, c *claim) error {
 	return nil
 }
 func (r *Reconciler) report(ctx context.Context, c *claim, st receipt, result, reason, msg string) error {
+	if strings.HasPrefix(c.Status.Message, unresolvedPrefix) && !strings.HasPrefix(msg, unresolvedPrefix) {
+		return incus.ErrUncertain
+	}
 	st.ObservedGeneration = c.Generation
 	st.RequestID = c.Spec.RequestID
 	st.Result = result
@@ -132,6 +136,9 @@ func (r *Reconciler) claimFailure(ctx context.Context, c *claim, e error) error 
 	case errors.Is(e, incus.ErrConflict):
 		result, reason = "Pending", "VIPConflict"
 	}
+	if result == "Unknown" && c.Spec.ReleasePolicy == "Explicit" {
+		return r.unknown(ctx, c, e)
+	}
 	err := r.report(ctx, c, c.Status, result, reason, e.Error())
 	if result == "Unknown" {
 		return errors.Join(e, err)
@@ -139,11 +146,24 @@ func (r *Reconciler) claimFailure(ctx context.Context, c *claim, e error) error 
 	return err
 }
 func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
+	if strings.HasPrefix(c.Status.Message, unresolvedPrefix) {
+		return incus.ErrUncertain
+	}
 	ip := address(c.Spec.VIP)
 	uid := string(c.UID)
 	st := c.Status
+	if c.Spec.ReleasePolicy == "OnDelete" && c.DeletionTimestamp == nil {
+		if e := r.beforeRepair(ctx, c, ip); e != nil {
+			return e
+		}
+	}
 	if c.Spec.Intent == "Release" {
-		return nil
+		return r.release(ctx, c)
+	}
+	if c.Spec.Intent == "Reserve" {
+		if handled, e := r.recoverExplicit(ctx, c); handled {
+			return e
+		}
 	}
 	if c.Spec.ReleasePolicy == "OnDelete" && c.DeletionTimestamp != nil {
 		return r.deleteClaim(ctx, c)
@@ -191,7 +211,7 @@ func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
 	if e != nil {
 		return r.claimFailure(ctx, c, e)
 	}
-	if r.snapshots.Unresolved(ip) {
+	if r.unresolved(ip) {
 		return r.claimFailure(ctx, c, incus.ErrUncertain)
 	}
 	i := snap.Index(uid)
@@ -210,6 +230,9 @@ func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
 			return r.claimFailure(ctx, c, e)
 		}
 	}
+	if i >= 0 && snap.Claims[i].InvalidationPending != "" && c.Spec.ReleasePolicy == "OnDelete" {
+		return r.clearEvent(ctx, c, snap, i)
+	}
 	if i < 0 || snap.Claims[i].Generation != c.Generation {
 		if e = r.fresh(ctx, c); e != nil {
 			return e
@@ -222,7 +245,7 @@ func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
 		} else {
 			n.Claims[i] = mark
 		}
-		if e = r.snapshots.Commit(ctx, snap, n, ""); e != nil {
+		if e = r.commit(ctx, snap, n, ""); e != nil {
 			return r.claimFailure(ctx, c, e)
 		}
 	}

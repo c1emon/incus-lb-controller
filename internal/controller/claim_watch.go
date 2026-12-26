@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sync"
 	"time"
 )
 
@@ -76,6 +77,7 @@ func (r *Reconciler) startClaimWatch(ctx context.Context, m ctrl.Manager, add fu
 		return e
 	}
 	r.watch = inf
+	r.earlyReleases = new(sync.Map)
 	r.notify = func(ctx context.Context, keys []string, skip client.ObjectKey) {
 		for _, key := range keys {
 			list, _ := inf.GetIndexer().ByIndex(interestIndex, key)
@@ -95,7 +97,7 @@ func (r *Reconciler) startClaimWatch(ctx context.Context, m ctrl.Manager, add fu
 		}
 	}
 	wake := func(o any) { keys, _ := claimKeys(o); r.notify(ctx, keys, client.ObjectKey{}) }
-	if _, e := inf.AddEventHandler(cache.ResourceEventHandlerFuncs{AddFunc: wake, DeleteFunc: wake, UpdateFunc: func(a, b any) { wake(a); wake(b) }}); e != nil {
+	if _, e := inf.AddEventHandler(cache.ResourceEventHandlerFuncs{AddFunc: wake, DeleteFunc: wake, UpdateFunc: func(a, b any) { r.observeIntent(a, b); wake(a); wake(b) }}); e != nil {
 		return e
 	}
 	go inf.Run(ctx.Done())
@@ -119,4 +121,28 @@ func (r *Reconciler) listClaims(ctx context.Context) (claimSet, error) {
 		set[c.Name] = c
 	}
 	return set, nil
+}
+
+// An observed intent transition proves that this Release had not begun.
+// A relist of an empty status alone cannot distinguish a lost receipt.
+func (r *Reconciler) observeIntent(old, next any) {
+	a := old.(*unstructured.Unstructured)
+	b := next.(*unstructured.Unstructured)
+	before, _, _ := unstructured.NestedString(a.Object, "spec", "intent")
+	after, _, _ := unstructured.NestedString(b.Object, "spec", "intent")
+	result, _, _ := unstructured.NestedString(b.Object, "status", "result")
+	if result != "" && result != "Unknown" {
+		r.earlyReleases.Delete(b.GetUID())
+		return
+	}
+	for _, field := range b.GetManagedFields() {
+		if field.Subresource == "status" {
+			r.earlyReleases.Delete(b.GetUID())
+			return
+		}
+	}
+	if before == "Reserve" && after == "Release" && a.GetUID() == b.GetUID() && a.GetGeneration()+1 == b.GetGeneration() {
+		id, _, _ := unstructured.NestedString(b.Object, "spec", "requestID")
+		r.earlyReleases.Store(b.GetUID(), id)
+	}
 }

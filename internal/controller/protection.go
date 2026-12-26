@@ -1,0 +1,335 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"github.com/c1emon/incus-lb-controller/internal/incus"
+	core "k8s.io/api/core/v1"
+	"net/netip"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"strconv"
+	"strings"
+)
+
+const (
+	previous  = "PreviouslyReserved"
+	first     = "ReserveUnverified"
+	lost      = "ReserveHistoryUnknown"
+	releasing = "ReleaseInProgress"
+)
+
+func sameRound(c *claim) bool {
+	st := c.Status
+	return st.RequestID == c.Spec.RequestID && (st.ObservedGeneration == c.Generation || c.DeletionTimestamp != nil && st.ObservedGeneration+1 == c.Generation)
+}
+func history(c *claim) string {
+	if !sameRound(c) {
+		if c.Status.Result == "Invalidated" && c.Status.RequestID != c.Spec.RequestID && c.Status.ObservedGeneration+1 == c.Generation {
+			return first
+		}
+		if c.Status.Result == "" && c.Generation == 1 {
+			for _, field := range c.ManagedFields {
+				if field.Subresource == "status" {
+					return lost
+				}
+			}
+			return first
+		}
+		return lost
+	}
+	switch c.Status.Result {
+	case "Reserved":
+		return previous
+	case "Pending", "Rejected":
+		return first
+	case "Unknown":
+		if c.Status.Reason == previous || c.Status.Reason == first {
+			return c.Status.Reason
+		}
+	}
+	return lost
+}
+func (r *Reconciler) unknown(ctx context.Context, c *claim, e error) error {
+	if c.Status.Result == "Released" && sameRound(c) {
+		return e
+	}
+	reason := history(c)
+	if c.Status.Result == "" {
+		if locations, err := r.locations(ctx, c); err != nil || len(locations) > 0 {
+			reason = lost
+		}
+	}
+	if c.Spec.Intent == "Release" {
+		reason = "ReleaseUnverified"
+		if sameRound(c) && c.Status.Reason == releasing {
+			reason = releasing
+		}
+	} else if c.Status.Result == "Invalidated" {
+		return e
+	}
+	return errors.Join(e, r.report(ctx, c, c.Status, "Unknown", reason, e.Error()))
+}
+func (r *Reconciler) release(ctx context.Context, c *claim) error {
+	st := c.Status
+	ip := address(c.Spec.VIP)
+	done := sameRound(c) && st.Result == "Released"
+	observed := false
+	if r.earlyReleases != nil {
+		id, ok := r.earlyReleases.Load(c.UID)
+		observed = ok && id == c.Spec.RequestID
+	}
+	if observed && (st.Result == "" || st.Reason == "ReleaseHistoryUnknown") {
+		locations, e := r.locations(ctx, c)
+		if e != nil || len(locations) > 0 || r.unresolved(ip) {
+			observed = false
+		}
+		for _, field := range c.ManagedFields {
+			if field.Subresource == "status" && st.Result == "" {
+				observed = false
+			}
+		}
+	}
+	if !observed && (st.Result == "" || st.Reason == "ReleaseHistoryUnknown") {
+		if r.earlyReleases != nil {
+			r.earlyReleases.Delete(c.UID)
+		}
+		return r.report(ctx, c, st, "Unknown", "ReleaseHistoryUnknown", "cannot establish previous release progress")
+	}
+	if released(c) {
+		return nil
+	}
+	if !done && (!sameRound(c) || st.Reason != releasing) {
+		return r.report(ctx, c, st, "Pending", releasing, "verifying release")
+	}
+	if r.unresolved(ip) {
+		return r.unknown(ctx, c, incus.ErrUncertain)
+	}
+	if !done {
+		if e := r.drop(ctx, c, ip); e != nil {
+			return r.unknown(ctx, c, e)
+		}
+	}
+	snap, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
+	if e != nil && !errors.Is(e, incus.ErrConflict) {
+		return r.unknown(ctx, c, e)
+	}
+	if snap.Index(string(c.UID)) >= 0 || r.unresolved(ip) {
+		return r.unknown(ctx, c, errors.New("release incomplete"))
+	}
+	if e = r.report(ctx, c, receipt{}, "Released", "ReleaseComplete", "protection removed"); e != nil {
+		return e
+	}
+	if r.notify != nil {
+		r.notify(ctx, []string{ip.String()}, client.ObjectKey{})
+	}
+	return nil
+}
+func endpoint(c *claim, proto, port string) bool {
+	return c.Spec.Protocol == "" || strings.EqualFold(c.Spec.Protocol, proto) && strconv.Itoa(int(c.Spec.ServicePort)) == port
+}
+
+// Attribute only a listener that demonstrably forwarded for another UID.
+// A removed Service port or a backend outage alone is not invalidation.
+func misdirected(c *claim, s incus.Snapshot, others []core.Service) bool {
+	for _, p := range s.Rules.Ports {
+		if !endpoint(c, p.Protocol, p.ListenPort) {
+			continue
+		}
+		for _, name := range p.TargetBackend {
+			for _, b := range s.Rules.Backends {
+				if b.Name != name {
+					continue
+				}
+				if !ownerMatches(c, s.Owner) {
+					return true
+				}
+				for i := range others {
+					x := &others[i]
+					if matches(c.Spec.ServiceRef, x) {
+						continue
+					}
+					for _, sp := range x.Spec.Ports {
+						if sp.NodePort != 0 && strings.EqualFold(string(sp.Protocol), p.Protocol) && strconv.Itoa(int(sp.NodePort)) == b.TargetPort {
+							return true
+						}
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// Capture evidence in the same conditional update that stops forwarding.
+func (r *Reconciler) recordStop(ctx context.Context, s incus.Snapshot, n *incus.Snapshot) {
+	if len(s.Rules.Ports) == 0 {
+		return
+	}
+	services, err := r.services(ctx)
+	for _, c := range r.claims {
+		if c.Spec.Intent == "Reserve" && history(c) == previous && address(c.Spec.VIP) == s.VIP && s.Index(string(c.UID)) < 0 && misdirected(c, s, services) && c.DeletionTimestamp == nil {
+			n.Claims = append(n.Claims, incus.Mark{UID: string(c.UID), Generation: c.Generation, InvalidationPending: "Confirmed"})
+		}
+	}
+	for i, m := range s.Claims {
+		if m.InvalidationPending == "Confirmed" {
+			continue
+		}
+		c := r.claims.uid(m.UID)
+		if c == nil {
+			n.Claims[i].InvalidationPending = "Unverified"
+			continue
+		}
+		if c.Spec.Intent != "Reserve" || history(c) != previous {
+			continue
+		}
+		if misdirected(c, s, services) {
+			n.Claims[i].InvalidationPending = "Confirmed"
+		} else if err != nil {
+			for _, p := range s.Rules.Ports {
+				if endpoint(c, p.Protocol, p.ListenPort) {
+					n.Claims[i].InvalidationPending = "Unverified"
+				}
+			}
+		}
+	}
+}
+func (r *Reconciler) clearEvent(ctx context.Context, c *claim, s incus.Snapshot, i int) error {
+	if e := r.fresh(ctx, c); e != nil {
+		return e
+	}
+	n := s.Clone()
+	n.Claims[i].InvalidationPending = ""
+	return r.commit(ctx, s, n, string(c.UID))
+}
+func (r *Reconciler) invalid(ctx context.Context, c *claim) error {
+	return r.report(ctx, c, c.Status, "Invalidated", "ProtectionInterrupted", "a new Reserve request is required")
+}
+func (r *Reconciler) recoverExplicit(ctx context.Context, c *claim) (bool, error) {
+	ip := address(c.Spec.VIP)
+	st := c.Status
+	uid := string(c.UID)
+	s, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
+	knownInvalid := st.Result == "Invalidated" && sameRound(c)
+	if e != nil {
+		if errors.Is(e, incus.ErrConflict) && history(c) == previous {
+			return true, r.invalid(ctx, c)
+		}
+		if knownInvalid {
+			return true, r.invalid(ctx, c)
+		}
+		return true, r.unknown(ctx, c, e)
+	}
+	i := s.Index(uid)
+	if len(s.Rules.Ports) > 0 && (r.unresolved(ip) || i >= 0 && s.Claims[i].InvalidationPending != "") {
+		services, err := r.services(ctx)
+		if err != nil || misdirected(c, s, services) {
+			if err := r.reduce(ctx, s, nil); err != nil {
+				return true, err
+			}
+			return true, nil
+		}
+	}
+	if i >= 0 && s.Claims[i].InvalidationPending != "" {
+		m := s.Claims[i]
+		if st.Result == "Invalidated" && st.ObservedGeneration >= m.Generation &&
+			(sameRound(c) || st.ObservedGeneration+1 == c.Generation && st.RequestID != c.Spec.RequestID) {
+			return true, r.clearEvent(ctx, c, s, i)
+		}
+		if m.InvalidationPending == "Confirmed" && sameRound(c) && history(c) == previous &&
+			(m.Generation == c.Generation || c.DeletionTimestamp != nil && m.Generation+1 == c.Generation) {
+			return true, r.invalid(ctx, c)
+		}
+		return true, r.unknown(ctx, c, errors.New("unattributed forwarding interruption"))
+	}
+	if r.unresolved(ip) {
+		return true, r.unknown(ctx, c, incus.ErrUncertain)
+	}
+	if st.Result == "Invalidated" && !sameRound(c) && st.RequestID != c.Spec.RequestID && st.ObservedGeneration+1 == c.Generation {
+		return true, r.report(ctx, c, receipt{}, "Pending", "CheckingRequest", "checking new Reserve")
+	}
+	if !knownInvalid && history(c) == first && !(st.Result == "" && i >= 0) {
+		if c.DeletionTimestamp != nil {
+			return true, r.report(ctx, c, st, "Rejected", "Deleting", "waiting for Release")
+		}
+		return false, nil
+	}
+	if !knownInvalid && history(c) != previous {
+		return true, r.report(ctx, c, st, "Unknown", lost, "cannot recover confirmation history")
+	}
+	if s.Exists && !s.RulesKnown {
+		return true, r.unknown(ctx, c, errors.New("rules not observable"))
+	}
+	if !s.Exists && !knownInvalid {
+		return true, r.invalid(ctx, c)
+	}
+	if s.Exists && len(s.Rules.Ports) > 0 {
+		services, err := r.services(ctx)
+		if misdirected(c, s, services) {
+			if e = r.reduce(ctx, s, nil); e != nil {
+				return true, r.unknown(ctx, c, e)
+			}
+			if i < 0 {
+				return true, r.invalid(ctx, c)
+			}
+			return true, nil
+		}
+		if err != nil {
+			return true, r.unknown(ctx, c, err)
+		}
+	}
+	if i < 0 {
+		// Do not mask an interruption for a sibling by immediately rebuilding.
+		for _, other := range r.claims {
+			if other.UID != c.UID && address(other.Spec.VIP) == ip && other.Spec.Intent == "Reserve" && history(other) == previous && !s.Exists {
+				if err := r.invalid(ctx, other); err != nil {
+					return true, err
+				}
+			}
+		}
+		if s.Owner.UID != "" && !ownerMatches(c, s.Owner) {
+			return true, r.invalid(ctx, c)
+		}
+		if e = r.fresh(ctx, c); e != nil {
+			return true, e
+		}
+		if c.DeletionTimestamp != nil && st.ObservedGeneration == c.Generation {
+			return true, r.unknown(ctx, c, errors.New("original protection generation not recoverable"))
+		}
+		n := s.Clone()
+		n.Exists = true
+		n.Claims = append(n.Claims, incus.Mark{UID: uid, Generation: st.ObservedGeneration})
+		return true, r.commit(ctx, s, n, "")
+	}
+	if knownInvalid {
+		return true, r.invalid(ctx, c)
+	}
+	if s.Claims[i].Generation != c.Generation && !(c.DeletionTimestamp != nil && s.Claims[i].Generation+1 == c.Generation) {
+		return true, r.unknown(ctx, c, fmt.Errorf("unexpected effective generation %d", s.Claims[i].Generation))
+	}
+	return true, r.report(ctx, c, st, "Reserved", "Protected", "VIP reservation verified")
+}
+
+// Report all demonstrable interruptions before any ordinary repair can
+// obscure the original disappearance. Successful siblings are idempotent.
+func (r *Reconciler) beforeRepair(ctx context.Context, c *claim, ip netip.Addr) error {
+	var failures error
+	for _, x := range r.claims {
+		if x.UID == c.UID || x.Spec.Intent != "Reserve" || address(x.Spec.VIP) != ip || history(x) != previous {
+			continue
+		}
+		s, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
+		if errors.Is(e, incus.ErrConflict) || e == nil && !s.Exists {
+			failures = errors.Join(failures, r.invalid(ctx, x))
+			continue
+		}
+		if e != nil {
+			return e
+		}
+		if i := s.Index(string(x.UID)); i >= 0 && s.Claims[i].InvalidationPending != "" {
+			return errors.New("unreported protection event")
+		}
+	}
+	return failures
+}

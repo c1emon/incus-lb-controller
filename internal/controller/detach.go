@@ -13,7 +13,7 @@ import (
 // Check both sides before removing an identity. Never infer a free address
 // from a missing marker or treat missing status as a release receipt.
 func (r *Reconciler) checkOthers(ctx context.Context, s incus.Snapshot, except string) error {
-	if r.snapshots.Unresolved(s.VIP) {
+	if r.unresolved(s.VIP) {
 		return incus.ErrUncertain
 	}
 	cs, e := r.listClaims(ctx)
@@ -40,7 +40,7 @@ func (r *Reconciler) detach(ctx context.Context, res incus.Reservation) error {
 	if r.snapshots == nil {
 		return r.Store.DeleteReservation(ctx, res)
 	}
-	if r.snapshots.Unresolved(res.VIP) {
+	if r.unresolved(res.VIP) {
 		return incus.ErrUncertain
 	}
 	old, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, res.VIP)
@@ -60,10 +60,13 @@ func (r *Reconciler) detach(ctx context.Context, res incus.Reservation) error {
 	n.Owner = incus.ServiceOwner{DeploymentUID: r.DeploymentUID}
 	n.Rules = incus.Rules{}
 	n.Exists = len(n.Claims) > 0
-	return r.snapshots.Commit(ctx, old, n, "")
+	if n.Exists {
+		r.recordStop(ctx, old, &n)
+	}
+	return r.commit(ctx, old, n, "")
 }
 func (r *Reconciler) drop(ctx context.Context, c *claim, ip netip.Addr) error {
-	if !r.allowedAddress(ip) || r.snapshots.Unresolved(ip) {
+	if !r.allowedAddress(ip) || r.unresolved(ip) {
 		return errors.New("cleanup address unverified")
 	}
 	s, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
@@ -87,7 +90,7 @@ func (r *Reconciler) drop(ctx context.Context, c *claim, ip netip.Addr) error {
 	n := s.Clone()
 	n.Claims = slices.Delete(n.Claims, i, i+1)
 	n.Exists = n.Owner.UID != "" || len(n.Claims) > 0
-	return r.snapshots.Commit(ctx, s, n, uid)
+	return r.commit(ctx, s, n, uid)
 }
 func (r *Reconciler) deleteClaim(ctx context.Context, c *claim) error {
 	entries, e := r.locations(ctx, c)
@@ -98,7 +101,7 @@ func (r *Reconciler) deleteClaim(ctx context.Context, c *claim) error {
 		if raw != "" {
 			a := address(raw)
 			entries[a] = 0
-			if !r.allowedAddress(a) || r.snapshots.Unresolved(a) {
+			if !r.allowedAddress(a) || r.unresolved(a) {
 				return incus.ErrUncertain
 			}
 		}
@@ -228,7 +231,7 @@ func (r *Reconciler) stop(ctx context.Context, res incus.Reservation) error {
 			}
 		}
 	}
-	if r.snapshots.Unresolved(res.VIP) {
+	if r.unresolved(res.VIP) {
 		return incus.ErrUncertain
 	}
 	return e

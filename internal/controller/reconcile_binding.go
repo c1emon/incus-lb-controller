@@ -18,6 +18,7 @@ const (
 )
 
 type binding struct {
+	UnresolvedWrites           map[netip.Addr]string              `json:"unresolvedWrites,omitempty"`
 	UID                        string                             `json:"uid"`
 	Endpoint                   string                             `json:"endpoint"`
 	Project                    string                             `json:"project"`

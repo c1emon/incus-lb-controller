@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/c1emon/incus-lb-controller/internal/config"
@@ -34,9 +35,11 @@ type LBStore interface {
 
 type Reconciler struct {
 	watch                      cache.SharedIndexInformer
+	earlyReleases              *sync.Map
 	notify                     func(context.Context, []string, client.ObjectKey)
 	claims                     claimSet
 	snapshots                  SnapshotStore
+	disputed                   map[netip.Addr]bool
 	Client                     client.Client
 	Reader                     client.Reader
 	Recorder                   events.EventRecorder

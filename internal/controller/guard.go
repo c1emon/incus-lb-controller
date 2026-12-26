@@ -20,6 +20,7 @@ func (r *Reconciler) view(ctx context.Context) (*Reconciler, error) {
 	}
 	pass := *r
 	pass.snapshots = store
+	pass.disputed = map[netip.Addr]bool{}
 	cs, e := r.listClaims(ctx)
 	if e != nil {
 		return &pass, e
@@ -27,6 +28,14 @@ func (r *Reconciler) view(ctx context.Context) (*Reconciler, error) {
 	pass.claims = cs.forScope(&pass)
 	if r.watch != nil && !r.watch.HasSynced() {
 		return &pass, errors.New("waiting for Claim ListWatch")
+	}
+	for _, c := range cs {
+		if slices.Contains(c.Finalizers, pass.marker()) {
+			pass.noteDispute(c)
+		}
+	}
+	if e := pass.recoverDisputes(ctx); e != nil {
+		return &pass, e
 	}
 	return &pass, nil
 }
@@ -48,7 +57,7 @@ func (r *Reconciler) applyService(ctx context.Context, s *core.Service, ip netip
 		next.Exists = true
 		next.Owner = r.serviceOwner(s)
 		next.Rules = incus.Rules{}
-		if e = r.snapshots.Commit(ctx, snap, next, ""); e != nil {
+		if e = r.commit(ctx, snap, next, ""); e != nil {
 			return e
 		}
 		snap, e = r.authorize(ctx, s, ip)
@@ -61,7 +70,7 @@ func (r *Reconciler) applyService(ctx context.Context, s *core.Service, ip netip
 	}
 	n := snap.Clone()
 	n.Rules = rules
-	return r.snapshots.Commit(ctx, snap, n, "")
+	return r.commit(ctx, snap, n, "")
 }
 func (r *Reconciler) checkPublication(ctx context.Context, s *core.Service, records map[core.IPFamily]netip.Addr) error {
 	if r.snapshots == nil {
@@ -137,7 +146,8 @@ func (r *Reconciler) reduce(ctx context.Context, snap incus.Snapshot, s *core.Se
 	}
 	n := snap.Clone()
 	n.Rules = keep
-	return r.snapshots.Commit(ctx, snap, n, "")
+	r.recordStop(ctx, snap, &n)
+	return r.commit(ctx, snap, n, "")
 }
 func (r *Reconciler) prune(ctx context.Context, s *core.Service) error {
 	if r.snapshots == nil {

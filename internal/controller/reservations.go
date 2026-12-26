@@ -81,7 +81,7 @@ func (c *Reconciler) collectReservations(ctx context.Context) error {
 	// A filtered reservation inventory can omit incomplete or legacy markers.
 	// Confirm ambiguous deletions and reassignments before withdrawing a claim.
 	for res, claims := range remaining {
-		if c.snapshots != nil && c.snapshots.Unresolved(res.VIP) {
+		if c.snapshots != nil && c.unresolved(res.VIP) {
 			known = false
 			result = errors.Join(result, incus.ErrUncertain)
 			continue

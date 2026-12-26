@@ -84,7 +84,7 @@ func (r *Reconciler) services(ctx context.Context) ([]core.Service, error) {
 // request cannot exclude the Service whose allocation it needs to verify.
 func (r *Reconciler) access(ctx context.Context, snap incus.Snapshot, cs claimSet, svc *core.Service, target *claim) error {
 	ip := snap.VIP
-	if r.snapshots.Unresolved(ip) {
+	if r.unresolved(ip) {
 		return incus.ErrUncertain
 	}
 	var active, applicants []*v.ServiceReference
@@ -189,13 +189,18 @@ func (r *Reconciler) authorize(ctx context.Context, s *core.Service, ip netip.Ad
 		return snap, incus.ErrConflict
 	}
 	if snap.Owner == r.serviceOwner(s) && fb.Current == ip {
+		for _, c := range cs {
+			if refers(c, ip) && !released(c) && snap.Index(string(c.UID)) < 0 && c.Spec.Intent != "Release" {
+				return snap, errors.New("missing protection on current VIP")
+			}
+		}
 		for _, m := range snap.Claims {
 			c := cs.uid(m.UID)
 			if c == nil || m.InvalidationPending != "" || c.Spec.ReleasePolicy == "Explicit" && !matches(c.Spec.ServiceRef, s) {
 				return snap, incus.ErrConflict
 			}
 		}
-		if r.snapshots.Unresolved(ip) {
+		if r.unresolved(ip) {
 			return snap, incus.ErrUncertain
 		}
 		return snap, nil

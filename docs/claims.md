@@ -23,3 +23,12 @@
 同族普通预留可修改 VIP。先看 observedGeneration，再看 currentVIP、candidateVIP、retiringVIP 和 Service 发布条件。Reserved 只证明申请地址上的保护已落实，切换还需要目标有后端并完成发布。WaitingForCurrentService 表示原合法使用者继续运行。跨部署请在目标部署另建申请，迁移完成再删除旧申请。
 
 确认 Service 退出时，对照 Incus 监听和后端、使用者三项、每份 Claim 的 UID 与生效代次。清理失败时同址积压只计一次。安全解绑后即使有空 LB，原 Service 的清理积压也应清零。保留对象没有业务监听，不能据此认定缺少合格后端，也不能将该地址分配给无资格的 Service。
+
+## 释放、切主与排障
+
+外部账号按 Claim UID、完整目标、intent、requestID 和当前 generation 核验状态。删除中的 Reserve 停止新增使用。即使删除改变代次，保护标记仍是原生效代次。Release 使用新 ID，确认前不撤销、不换 ID。Pending / ReleaseInProgress 表示已持久化本轮进度。Unknown 可能仍保留该进度。只有匹配的 Released 允许消费者用 UID 和 resourceVersion 前置条件移除自身 Finalizer，再按最新版本删除原 UID。中断后也要扫描已无标记的待删对象。
+
+- Claim API 不可用时先恢复 CRD、权限和 ListWatch。用 Service、绑定和 Incus 单址回读确认已移除的端口不再转发。等待全局读取恢复再确认解绑。不要靠移除 Finalizer 消除告警。
+- PreviouslyReserved 按连续保护核实，ReserveUnverified 需要重新核对首次分配，ReserveHistoryUnknown 需要人工查明历史。Invalidated 要求消费者撤销依赖映射，旧 ID 不得复用。Confirmed 待补报，Unverified 不足以断言某协议的端点已失效。遇到不明误投保留记录并核查 Incus、Service 端口及网关日志。
+- 首次确认前可以发起 Release。若 LB 观察到意图切换且没有旧操作风险，可先持久化进度。冷启动只看到空 status 的 Release 时，无法区分首次处理和回执丢失，报告 ReleaseHistoryUnknown，须核实原请求与清理历史。未决写入在 Service binding 的 unresolvedWrites 或 Claim message 的 UnresolvedIncusWrite 中记录。逐址核查服务端最终操作及回滚，保留证据，未能排除迟到写入前禁止交接。原进程仍持有争议记录时须在核实后重启，重新核对持久状态。未留下任何证据的在途写入无法由新主完整识别。
+- 收窄范围、卸载和回退遵循[运维说明](operations.md)。先在原配置处理全部责任，保留共享 CRD、策略、Binding 和其他部署的权限。不要删除整个安装目录。只有全局清理完成并撤销全部外部写权限后才可单独移除共享准入和 CRD。
