@@ -1,0 +1,41 @@
+# VIP 保留验收与跨仓交接
+
+本地验收日期为 2026-12-26。使用本仓实现、隔离的 Kubernetes 1.37 API Server 和 etcd。Incus HTTP 及内存替身不提供真实 OVN 转发。下列两项现场验收均未执行。
+
+## 本地结果与证据
+
+| 范围 | 已检查的现象 | 主要入口 |
+| --- | --- | --- |
+| L5、L15 竞争与输入 | 多个互斥申请等待，合格申请自动接管。单族引用失效时健康族仍发布，整体条件为 False | TestNewClaimsAndServicesCompete、TestOneFamilyAndStaleMapping、TestIndependentClaimWatch |
+| L1、L2、L4、L7 预留与身份 | 四种组合、名称隔离、原 UID、申请者权限、端点和正式发布。无后端仍可确认 | TestClaimAdmission、TestFirstVerification、TestLocalProtectionFlow |
+| L3、L6 生命周期 | 清除旧 NodePort、保留空 LB、授权转交、连续换址、撤销未授权候选、清理积压 | TestClaimProtectsAfterExit、TestClaimSwitchAndTransfer、TestRestoreBeforeThirdAddress、TestLatePublicationCannotPromoteTransferredCandidate |
+| L8–L14 故障与释放 | 区分三种历史，核实停转发事件、相同端口不同协议、误删、迟到操作、部分释放、响应丢失、切主补报和原 UID 补删 | TestProtectionHistoryOnFailover、TestStopEvidenceSurvivesFailover、TestReleaseCheckpointsAndLostResponses、TestUnknownOperationBlocksHandoff、TestReleaseCannotConfirmLateDelete、TestClaimAdmission |
+| 权限与部署 | List 被拒时仍可停转发，受限观察、多部署撤权、Namespace 重建和共享准入 | TestIndependentClaimWatch、TestManagerNamespaceWatch、TestClaimAdmission |
+| 集成 | 无业务时管理员先占址，A 引用，模拟 NAT 分别保护 TCP 和 UDP 443。删除 A 后三份保护仍在，同名 B 等待。释放 TCP 后保留管理员与 UDP 两个 UID，最后释放 UDP 后 B 接管，未等消费者删对象 | TestLocalProtectionFlow |
+
+运行 `go test ./...`、`go vet ./...`、`go build ./...`。将本地 setup-envtest 所在目录加入 PATH，使用 `setup-envtest use -i -p path 1.37.x` 的输出设置 KUBEBUILDER_ASSETS，运行 `./hack/test-envtest.sh`。脚本带 race 和 count=1。另运行 `kubectl kustomize config/default`、`kubectl kustomize config/cluster-wide`、`openspec validate add-vip-reservation-claims --strict`。不要将现有集群配置传给测试。TestManagersTransferPublishedVIP 使用真实 Lease 和两个 manager，Claim 写入中断则以重建调谐器、共享 API 和替身状态验证。HTTP 测试模拟丢响应和回滚后的状态，未模拟真实 OVN 事务或网络时序。
+
+复审后的重点回归包括只改保留标记的条件写入、完整替换旧配置、异常归属逐址核实、争议候选复核、仅保留对象停转发、未决写入与回执丢失。测试中区分聚合事件的时钟采样，防止同一 Service 下不同警告因同名碰撞影响聚合断言。详细边界见[排障说明](claims.md)。
+
+## External NAT 仓库接入要求
+
+- 替换旧 VIPReservation 的类型、清单、监听、读取、创建和状态判据。配置负责方范围、允许的类、账号、前缀和消费者 Finalizer，使用[预检](../config/examples/preflight.go)。按规范化 VIP、协议、十进制端口组成的 `VIP/协议/端口` 计算 SHA-256，取前 28 字节小写十六进制，加 `ext-nat-`。同端点跨网关、命名空间和申请聚合责任。
+- 按原 Service UID、类名、完整端点、Claim UID、Reserve 请求 ID、当前代次核对 Reserved，进入删除后不再新增映射。Unknown 暂停新建与重建。Invalidated 撤销依赖映射，核实后用新 ID。不得把同名后继对象当成原确认。
+- 网关故障期间保留责任，核清全部网关、旧映射、状态和未决操作后，使用新 ID 请求不可撤销的 Release。重试沿用本轮 ID。匹配 Released 才先移除 Finalizer，再按 UID 及最新资源版本删除。恢复扫描包括已去掉 Finalizer 的待删对象。去掉旧删除确认注解、上一代回执特例。
+- 无协作策略且无遗留责任时，另仓须在没有 Claim CRD 和权限的环境验证启动、运行、收尾、退休，分别覆盖 runtime.go、reserve.go、loop.go 到 exit.go、retire.go。协作查询失败不能降级为独立模式。
+
+## 隔离 Incus 验收记录
+
+**未执行。** 另行指定可销毁项目、OVN 网络、非业务地址、节点及独立观察端。记录版本、部署 Namespace UID、测试 VIP、各阶段时间、LB 配置和路由。只保留脱敏证据。
+
+1. 核实与生产不连通，预先验证目标选择、空闲地址、权限和回收责任。用新镜像安装。创建普通纯保留，核对无使用者、空 ports 和 backends、Claim UID 和生效代次。由另一隔离部署申请同址，确认其无法修改原对象。并发首次申请另记实际结果。
+2. 授权 A，核对 VIP 到真实 NodePort 的连接、精确 /32 或 /128 路由。撤掉最后合格后端后观察路由撤告，恢复后观察重新宣告。演练端口变化和故障切主。仅在隔离目标验证外部篡改修复及身份不明时拒绝接管。
+3. 删除 A，核对原地停转发、无旧后端、无旧 UID，保留对象仍排他。验证空 LB 没有异常宣告。释放后清理测试 Service 和 Claim，复核网络无测试 LB、无残留路由。遇到未决写、身份不明、错误转发或撤告异常立即停止，保留保护和现场，禁止强拆。
+
+## M3 联验记录
+
+**未执行，依赖 NAT 仓库切换及隔离 Incus 验收。** 另行记录 NAT、LB、插件和网关版本，关联 Claim UID、请求 ID、代次、映射、NodePort 和真实连接时间线。
+
+用 IPv4 TCP 及返回不同业务标识的 A、B。确认 A 的 VIP、Reserved 和公网连通后，隔离网关管理通道，保持数据面可观测。删除 A，核对 A 能退出、旧 NodePort 已撤、B 的直接申请和同名重建均被阻止。独立观察新连接、已有连接和旧映射的去向。恢复网关，核实旧规则、相关状态和未决操作清理，再逐份释放。最后一份 Released 后验证 B 接管，旧公网入口仍不能到 B。
+
+若 B 收到任何旧公网流量、提前接管或证据不全，立即停止流量并隔离旧入口，保留 Claim 和记录。清理按网关映射与状态、显式释放及补删、Service 退出、普通预留、测试资源顺序执行。最后复核无网关、Incus、路由和 Finalizer 残留。

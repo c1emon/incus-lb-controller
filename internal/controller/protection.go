@@ -110,7 +110,7 @@ func (r *Reconciler) release(ctx context.Context, c *claim) error {
 			return r.unknown(ctx, c, e)
 		}
 	}
-	snap, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
+	snap, e := r.safeSnapshot(ctx, ip)
 	if e != nil && !errors.Is(e, incus.ErrConflict) {
 		return r.unknown(ctx, c, e)
 	}
@@ -210,7 +210,7 @@ func (r *Reconciler) recoverExplicit(ctx context.Context, c *claim) (bool, error
 	ip := address(c.Spec.VIP)
 	st := c.Status
 	uid := string(c.UID)
-	s, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
+	s, e := r.safeSnapshot(ctx, ip)
 	knownInvalid := st.Result == "Invalidated" && sameRound(c)
 	if e != nil {
 		if errors.Is(e, incus.ErrConflict) && history(c) == previous {
@@ -319,7 +319,7 @@ func (r *Reconciler) beforeRepair(ctx context.Context, c *claim, ip netip.Addr) 
 		if x.UID == c.UID || x.Spec.Intent != "Reserve" || address(x.Spec.VIP) != ip || history(x) != previous {
 			continue
 		}
-		s, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
+		s, e := r.safeSnapshot(ctx, ip)
 		if errors.Is(e, incus.ErrConflict) || e == nil && !s.Exists {
 			failures = errors.Join(failures, r.invalid(ctx, x))
 			continue

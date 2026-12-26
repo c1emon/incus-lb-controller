@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes/fake"
@@ -155,7 +156,7 @@ func TestDiscoveryWarningsSurviveAggregation(t *testing.T) {
 	if err := broadcaster.StartRecordingToSinkWithContext(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	f.r.Recorder = broadcaster.NewRecorder(scheme.Scheme, LeaseName)
+	f.r.Recorder = distinctEventClock{broadcaster.NewRecorder(scheme.Scheme, LeaseName)}
 	f.steps(1) // All warnings use the same Service resourceVersion.
 
 	want := map[string]string{}
@@ -266,4 +267,14 @@ func TestDiscoveryWarningsSurviveAggregation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("missing refreshed subnet warning %q: %v", wantSubnet, err)
 	}
+}
+
+// The broadcaster names events using the Service name and wall-clock
+// nanoseconds. Separate adjacent samples on coarse clocks so this test
+// exercises series aggregation independently of create-name collisions.
+type distinctEventClock struct{ events.EventRecorder }
+
+func (d distinctEventClock) Eventf(regarding, related runtime.Object, kind, reason, action, note string, args ...any) {
+	d.EventRecorder.Eventf(regarding, related, kind, reason, action, note, args...)
+	time.Sleep(time.Millisecond)
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/c1emon/incus-lb-controller/internal/incus"
@@ -30,20 +31,17 @@ func (r *Reconciler) recoverDisputes(ctx context.Context) error {
 	for i := range services {
 		s := &services[i]
 		b, e := r.loadBinding(s)
-		if e != nil {
-			var stored binding
-			if json.Unmarshal([]byte(s.Annotations[bindingKey]), &stored) != nil {
-				continue
-			}
-			b = &stored
+		if e != nil || b == nil {
+			continue
 		}
-		if b != nil {
-			for ip := range b.UnresolvedWrites {
+		for ip, op := range b.UnresolvedWrites {
+			fb := b.Families[addressFamily(ip)]
+			if fb != nil && slices.Contains(fb.addresses(), ip) && (op == "PUT" || op == "POST" || op == "DELETE") {
 				r.disputed[ip] = true
 			}
 		}
 	}
-	// List once per decision, independently of the order of queue keys.
+	// List independently of the order of queue keys.
 	_, e = r.Store.Reservations(ctx, r.DeploymentUID)
 	return e
 }
@@ -95,9 +93,14 @@ func (r *Reconciler) commit(ctx context.Context, old, next incus.Snapshot, uid s
 		reason := history(c)
 		result := "Unknown"
 		if c.Spec.Intent == "Release" {
-			reason = releasing
+			reason = "ReleaseUnverified"
+			if sameRound(c) && c.Status.Reason == releasing {
+				reason = releasing
+			}
 		} else if c.Spec.Intent == "" {
 			reason = "WriteUnresolved"
+		} else if c.Status.Result == "Invalidated" && !sameRound(c) {
+			continue
 		} else if c.Status.Result == "Invalidated" {
 			result, reason = c.Status.Result, c.Status.Reason
 		}

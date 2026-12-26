@@ -138,3 +138,5 @@ Run `./hack/test-envtest.sh` for the full race-enabled test suite. See [local te
 - [Service examples and troubleshooting (中文)](docs/services.md) covers dual stack, Local traffic policy, VIP changes and status conditions.
 - [Deployment and operations (中文)](docs/operations.md) covers authentication, RBAC, configuration changes, [per-Pod metrics](docs/operations.md#抓取控制器指标), recovery and downgrade.
 - [Testing and field validation (中文)](docs/validation.md) describes the local test suite and links to results from a dual-stack K3s deployment.
+
+See [VIP claim administration](docs/claims.md) and [local validation and M3 handoff](docs/vip-validation.md).

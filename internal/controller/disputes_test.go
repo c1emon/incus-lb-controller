@@ -142,3 +142,26 @@ func TestLostReleaseHistoryRemainsUnknown(t *testing.T) {
 		t.Fatal(c.Status)
 	}
 }
+
+func TestOrphanForwardingOnReservedAddress(t *testing.T) {
+	f, m := claimFixture(t)
+	f.steps(5)
+	c := makeClaim(t, f, explicit("orphan", f.get()))
+	rules := m.lbs[vipA].rules
+	if e := f.k.Delete(f.ctx, f.get()); e != nil {
+		t.Fatal(e)
+	}
+	f.steps(3)
+	obj := m.lbs[vipA]
+	obj.rules = rules
+	m.lbs[vipA] = obj
+	f.restart()
+	_, _ = f.r.Reconcile(f.ctx, ctrl.Request{})
+	if !incus.EqualRules(m.lbs[vipA].rules, incus.Rules{}) || m.marks[vipA][0].InvalidationPending != "Confirmed" {
+		t.Fatal("unexpected forwarding left on unbound VIP")
+	}
+	c = runClaim(t, f, c, 2)
+	if c.Status.Result != "Invalidated" {
+		t.Fatal(c.Status)
+	}
+}

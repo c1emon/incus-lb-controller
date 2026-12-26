@@ -26,6 +26,8 @@ import (
 type watchLB struct {
 	replicaLB
 	writes chan incus.Snapshot
+	marks  map[netip.Addr][]incus.Mark
+	onBind func(context.Context, incus.Snapshot)
 }
 
 func (w watchLB) ReadVIP(_ context.Context, dep string, ip netip.Addr) (incus.Snapshot, error) {
@@ -35,11 +37,17 @@ func (w watchLB) ReadVIP(_ context.Context, dep string, ip netip.Addr) (incus.Sn
 	if !ok {
 		obj.identity.DeploymentUID = dep
 	}
-	return incus.Snapshot{Reservation: incus.Reservation{VIP: ip, Owner: obj.identity}, Exists: ok, RulesKnown: true, Rules: obj.rules}, nil
+	return incus.Snapshot{Reservation: incus.Reservation{VIP: ip, Owner: obj.identity}, Exists: ok, RulesKnown: true, Rules: obj.rules, Claims: slices.Clone(w.marks[ip])}, nil
 }
 func (w watchLB) Unresolved(netip.Addr) bool { return false }
 func (w watchLB) Commit(ctx context.Context, old, next incus.Snapshot, _ string) error {
+	if w.onBind != nil && old.Owner.UID == "" && next.Owner.UID != "" {
+		w.onBind(ctx, next)
+	}
 	w.state.Lock()
+	if w.marks != nil {
+		w.marks[next.VIP] = slices.Clone(next.Claims)
+	}
 	if next.Exists {
 		w.state.objects[next.VIP] = replicaObject{identity: next.Owner, owner: next.Owner.UID, rules: next.Rules}
 	} else {
@@ -48,6 +56,7 @@ func (w watchLB) Commit(ctx context.Context, old, next incus.Snapshot, _ string)
 	w.state.Unlock()
 	select {
 	case w.writes <- next:
+	default:
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -143,7 +152,7 @@ func TestIndependentClaimWatch(t *testing.T) {
 		objects: map[netip.Addr]replicaObject{vip: {identity: owner, owner: owner.UID, rules: rules}},
 		creates: map[netip.Addr]int{},
 	}
-	store := watchLB{replicaLB{state: state}, make(chan incus.Snapshot, 32)}
+	store := watchLB{replicaLB{state: state}, make(chan incus.Snapshot, 32), nil, nil}
 	index := watchIndex{mgr.GetClient(), make(chan string, 256)}
 	r := controller.Reconciler{
 		Client: index, Reader: mgr.GetAPIReader(), Store: store,
@@ -195,4 +204,16 @@ func TestIndependentClaimWatch(t *testing.T) {
 	must(admin.Patch(ctx, c, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"vip":"192.0.2.41","serviceRef":{"name":"after"}}}`))))
 	await("service/outside/before=")
 	await(vip.String()+"=old", "claim/move=ref", "service/outside/after=", vip.Next().String()+"=new")
+}
+
+func (w watchLB) Reservations(ctx context.Context, dep string) ([]incus.Reservation, error) {
+	w.state.Lock()
+	defer w.state.Unlock()
+	var list []incus.Reservation
+	for ip, o := range w.state.objects {
+		if o.identity.DeploymentUID == dep {
+			list = append(list, incus.Reservation{Owner: o.identity, VIP: ip})
+		}
+	}
+	return list, nil
 }

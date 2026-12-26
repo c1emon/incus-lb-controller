@@ -56,7 +56,11 @@ func (r *Reconciler) fresh(ctx context.Context, c *claim) error {
 }
 func (r *Reconciler) report(ctx context.Context, c *claim, st receipt, result, reason, msg string) error {
 	if strings.HasPrefix(c.Status.Message, unresolvedPrefix) && !strings.HasPrefix(msg, unresolvedPrefix) {
-		return incus.ErrUncertain
+		if result == "Invalidated" && sameRound(c) {
+			msg = c.Status.Message
+		} else {
+			return incus.ErrUncertain
+		}
 	}
 	st.ObservedGeneration = c.Generation
 	st.RequestID = c.Spec.RequestID
@@ -146,7 +150,7 @@ func (r *Reconciler) claimFailure(ctx context.Context, c *claim, e error) error 
 	return err
 }
 func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
-	if strings.HasPrefix(c.Status.Message, unresolvedPrefix) {
+	if strings.HasPrefix(c.Status.Message, unresolvedPrefix) && c.Spec.Intent != "Reserve" {
 		return incus.ErrUncertain
 	}
 	ip := address(c.Spec.VIP)
@@ -207,7 +211,7 @@ func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
 		}
 		return r.report(ctx, c, st, "Pending", "Rechecking", "previous address retired")
 	}
-	snap, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
+	snap, e := r.safeSnapshot(ctx, ip)
 	if e != nil {
 		return r.claimFailure(ctx, c, e)
 	}
@@ -249,7 +253,7 @@ func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
 			return r.claimFailure(ctx, c, e)
 		}
 	}
-	snap, e = r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
+	snap, e = r.safeSnapshot(ctx, ip)
 	if e != nil {
 		return r.claimFailure(ctx, c, e)
 	}

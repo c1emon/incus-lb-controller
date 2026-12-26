@@ -164,7 +164,7 @@ func (r *Reconciler) access(ctx context.Context, snap incus.Snapshot, cs claimSe
 	return nil
 }
 func (r *Reconciler) authorize(ctx context.Context, s *core.Service, ip netip.Addr) (incus.Snapshot, error) {
-	snap, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
+	snap, e := r.safeSnapshot(ctx, ip)
 	if e != nil {
 		return snap, e
 	}

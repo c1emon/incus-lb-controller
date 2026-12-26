@@ -258,3 +258,22 @@ func (p *reconcilePass) verifyCandidates(ctx context.Context, s *core.Service, r
 	}
 	return p.checkPublication(ctx, s, candidates)
 }
+
+// An unbound VIP is never a legitimate forwarding source. Stop first so
+// that binding, repairing or confirming it cannot erase interruption evidence.
+func (r *Reconciler) safeSnapshot(ctx context.Context, ip netip.Addr) (incus.Snapshot, error) {
+	s, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
+	if e != nil || !s.Exists || s.Owner.UID != "" {
+		return s, e
+	}
+	if !s.RulesKnown {
+		return s, errors.New("unknown rules on unbound VIP")
+	}
+	if incus.EqualRules(s.Rules, incus.Rules{}) {
+		return s, nil
+	}
+	if e = r.reduce(ctx, s, nil); e != nil {
+		return s, e
+	}
+	return s, errors.New("unexpected forwarding stopped, recheck protection")
+}

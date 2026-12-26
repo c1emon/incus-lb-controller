@@ -1,6 +1,6 @@
 # VIP 保留与 Service 地址声明
 
-**需求讨论稿，2026-12-26，尚未实现。** 本文记录 LB 侧已经讨论确定的行为、与 External NAT Controller 的协议差异及后续验收重点。示例用于讨论，不能直接应用到 v0.3.0。现行行为见 [Service 使用说明](services.md) 和 [OpenSpec](../openspec/specs/incus-service-load-balancing/spec.md)。
+**开发分支协议，尚未发布。** 本文记录已确定的需求、与 External NAT Controller 的协议差异及验收范围。v0.3.0 不支持这些示例。参见 [Service 使用说明](services.md)、[安装与排障](claims.md) 和 [验证记录](vip-validation.md)。
 
 ## 目标和边界
 
@@ -48,7 +48,7 @@
 
 ### Service 如何选择地址
 
-**破坏性变更。** 移除 `incus-lb-controller.io/vips`，不提供兼容解析或自动回写。升级时需同步调整已有 Service 声明、示例及部署源。当前版本仍使用旧注解。
+**破坏性变更。** 移除 `incus-lb-controller.io/vips`，不提供兼容解析或自动回写。升级时需同步调整已有 Service 声明、示例及部署源。v0.3.0 使用旧注解。
 
 | Service 注解 | 内容 |
 | --- | --- |
@@ -64,7 +64,7 @@
 
 ### 管理员预留 IPv4，业务直接指定 IPv6
 
-以下拟议配置只声明一次 IPv4 地址。即使 Service 一度不存在，管理员仍可保留它。
+以下配置只声明一次 IPv4 地址。即使 Service 一度不存在，管理员仍可保留它。
 
 ```yaml
 apiVersion: incus-lb.clemon.icu/v1alpha1
@@ -608,7 +608,7 @@ Claim 为集群级资源，两种方式均通过共用的 ClusterRole 和 Cluste
 
 ## 后续验收重点
 
-以下均为待验证场景。保留原交接中的 L1–L15。同类输入用参数化测试覆盖，涉及错误转发、提前接管或误删后继资源的故障单独注入。先做本地模拟和隔离控制面验证，再安排真实 Incus 和 M3 联验。
+本地覆盖和待执行的现场验证见[验收记录](vip-validation.md)。保留原交接中的 L1–L15。同类输入用参数化测试覆盖，涉及错误转发、提前接管或误删后继资源的故障单独注入。先做本地模拟和隔离控制面验证，再安排真实 Incus 和 M3 联验。
 
 ### 1. 地址申请与冲突（L5、L15）
 

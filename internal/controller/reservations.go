@@ -65,6 +65,11 @@ func (c *Reconciler) collectReservations(ctx context.Context) error {
 	remaining := c.metrics.pendingClaims()
 	for _, res := range reservations {
 		o := res.Owner
+		if c.snapshots != nil && o.UID == "" && o.DeploymentUID == c.DeploymentUID && c.allowedAddress(res.VIP) {
+			_, e := c.safeSnapshot(ctx, res.VIP)
+			result = errors.Join(result, e)
+			continue
+		}
 		if o.DeploymentUID != c.DeploymentUID || !c.WatchNamespaces.Contains(o.Namespace) ||
 			len(validation.IsDNS1123Label(o.Namespace)) != 0 || len(validation.IsDNS1123Label(o.Name)) != 0 ||
 			o.UID == "" || !c.allowedAddress(res.VIP) {
