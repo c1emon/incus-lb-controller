@@ -199,6 +199,7 @@ func TestStopEvidenceSurvivesFailover(t *testing.T) {
 			replacement.Name = "other"
 			replacement.Namespace = f.get().Namespace
 			replacement.UID = "other-uid"
+			replacement.Spec.IPFamilies = []core.IPFamily{core.IPv4Protocol}
 			replacement.Spec.Ports = []core.ServicePort{{Protocol: core.ProtocolTCP, Port: 8443, NodePort: 32443}}
 			if e := f.k.Create(f.ctx, replacement); e != nil {
 				t.Fatal(e)

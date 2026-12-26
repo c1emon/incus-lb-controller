@@ -184,7 +184,6 @@ func (r *Reconciler) prune(ctx context.Context, s *core.Service) error {
 	p := newReconcilePass(r, r.storeFor(s, b), s, b)
 	var err error
 	p.unrecorded, err = p.store.inventory(ctx)
-	input := r.classify(s)
 	for ip := range p.shutdownTargets(err != nil) {
 		if !r.allowedAddress(ip) {
 			continue
@@ -200,23 +199,47 @@ func (r *Reconciler) prune(ctx context.Context, s *core.Service) error {
 		if snap.Owner != r.serviceOwner(s) {
 			continue
 		}
-		live := s
-		if b != nil && r.claims != nil && len(snap.Rules.Ports) > 0 {
-			if fb := b.Families[addressFamily(ip)]; fb != nil && fb.Candidate == ip {
-				if _, authErr := r.authorize(ctx, s, ip); authErr != nil {
-					live = nil
-				}
-			}
-		}
-		if input.leaving || input.shutdown() || removedFromSpec(s, addressFamily(ip)) {
-			live = nil
-		}
+		live := r.forwardingService(ctx, s, b, snap)
 		if snap.RulesKnown || live != nil || len(snap.Claims) > 0 {
 			err = errors.Join(err, r.reduce(ctx, snap, live))
 		}
 	}
 	return err
 }
+
+// Called only after verifying the complete Incus owner. A failed Claim
+// LIST permits pruning Current, but cannot authorize a pending handoff.
+func (r *Reconciler) forwardingService(ctx context.Context, s *core.Service, b *binding, snap incus.Snapshot) *core.Service {
+	in := r.classify(s)
+	f := addressFamily(snap.VIP)
+	if in.leaving {
+		source := bindingCleanup
+		if b != nil && b.Families[f] != nil && slices.Contains(b.Families[f].addresses(), snap.VIP) {
+			source = slotCleanup
+		}
+		r.metrics.setCleanup(snap.Reservation, source, true)
+		return nil
+	}
+	if in.shutdown() || removedFromSpec(s, f) {
+		return nil
+	}
+	if b != nil && len(snap.Rules.Ports) > 0 {
+		if fb := b.Families[f]; fb != nil && fb.Candidate == snap.VIP {
+			if r.claims == nil {
+				return nil
+			}
+			if confirmedPublication(s, snap.VIP) {
+				if r.checkRecovered(ctx, s, snap) != nil {
+					return nil
+				}
+			} else if _, err := r.authorize(ctx, s, snap.VIP); err != nil {
+				return nil
+			}
+		}
+	}
+	return s
+}
+
 func (r *Reconciler) shrink(ctx context.Context) error {
 	entries, e := r.Store.Reservations(ctx, r.DeploymentUID)
 	for _, o := range entries {
@@ -236,8 +259,9 @@ func (r *Reconciler) shrink(ctx context.Context) error {
 				e = errors.Join(e, err)
 				continue
 			}
-			if err == nil && r.serviceOwner(&s) == o.Owner && !r.classify(&s).leaving && !r.classify(&s).shutdown() && !removedFromSpec(&s, addressFamily(o.VIP)) {
-				live = &s
+			if err == nil && r.serviceOwner(&s) == o.Owner {
+				b, _ := r.loadBinding(&s)
+				live = r.forwardingService(ctx, &s, b, snap)
 			}
 		}
 		e = errors.Join(e, r.reduce(ctx, snap, live))
@@ -258,19 +282,44 @@ func (r *Reconciler) verifyRecovered(ctx context.Context, s *core.Service, ip ne
 	if e != nil {
 		return e
 	}
-	cs, e := r.listClaims(ctx)
-	if e == nil {
-		req, _ := cs.forScope(r).resolve(s, r.Allowed)
-		if req[addressFamily(ip)] != ip {
-			e = incus.ErrConflict
-		} else {
-			e = r.access(ctx, snap, cs, s, nil)
-		}
-	}
-	if e != nil {
+	if e = r.checkRecovered(ctx, s, snap); e != nil {
 		return errors.Join(e, r.closeVIP(ctx, r.serviceOwner(s), ip))
 	}
 	return nil
+}
+
+func (r *Reconciler) checkRecovered(ctx context.Context, s *core.Service, snap incus.Snapshot) error {
+	cs, err := r.listClaims(ctx)
+	if err != nil {
+		return err
+	}
+	ip := snap.VIP
+	f := addressFamily(ip)
+	source := ""
+	if b, _ := r.loadBinding(s); b != nil {
+		if fb := b.Families[f]; fb != nil && fb.Candidate == ip {
+			source = fb.CandidateSource
+		}
+	}
+	// A committed direct publication survives a later edit. A Claim
+	// source must still be present under its original identity.
+	if source == "" {
+		req, _ := cs.forScope(r).resolve(s, r.Allowed)
+		if req[f] != ip {
+			return incus.ErrConflict
+		}
+		if c := cs[s.Annotations[directKey(f)+"-claim"]]; c != nil {
+			source = "claim:" + string(c.UID)
+		}
+	}
+	if source != "" && source != "direct" {
+		uid, ok := strings.CutPrefix(source, "claim:")
+		c := cs.uid(uid)
+		if !ok || c == nil || snap.Index(uid) < 0 || !matches(c.Spec.ServiceRef, s) {
+			return incus.ErrConflict
+		}
+	}
+	return r.access(ctx, snap, cs, s, nil)
 }
 
 func (p *reconcilePass) verifyCandidates(ctx context.Context, s *core.Service, records map[core.IPFamily]netip.Addr) error {

@@ -55,6 +55,12 @@ func (p *reconcilePass) prepareFamilies() {
 			p.b.Families[f] = fb
 		}
 		*fb = fb.checkpoint(p.s, records[f], want)
+		if p.snapshots != nil && want.IsValid() && fb.Candidate == want {
+			fb.CandidateSource = "direct"
+			if c := p.claims[p.s.Annotations[directKey(f)+"-claim"]]; c != nil {
+				fb.CandidateSource = "claim:" + string(c.UID)
+			}
+		}
 	}
 }
 

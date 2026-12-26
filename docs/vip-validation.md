@@ -29,8 +29,13 @@
 | Incus 清单与单址均不可读 | Kubernetes 仍可写时撤回旧成功。TestInventoryFailureWithdrawsSuccess、TestOfflineInventoryAndPointRead |
 | 未发布候选转交 | 直填地址和引用均保留旧 Current，解除候选使用者并允许新授权方取得地址。TestTransferUnpublishedCandidate |
 | 无使用者的自有 LB 丢失全部保留标记 | 拒绝接管和删除，凭原保护证据原地补标。TestUnmarkedReservationRequiresEvidence、TestUnmarkedEmptyReservationRepair |
+| 失效后换请求、原使用者丢失、同址多份释放 | 先保留原互斥，再核实新申请。各份释放互不吞掉失效证据。TestRenewalKeepsExclusionUntilRelease、TestOwnerLossWithMarkerBlocksTransfer、TestMismatchedOwnerInvalidatesEvenWhenIdle、TestReleasePendingSiblings |
+| 普通 Claim 换址或槽位外删除时补写失败 | 按最初的地址与操作补写。TestClaimCheckpointSurvivesAddressChange、TestExtraClaimDeleteRetriesCheckpoint |
+| 缺标与 Service 列表故障叠加、单栈复用双栈旧端口 | 不丢失停转发证据，按族归因。TestStopWithoutMarkerAndServiceList、TestNodePortReuseRequiresSameFamily |
+| 候选发布与再次改址、同名 Claim 重建或 API 中断交错 | 在绑定中保存候选来源，恢复时核实原 Claim UID 与同址责任。TestNewRequestAfterDirectPublication、TestRecreatedClaimCannotAcknowledgeOldPublication、TestCandidateDuringClaimOutage |
+| Claim API 中断时退出 | 已核实归属的清理责任计入指标，解绑后清零。TestExitCountDuringClaimOutage |
 
-这些用例分别在控制器替身与 Incus HTTP 替身上验证状态机和请求行为。切主用例重建调谐器并保留持久记录，未执行真实网关切换。
+这些用例分别在控制器替身与 Incus HTTP 替身上验证状态机和请求行为。切主替身重新构造调谐器与客户端，只继承部署配置与服务端数据。进程内未决写入、故障开关、回调和指标不继承，持续故障需在新副本显式注入。TestRestartOnlySharesServerState 检查该边界。未执行真实网关切换。
 
 复审补充了状态写入失败后清单仍不可用、Service 绑定补写与迟到回滚、未决写入叠加缺标、同址其他协议遇到 412、正常换端口、换址后保留原未决记录及缺标与已有正式发布矛盾的用例。补写测试要求旧主在交接前至少获得一次可成功写入的机会。没有任何持久证据就失去旧主时，仍受[设计中的迟到操作边界](vip-reservation.md#切主与迟到的-incus-写入问题-62)限制。
 

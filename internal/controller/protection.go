@@ -8,6 +8,7 @@ import (
 	core "k8s.io/api/core/v1"
 	"net/netip"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -152,7 +153,9 @@ func forwardingIssue(c *claim, s incus.Snapshot, others []core.Service) string {
 							continue
 						}
 						if string(x.UID) != s.Owner.UID {
-							if strconv.Itoa(int(sp.NodePort)) == b.TargetPort {
+							target := address(b.TargetAddress)
+							if strconv.Itoa(int(sp.NodePort)) == b.TargetPort && target.IsValid() &&
+								addressFamily(target) == addressFamily(s.VIP) && slices.Contains(x.Spec.IPFamilies, addressFamily(s.VIP)) {
 								return "Confirmed"
 							}
 						} else if strconv.Itoa(int(sp.Port)) == p.ListenPort && strconv.Itoa(int(sp.NodePort)) != b.TargetPort {
@@ -170,8 +173,15 @@ func forwardingIssue(c *claim, s incus.Snapshot, others []core.Service) string {
 // A different NodePort must be stopped even if its recipient is unknown.
 // With a complete Service list and no other UID using it, a port change
 // alone does not establish an interruption.
-func (r *Reconciler) stopEvidence(c *claim, s incus.Snapshot, services []core.Service) string {
+func (r *Reconciler) stopEvidence(c *claim, s incus.Snapshot, services []core.Service, listErr error) string {
 	issue := forwardingIssue(c, s, services)
+	if listErr != nil && issue != "Confirmed" {
+		for _, p := range s.Rules.Ports {
+			if endpoint(c, p.Protocol, p.ListenPort) {
+				return "Unverified"
+			}
+		}
+	}
 	if issue == "Unverified" && len(r.WatchNamespaces) == 0 {
 		return ""
 	}
@@ -186,7 +196,7 @@ func (r *Reconciler) recordStop(ctx context.Context, s incus.Snapshot, n *incus.
 	services, err := r.services(ctx)
 	for _, c := range r.claims {
 		if c.Spec.Intent == "Reserve" && history(c) == previous && address(c.Spec.VIP) == s.VIP && s.Index(string(c.UID)) < 0 {
-			issue := r.stopEvidence(c, s, services)
+			issue := r.stopEvidence(c, s, services, err)
 			if issue == "" {
 				continue
 			}
@@ -218,14 +228,8 @@ func (r *Reconciler) recordStop(ctx context.Context, s incus.Snapshot, n *incus.
 		if c.Spec.Intent != "Reserve" || history(c) != previous {
 			continue
 		}
-		if issue := r.stopEvidence(c, s, services); issue != "" {
+		if issue := r.stopEvidence(c, s, services, err); issue != "" {
 			n.Claims[i].InvalidationPending = issue
-		} else if err != nil {
-			for _, p := range s.Rules.Ports {
-				if endpoint(c, p.Protocol, p.ListenPort) {
-					n.Claims[i].InvalidationPending = "Unverified"
-				}
-			}
 		}
 	}
 	return direct

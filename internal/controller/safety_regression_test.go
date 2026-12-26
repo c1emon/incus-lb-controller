@@ -81,6 +81,7 @@ func TestServiceBeforeHistoryRecovery(t *testing.T) {
 func misroute(t *testing.T, f *reconcileFixture, m *claimStore) {
 	t.Helper()
 	other := &core.Service{ObjectMeta: meta.ObjectMeta{Name: "other", Namespace: "apps", UID: "other"}}
+	other.Spec.IPFamilies = []core.IPFamily{core.IPv4Protocol}
 	other.Spec.Ports = []core.ServicePort{{Protocol: core.ProtocolTCP, Port: 8443, NodePort: 32443}}
 	if e := f.k.Create(f.ctx, other); e != nil {
 		t.Fatal(e)
