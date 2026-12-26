@@ -167,3 +167,101 @@ func TestCleanupRejectsFutureMarker(t *testing.T) {
 		})
 	}
 }
+
+type failingBindingPatch struct{ client.Client }
+
+func (failingBindingPatch) Patch(context.Context, client.Object, client.Patch, ...client.PatchOption) error {
+	return context.DeadlineExceeded
+}
+
+type failedList struct{ *uncertainDelete }
+
+func (failedList) Reservations(context.Context, string) ([]incus.Reservation, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func TestDisputeCheckpointAfterAPIRecovery(t *testing.T) {
+	for _, policy := range []string{"Explicit", "OnDelete"} {
+		t.Run(policy, func(t *testing.T) {
+			f, m := claimFixture(t)
+			c := emptyProtection(t, f, policy)
+			store := &uncertainDelete{claimStore: m, ip: vipA}
+			f.r.Store = store
+			f.r.Client = cleanupStatusConflict{f.k}
+			c = attemptClaim(t, f, c)
+			if !store.sent {
+				t.Fatal("missing DELETE")
+			}
+			f.r.Client = f.k
+			f.r.Store = failedList{store}
+			c = attemptClaim(t, f, c)
+			if !strings.HasPrefix(c.Status.Message, unresolvedPrefix+vipA.String()+" DELETE") {
+				t.Fatal("lost dispute on inventory failure", c.Status)
+			}
+			f.restart()
+			f.r.Store = m
+			c = attemptClaim(t, f, c)
+			if released(c) || len(c.Finalizers) == 0 {
+				t.Fatal("confirmed unverified cleanup")
+			}
+		})
+	}
+}
+func TestServiceCheckpointAfterPatchFailure(t *testing.T) {
+	f, m := claimFixture(t)
+	f.steps(5)
+	old := m.lbs[vipA]
+	m.lbs[vipB] = old
+	store := &uncertainDelete{claimStore: m, ip: vipB}
+	f.r.Store = store
+	f.r.Client = failingBindingPatch{f.k}
+	if e := f.k.Delete(f.ctx, f.get()); e != nil {
+		t.Fatal(e)
+	}
+	for range 3 {
+		_ = f.step()
+		if store.sent {
+			break
+		}
+	}
+	if !store.sent {
+		t.Fatal("missing DELETE")
+	}
+	f.r.Client = f.k
+	_ = f.step()
+	b, e := f.r.loadBinding(f.get())
+	if e != nil || b == nil || b.UnresolvedWrites[vipB] != "DELETE" {
+		t.Fatal("failed to retry patch", e)
+	}
+	f.restart()
+	m.lbs[vipB] = old
+	f.r.Store = failedList{&uncertainDelete{claimStore: m}}
+	_ = f.step()
+	if len(m.lbs[vipB].rules.Ports) != 0 || m.lbs[vipB].uid == "" {
+		t.Fatal("missed rollback during inventory failure")
+	}
+}
+
+func TestNewDisputeCannotOverwriteOldAddress(t *testing.T) {
+	f, m := claimFixture(t)
+	c := proposal("move", nil)
+	c.Spec.VIP = vipB.String()
+	c.Finalizers = []string{f.r.marker()}
+	c.Generation = 2
+	const original = "UnresolvedIncusWrite 192.0.2.40 POST"
+	c.Status = receipt{Result: "Unknown", Reason: "WriteUnresolved", Message: original, ObservedGeneration: 1}
+	if e := f.k.Create(f.ctx, c); e != nil {
+		t.Fatal(e)
+	}
+	f.r.Store = &uncertainDelete{claimStore: m, ip: vipB, sent: true}
+	c = attemptClaim(t, f, c)
+	if c.Status.Message != original {
+		t.Fatal("destroyed older evidence", c.Status)
+	}
+	f.r.Store = m
+	f.restart()
+	pass, e := f.r.view(f.ctx)
+	if e != nil || !pass.unresolved(vipA) {
+		t.Fatal("old address available after restart", e)
+	}
+}

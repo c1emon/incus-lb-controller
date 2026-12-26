@@ -38,7 +38,7 @@ func TestInventoryFailureWithdrawsSuccess(t *testing.T) {
 }
 
 func TestTransferUnpublishedCandidate(t *testing.T) {
-	for _, mode := range []string{"reference", "direct"} {
+	for _, mode := range []string{"reference", "direct", "removed"} {
 		t.Run(mode, func(t *testing.T) {
 			f, m := claimFixture(t)
 			successor := f.get()
@@ -70,6 +70,9 @@ func TestTransferUnpublishedCandidate(t *testing.T) {
 				t.Fatal(err)
 			}
 			c = runClaim(t, f, c, 2)
+			if mode == "removed" {
+				f.edit(func(s *core.Service) { delete(s.Annotations, VIP4Annotation) })
+			}
 			if err := f.k.Create(f.ctx, successor); err != nil {
 				t.Fatal(err)
 			}
@@ -107,5 +110,23 @@ func TestUnmarkedReservationRequiresEvidence(t *testing.T) {
 	c = runClaim(t, f, c, 1)
 	if c.Status.Result != "Reserved" || len(m.marks[vipA]) != 1 || m.marks[vipA][0].UID != string(c.UID) {
 		t.Fatal("did not restore verified protection")
+	}
+}
+
+func TestUnmarkedRecoveryRespectsPublishedOwner(t *testing.T) {
+	f, m := claimFixture(t)
+	f.steps(5)
+	c := makeClaim(t, f, proposal("hold", f.get()))
+	c.Spec.ServiceRef.UID = "replacement"
+	c.Generation++
+	if e := f.k.Update(f.ctx, c); e != nil {
+		t.Fatal(e)
+	}
+	c = runClaim(t, f, c, 2)
+	m.lbs[vipA] = storedLB{deploymentUID: f.r.DeploymentUID}
+	delete(m.marks, vipA)
+	c = attemptClaim(t, f, c)
+	if len(m.marks[vipA]) != 0 || c.Status.Result == "Reserved" {
+		t.Fatal("obscured loss of current owner", c.Status)
 	}
 }

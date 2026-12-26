@@ -242,7 +242,11 @@ func (m admissionLB) Reservations(_ context.Context, dep string) ([]incus.Reserv
 	}
 	return out, nil
 }
-func (m admissionLB) Unresolved(netip.Addr) bool { return false }
+
+var _ controller.SnapshotStore = admissionLB{}
+
+func (m admissionLB) Unresolved(netip.Addr) bool            { return false }
+func (m admissionLB) UnresolvedOperation(netip.Addr) string { return "" }
 func (m admissionLB) reconcile(t *testing.T, api client.Client, dep, cidr, name string) {
 	t.Helper()
 	r := controller.Reconciler{Client: api, Reader: api, DeploymentUID: dep, WatchNamespaces: []string{"git"}, Allowed: []netip.Prefix{netip.MustParsePrefix(cidr)}, Store: m}

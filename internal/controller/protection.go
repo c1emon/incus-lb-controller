@@ -131,7 +131,8 @@ func endpoint(c *claim, proto, port string) bool {
 
 // Attribute only a listener that demonstrably forwarded for another UID.
 // A removed Service port or a backend outage alone is not invalidation.
-func misdirected(c *claim, s incus.Snapshot, others []core.Service) bool {
+func forwardingIssue(c *claim, s incus.Snapshot, others []core.Service) string {
+	issue := ""
 	for _, p := range s.Rules.Ports {
 		if !endpoint(c, p.Protocol, p.ListenPort) {
 			continue
@@ -142,40 +143,67 @@ func misdirected(c *claim, s incus.Snapshot, others []core.Service) bool {
 					continue
 				}
 				if !ownerMatches(c, s.Owner) {
-					return true
+					return "Confirmed"
 				}
 				for i := range others {
 					x := &others[i]
-					if matches(c.Spec.ServiceRef, x) {
-						continue
-					}
 					for _, sp := range x.Spec.Ports {
-						if sp.NodePort != 0 && strings.EqualFold(string(sp.Protocol), p.Protocol) && strconv.Itoa(int(sp.NodePort)) == b.TargetPort {
-							return true
+						if sp.NodePort == 0 || !strings.EqualFold(string(sp.Protocol), p.Protocol) {
+							continue
+						}
+						if string(x.UID) != s.Owner.UID {
+							if strconv.Itoa(int(sp.NodePort)) == b.TargetPort {
+								return "Confirmed"
+							}
+						} else if strconv.Itoa(int(sp.Port)) == p.ListenPort && strconv.Itoa(int(sp.NodePort)) != b.TargetPort {
+							// The real recipient may be outside the namespace scope.
+							issue = "Unverified"
 						}
 					}
 				}
 			}
 		}
 	}
-	return false
+	return issue
+}
+
+// A different NodePort must be stopped even if its recipient is unknown.
+// With a complete Service list and no other UID using it, a port change
+// alone does not establish an interruption.
+func (r *Reconciler) stopEvidence(c *claim, s incus.Snapshot, services []core.Service) string {
+	issue := forwardingIssue(c, s, services)
+	if issue == "Unverified" && len(r.WatchNamespaces) == 0 {
+		return ""
+	}
+	return issue
 }
 
 // Capture evidence in the same conditional update that stops forwarding.
-func (r *Reconciler) recordStop(ctx context.Context, s incus.Snapshot, n *incus.Snapshot) {
+func (r *Reconciler) recordStop(ctx context.Context, s incus.Snapshot, n *incus.Snapshot) (direct []*claim) {
 	if len(s.Rules.Ports) == 0 {
-		return
+		return nil
 	}
 	services, err := r.services(ctx)
 	for _, c := range r.claims {
-		if c.Spec.Intent == "Reserve" && history(c) == previous && address(c.Spec.VIP) == s.VIP && s.Index(string(c.UID)) < 0 && misdirected(c, s, services) {
+		if c.Spec.Intent == "Reserve" && history(c) == previous && address(c.Spec.VIP) == s.VIP && s.Index(string(c.UID)) < 0 {
+			issue := r.stopEvidence(c, s, services)
+			if issue == "" {
+				continue
+			}
+			if r.unresolved(s.VIP) {
+				// Only an in-place stop with unchanged membership is safe.
+				if issue == "Confirmed" {
+					direct = append(direct, c)
+				}
+				continue
+			}
 			// Deletion can advance the observed generation without
 			// changing the original protection.
 			generation := c.Status.ObservedGeneration
 			if c.DeletionTimestamp != nil && generation == c.Generation && generation > 1 {
 				generation--
 			}
-			n.Claims = append(n.Claims, incus.Mark{UID: string(c.UID), Generation: generation, InvalidationPending: "Confirmed"})
+			n.Claims = append(n.Claims, incus.Mark{UID: string(c.UID), Generation: generation, InvalidationPending: issue})
 		}
 	}
 	for i, m := range s.Claims {
@@ -190,8 +218,8 @@ func (r *Reconciler) recordStop(ctx context.Context, s incus.Snapshot, n *incus.
 		if c.Spec.Intent != "Reserve" || history(c) != previous {
 			continue
 		}
-		if misdirected(c, s, services) {
-			n.Claims[i].InvalidationPending = "Confirmed"
+		if issue := r.stopEvidence(c, s, services); issue != "" {
+			n.Claims[i].InvalidationPending = issue
 		} else if err != nil {
 			for _, p := range s.Rules.Ports {
 				if endpoint(c, p.Protocol, p.ListenPort) {
@@ -200,6 +228,7 @@ func (r *Reconciler) recordStop(ctx context.Context, s incus.Snapshot, n *incus.
 			}
 		}
 	}
+	return direct
 }
 func (r *Reconciler) clearEvent(ctx context.Context, c *claim, s incus.Snapshot, i int) error {
 	if e := r.fresh(ctx, c); e != nil {
@@ -230,7 +259,7 @@ func (r *Reconciler) recoverExplicit(ctx context.Context, c *claim) (bool, error
 	i := s.Index(uid)
 	if len(s.Rules.Ports) > 0 && (r.unresolved(ip) || i >= 0 && s.Claims[i].InvalidationPending != "") {
 		services, err := r.services(ctx)
-		if err != nil || misdirected(c, s, services) {
+		if err != nil || forwardingIssue(c, s, services) != "" {
 			if err := r.reduce(ctx, s, nil); err != nil {
 				return true, err
 			}
@@ -272,11 +301,11 @@ func (r *Reconciler) recoverExplicit(ctx context.Context, c *claim) (bool, error
 	}
 	if s.Exists && len(s.Rules.Ports) > 0 {
 		services, err := r.services(ctx)
-		if misdirected(c, s, services) {
+		if issue := forwardingIssue(c, s, services); issue != "" {
 			if e = r.reduce(ctx, s, nil); e != nil {
 				return true, r.unknown(ctx, c, e)
 			}
-			if i < 0 {
+			if i < 0 && issue == "Confirmed" {
 				return true, r.invalid(ctx, c)
 			}
 			return true, nil

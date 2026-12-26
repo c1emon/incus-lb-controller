@@ -18,9 +18,15 @@ func (r *Reconciler) view(ctx context.Context) (*Reconciler, error) {
 	if !ok {
 		return r, nil
 	}
+	if r.pendingBindings == nil {
+		r.pendingBindings = make(map[incus.Reservation]string)
+	}
 	pass := *r
 	pass.snapshots = store
 	pass.disputed = map[netip.Addr]bool{}
+	for res := range r.pendingBindings {
+		pass.disputed[res.VIP] = true
+	}
 	cs, e := r.listClaims(ctx)
 	if e != nil {
 		return &pass, e
@@ -156,8 +162,12 @@ func (r *Reconciler) reduce(ctx context.Context, snap incus.Snapshot, s *core.Se
 	}
 	n := snap.Clone()
 	n.Rules = keep
-	r.recordStop(ctx, snap, &n)
-	return r.commit(ctx, snap, n, "")
+	direct := r.recordStop(ctx, snap, &n)
+	err := r.commit(ctx, snap, n, "")
+	for _, c := range direct {
+		err = errors.Join(err, r.invalid(ctx, c))
+	}
+	return err
 }
 func (r *Reconciler) prune(ctx context.Context, s *core.Service) error {
 	if r.snapshots == nil {
@@ -280,9 +290,32 @@ func (r *Reconciler) safeSnapshot(ctx context.Context, ip netip.Addr) (incus.Sna
 		return s, errors.New("unknown rules on unbound VIP")
 	}
 	if incus.EqualRules(s.Rules, incus.Rules{}) {
+		if s.Unmarked() {
+			// Loss of both identities can look like an empty reservation.
+			// Do not hide a missing current user by restoring only the Claim.
+			services, err := r.services(ctx)
+			if err != nil {
+				return s, err
+			}
+			for i := range services {
+				svc := &services[i]
+				b, _ := r.loadBinding(svc)
+				if b != nil {
+					if fb := b.Families[addressFamily(ip)]; fb != nil && fb.Current == ip {
+						return s, errors.New("unmarked VIP still has a current binding")
+					}
+				}
+				if Managed(svc, r.WatchNamespaces) && confirmedPublication(svc, ip) {
+					return s, errors.New("unmarked VIP still has a published Service")
+				}
+			}
+		}
 		return s, nil
 	}
 	if e = r.reduce(ctx, s, nil); e != nil {
+		if errors.Is(e, incus.ErrConflict) {
+			return s, errors.New("conditional stop conflicted, recheck unbound VIP")
+		}
 		return s, e
 	}
 	return s, errors.New("unexpected forwarding stopped, recheck protection")

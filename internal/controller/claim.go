@@ -64,7 +64,7 @@ func (r *Reconciler) report(ctx context.Context, c *claim, st receipt, result, r
 			msg = fmt.Sprintf("%s%s %s", unresolvedPrefix, ip, op)
 		}
 	}
-	if strings.HasPrefix(c.Status.Message, unresolvedPrefix) && !strings.HasPrefix(msg, unresolvedPrefix) {
+	if strings.HasPrefix(c.Status.Message, unresolvedPrefix) && msg != c.Status.Message {
 		if result == "Invalidated" && sameRound(c) {
 			msg = c.Status.Message
 		} else {
@@ -137,6 +137,19 @@ func (r *Reconciler) allocated(ctx context.Context, c *claim, snap incus.Snapsho
 	if !confirmedPublication(&s, snap.VIP) || !snap.Exists || snap.Owner != r.serviceOwner(&s) {
 		return errors.New("allocation evidence incomplete")
 	}
+	return nil
+}
+
+func (r *Reconciler) verifyFirst(ctx context.Context, c *claim, snap incus.Snapshot) error {
+	if c.Spec.RequireAllocated {
+		if err := r.allocated(ctx, c, snap); err != nil {
+			return err
+		}
+	} else if c.Spec.Intent != "Reserve" || snap.Owner.UID == "" {
+		return nil
+	} else if !ownerMatches(c, snap.Owner) {
+		return incus.ErrConflict
+	}
 	if !snap.RulesKnown {
 		return errors.New("cannot verify allocation rules")
 	}
@@ -145,8 +158,8 @@ func (r *Reconciler) allocated(ctx context.Context, c *claim, snap incus.Snapsho
 		if err != nil {
 			return err
 		}
-		if misdirected(c, snap, services) {
-			return errors.Join(errors.New("allocation forwards to another Service"), r.reduce(ctx, snap, nil))
+		if forwardingIssue(c, snap, services) != "" {
+			return errors.Join(errors.New("unexpected allocation backend"), r.reduce(ctx, snap, nil))
 		}
 	}
 	return nil
@@ -241,8 +254,8 @@ func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
 	}
 	i := snap.Index(uid)
 	established := refers(c, ip) && st.RequestID == c.Spec.RequestID
-	if c.Spec.RequireAllocated && !established {
-		if e := r.allocated(ctx, c, snap); e != nil {
+	if !established {
+		if e := r.verifyFirst(ctx, c, snap); e != nil {
 			return r.claimFailure(ctx, c, e)
 		}
 	}
@@ -254,6 +267,9 @@ func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
 		if e = r.access(ctx, snap, cs, nil, c); e != nil {
 			return r.claimFailure(ctx, c, e)
 		}
+	}
+	if i >= 0 && !validProtectionGeneration(c, snap.Claims[i].Generation) {
+		return r.claimFailure(ctx, c, errors.New("inconsistent protection generation"))
 	}
 	if i >= 0 && snap.Claims[i].InvalidationPending != "" && c.Spec.ReleasePolicy == "OnDelete" {
 		return r.clearEvent(ctx, c, snap, i)
@@ -282,8 +298,8 @@ func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
 	if !snap.Exists || !snap.RulesKnown || i < 0 || snap.Claims[i].Generation != c.Generation || snap.Claims[i].InvalidationPending != "" {
 		return r.claimFailure(ctx, c, errors.New("protection not verified"))
 	}
-	if c.Spec.RequireAllocated && !established {
-		if e := r.allocated(ctx, c, snap); e != nil {
+	if !established {
+		if e := r.verifyFirst(ctx, c, snap); e != nil {
 			return r.claimFailure(ctx, c, e)
 		}
 	}

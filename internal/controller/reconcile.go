@@ -40,6 +40,7 @@ type Reconciler struct {
 	claims                     claimSet
 	snapshots                  SnapshotStore
 	disputed                   map[netip.Addr]bool
+	pendingBindings            map[incus.Reservation]string // single worker, until the Service patch succeeds
 	Client                     client.Client
 	Reader                     client.Reader
 	Recorder                   events.EventRecorder
@@ -64,10 +65,14 @@ func (r *Reconciler) warn(s *corev1.Service, reason, message string) {
 // request from publishing a candidate after an annotation or policy change.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	r, viewErr := r.view(ctx)
+	if c := r.claims[req.Name]; req.Namespace == "" && c != nil {
+		viewErr = errors.Join(viewErr, r.retryClaimCheckpoint(ctx, c))
+	}
 	if req.Namespace == "" && viewErr != nil {
 		// Inventory failure blocks allocation, but a scoped Claim read can
 		// still revoke a stale success while the Kubernetes API is healthy.
-		if c := r.claims[req.Name]; c != nil && c.Status.Result == "Reserved" && sameRound(c) && c.Spec.Intent != "Release" {
+		if c := r.claims[req.Name]; c != nil && sameRound(c) && (c.Status.Result == "Reserved" && c.Spec.Intent != "Release" ||
+			c.Spec.Intent == "Release" && c.Status.Reason == releasing) {
 			viewErr = r.unknown(ctx, c, viewErr)
 		}
 		return ctrl.Result{}, errors.Join(viewErr, r.shrink(ctx))
@@ -95,6 +100,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	r.metrics.listenerIdentity(req.NamespacedName, s.UID)
 	pruneErr := r.prune(ctx, s)
+	for res, op := range r.pendingBindings {
+		if res.Owner == r.serviceOwner(s) {
+			err := r.checkpointBinding(ctx, res, op)
+			return ctrl.Result{RequeueAfter: time.Millisecond}, errors.Join(err, viewErr, pruneErr)
+		}
+	}
 	if viewErr != nil {
 		return ctrl.Result{}, r.reportSyncError(ctx, s, errors.Join(viewErr, pruneErr))
 	}

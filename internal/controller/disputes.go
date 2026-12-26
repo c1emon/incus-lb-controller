@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/c1emon/incus-lb-controller/internal/incus"
@@ -66,22 +67,9 @@ func (r *Reconciler) commit(ctx context.Context, old, next incus.Snapshot, uid s
 		owner = next.Owner
 	}
 	if owner.UID != "" && r.WatchNamespaces.Contains(owner.Namespace) {
-		var s core.Service
-		if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: owner.Namespace, Name: owner.Name}, &s); err == nil && r.serviceOwner(&s) == owner {
-			b, err := r.loadBinding(&s)
-			if err == nil && b != nil {
-				if b.UnresolvedWrites == nil {
-					b.UnresolvedWrites = map[netip.Addr]string{}
-				}
-				b.UnresolvedWrites[a] = operation
-				raw, err := json.Marshal(b)
-				if err == nil {
-					before := s.DeepCopy()
-					s.Annotations[bindingKey] = string(raw)
-					e = errors.Join(e, r.Client.Patch(ctx, &s, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})))
-				}
-			}
-		}
+		res := incus.Reservation{Owner: owner, VIP: a}
+		r.pendingBindings[res] = operation
+		e = errors.Join(e, r.checkpointBinding(ctx, res, operation))
 	}
 	for _, c := range r.claims {
 		if strings.HasPrefix(c.Status.Message, unresolvedPrefix) {
@@ -109,6 +97,56 @@ func (r *Reconciler) commit(ctx context.Context, old, next incus.Snapshot, uid s
 	}
 	return e
 }
+
+// Ordinary deletion may never reach report again while a write is pending.
+// Retry the checkpoint even if the next inventory request failed.
+func (r *Reconciler) retryClaimCheckpoint(ctx context.Context, c *claim) error {
+	if c.Spec.ReleasePolicy != "OnDelete" || !slices.Contains(c.Finalizers, r.marker()) || strings.HasPrefix(c.Status.Message, unresolvedPrefix) {
+		return nil
+	}
+	for _, raw := range []string{c.Status.CurrentVIP, c.Status.CandidateVIP, c.Status.RetiringVIP, c.Spec.VIP} {
+		ip := address(raw)
+		if !r.allowedAddress(ip) {
+			continue
+		}
+		if op := r.snapshots.UnresolvedOperation(ip); op != "" {
+			msg := fmt.Sprintf("%s%s %s", unresolvedPrefix, ip, op)
+			return errors.Join(incus.ErrUncertain, r.report(ctx, c, c.Status, "Unknown", "WriteUnresolved", msg))
+		}
+	}
+	return nil
+}
+
+func (r *Reconciler) checkpointBinding(ctx context.Context, res incus.Reservation, op string) error {
+	var s core.Service
+	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: res.Owner.Namespace, Name: res.Owner.Name}, &s); err != nil {
+		return err
+	}
+	if r.serviceOwner(&s) != res.Owner {
+		delete(r.pendingBindings, res)
+		return incus.ErrConflict
+	}
+	b, err := r.loadBinding(&s)
+	if err != nil || b == nil {
+		return errors.Join(err, errors.New("cannot checkpoint unresolved VIP without binding"))
+	}
+	if b.UnresolvedWrites == nil {
+		b.UnresolvedWrites = map[netip.Addr]string{}
+	}
+	b.UnresolvedWrites[res.VIP] = op
+	raw, err := json.Marshal(b)
+	if err != nil {
+		return err
+	}
+	before := s.DeepCopy()
+	s.Annotations[bindingKey] = string(raw)
+	if err := r.Client.Patch(ctx, &s, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+		return err
+	}
+	delete(r.pendingBindings, res)
+	return nil
+}
+
 func (r *Reconciler) noteDispute(c *claim) {
 	if strings.HasPrefix(c.Status.Message, unresolvedPrefix) {
 		ip, _, _ := strings.Cut(strings.TrimPrefix(c.Status.Message, unresolvedPrefix), " ")

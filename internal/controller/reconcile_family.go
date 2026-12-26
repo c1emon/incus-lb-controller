@@ -14,14 +14,21 @@ import (
 
 // A transferred reservation protects the published Current but revokes an
 // unpublished candidate, including one requested by literal IP.
-func (p *reconcilePass) candidateTarget(f corev1.IPFamily) netip.Addr {
-	want := p.request[f]
-	if want.IsValid() {
+func (p *reconcilePass) transferred(ip netip.Addr) bool {
+	if ip.IsValid() {
 		for _, c := range p.claims {
-			if c.Spec.ReleasePolicy == "OnDelete" && address(c.Spec.VIP) == want && refers(c, want) && !matches(c.Spec.ServiceRef, p.s) {
-				return netip.Addr{}
+			if c.Spec.ReleasePolicy == "OnDelete" && address(c.Spec.VIP) == ip && refers(c, ip) && !matches(c.Spec.ServiceRef, p.s) {
+				return true
 			}
 		}
+	}
+	return false
+}
+
+func (p *reconcilePass) candidateTarget(f corev1.IPFamily) netip.Addr {
+	want := p.request[f]
+	if p.transferred(want) {
+		return netip.Addr{}
 	}
 	return want
 }
@@ -130,7 +137,7 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 		// A discovery failure must not keep obsolete forwarding active.
 		decision := fb.decideSlot(want, p.blockCandidate[f])
 		if decision.disable.IsValid() && p.snapshots != nil && !publishedOnly &&
-			(p.s.Annotations[directKey(f)+"-claim"] != "" || p.request[f].IsValid()) {
+			(p.s.Annotations[directKey(f)+"-claim"] != "" || p.transferred(fb.Candidate)) {
 			// Recheck the checkpoint before discarding the candidate. A
 			// concurrent status commit may have published it since the read.
 			var live corev1.Service

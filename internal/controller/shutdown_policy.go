@@ -49,6 +49,18 @@ func (r *Reconciler) addRequestHints(s *corev1.Service, targets map[netip.Addr]b
 // checkpoint make a first restricted request a no-op.
 func (p *reconcilePass) shutdownTargets(inventoryFailed bool) map[netip.Addr]bool {
 	targets := p.boundAndDiscoveredVIPs()
+	if p.b != nil {
+		for addr := range p.b.UnresolvedWrites {
+			if p.allowedAddress(addr) {
+				targets[addr] = true
+			}
+		}
+	}
+	for res := range p.pendingBindings {
+		if res.Owner == p.serviceOwner(p.s) {
+			targets[res.VIP] = true
+		}
+	}
 	for _, addr := range publicationRecords(p.s) {
 		targets[addr] = true
 	}

@@ -20,6 +20,8 @@ type SnapshotStore interface {
 	UnresolvedOperation(netip.Addr) string
 }
 
+var _ SnapshotStore = (*incus.Client)(nil)
+
 func (r *Reconciler) marker() string { return Finalizer + "-" + r.DeploymentUID }
 func (r *Reconciler) scope(c *claim) bool {
 	s := c.Spec

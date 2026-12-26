@@ -18,6 +18,8 @@
 
 遇到残缺身份、重复 UID、未知代次或字段缺失时保留现场，核对 Kubernetes UID 和原部署。ETag 冲突后按新快照重新计算。已知 POST、PUT、DELETE 结果不明时，核实服务端原操作、回滚和最终规则，不能凭一次 GET、重试成功或等待固定时长解除争议。其他地址可独立继续。Confirmed 表示须补报失效，Unverified 需要额外证据才能归因。不要手工覆盖清单或删除再建空 LB。
 
+当实际后端端口与 Service 的 NodePort 不一致时，先检查同协议端口是否已由其他 UID 使用。全局观察能确认旧端口未复用时，正常变更可继续调谐。仅观察指定 Namespace 时，若无法排除范围外复用，控制器停止可疑转发并保留 Unverified。管理员应核查集群范围内的端口归属和变更时间，再核对网关流量与映射记录。清单无法读取时仍检查绑定中 unresolvedWrites 的地址，不能仅查看 Current、Candidate 和 Retiring。
+
 ## 换址与退出
 
 同族普通预留可修改 VIP。先看 observedGeneration，再看 currentVIP、candidateVIP、retiringVIP 和 Service 发布条件。Reserved 只证明申请地址上的保护已落实，切换还需要目标有后端并完成发布。WaitingForCurrentService 表示原合法使用者继续运行。跨部署请在目标部署另建申请，迁移完成再删除旧申请。

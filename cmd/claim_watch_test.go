@@ -39,7 +39,11 @@ func (w watchLB) ReadVIP(_ context.Context, dep string, ip netip.Addr) (incus.Sn
 	}
 	return incus.Snapshot{Reservation: incus.Reservation{VIP: ip, Owner: obj.identity}, Exists: ok, RulesKnown: true, Rules: obj.rules, Claims: slices.Clone(w.marks[ip])}, nil
 }
-func (w watchLB) Unresolved(netip.Addr) bool { return false }
+
+var _ controller.SnapshotStore = watchLB{}
+
+func (w watchLB) Unresolved(netip.Addr) bool            { return false }
+func (w watchLB) UnresolvedOperation(netip.Addr) string { return "" }
 func (w watchLB) Commit(ctx context.Context, old, next incus.Snapshot, _ string) error {
 	if w.onBind != nil && old.Owner.UID == "" && next.Owner.UID != "" {
 		w.onBind(ctx, next)
