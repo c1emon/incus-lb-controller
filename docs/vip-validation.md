@@ -21,7 +21,7 @@
 
 | 故障顺序 | 断言及本地用例 |
 | --- | --- |
-| 同一 Claim 往返换址、恢复旧绑定再转交 | 发布条件同时记录 Claim UID 与代次。早于本轮保留的发布记录不能授权新候选。TestRepeatedMoveCannotReusePreviousClaimPublication、TestTransferWhileSwitchAwaitingCheckpoint |
+| 同一 Claim 往返换址、恢复旧绑定再转交 | 仅为核实过的候选记录 Claim UID 与代次。恢复 Current 不推断原授权，早于本轮保留的发布记录不能授权新候选。TestRepeatedMoveCannotReusePreviousClaimPublication、TestTransferWhileSwitchAwaitingCheckpoint、TestRestoringCurrentDoesNotInventClaimSource |
 | 换回待退役地址、解绑失败和换址中转交 | 原地保留最新目标，清理未完成前不取得第三址，争议期间维持已核实的旧入口。TestReturnToRetiringAddressReusesObject、TestTransferUnpublishedCandidate、TestTransferWhileSwitchAwaitingCheckpoint |
 | 旧址有后继、同址 network forward 已占用 | 普通删除和退役只补收尾，创建前已核实的 forward 冲突解除后可重试。TestOrdinaryCleanupAfterForeignSuccession、TestAPIConfirmForwardAfterCreate500 |
 | 全网扫描耗时、无使用者的空 LB 丢标后出现误投 | 撤回回执独立计时，丢失停转发证据时不能恢复原请求成功。TestWithdrawSuccessAfterSlowScan、TestOwnerlessStopDuringClaimOutage |

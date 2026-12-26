@@ -678,3 +678,34 @@ func TestRepeatedMoveCannotReusePreviousClaimPublication(t *testing.T) {
 		}
 	}
 }
+
+func TestRestoringCurrentDoesNotInventClaimSource(t *testing.T) {
+	f, m := claimFixture(t)
+	f.steps(5)
+	c := proposal("move", f.get())
+	c.Spec.VIP = vipB.String()
+	c = makeClaim(t, f, c)
+	c.Spec.VIP = vipA.String()
+	c.Generation++
+	if err := f.k.Update(f.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	f.edit(func(s *core.Service) {
+		delete(s.Annotations, VIP4Annotation)
+		s.Annotations[VIP4ClaimAnnotation] = c.Name
+	})
+	s := f.get()
+	s.Status.Conditions = nil
+	if err := f.k.Status().Update(f.ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	f.restart()
+	f.steps(2)
+	records, sources := readPublications(f.get())
+	if records[core.IPv4Protocol] != vipA || len(m.marks[vipA]) != 0 {
+		t.Fatal("current publication fixture")
+	}
+	if sources[vipA].uid != "" || sources[vipA].generation != 0 {
+		t.Fatal("invented Claim evidence for a restored Current", sources[vipA])
+	}
+}
