@@ -1,5 +1,5 @@
-// Package examples illustrates consumer-side checks before Claim creation.
-package examples
+// Package consumer illustrates consumer-side checks before Claim creation.
+package consumer
 
 import (
 	"fmt"

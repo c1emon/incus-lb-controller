@@ -1,0 +1,367 @@
+package controller
+
+import (
+	"context"
+	"net/netip"
+	"sync"
+	"testing"
+
+	"github.com/c1emon/incus-lb-controller/internal/incus"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+func TestClaimProtectsAfterExit(t *testing.T) {
+	f, m := claimFixture(t)
+	f.r.metrics = new(controllerMetrics)
+	f.steps(5)
+	s := f.get()
+	for _, c := range []*claim{proposal("admin", s), explicit("endpoint", s)} {
+		got := makeClaim(t, f, c)
+		if got.Status.Result != "Reserved" {
+			t.Fatal(got.Status)
+		}
+	}
+	if e := f.k.Delete(f.ctx, f.get()); e != nil {
+		t.Fatal(e)
+	}
+	f.steps(3)
+	if f.r.metrics.count() != 0 {
+		t.Fatal("retained VIP counted as pending")
+	}
+	if obj, ok := m.lbs[vipA]; !ok || obj.uid != "" || len(obj.rules.Ports)+len(obj.rules.Backends) != 0 || len(m.marks[vipA]) != 2 {
+		t.Fatal("unsafe exit", obj)
+	}
+	s.UID = "replacement"
+	s.ResourceVersion = ""
+	s.Finalizers = nil
+	delete(s.Annotations, bindingKey)
+	s.Status = corev1.ServiceStatus{}
+	if e := f.k.Create(f.ctx, s); e != nil {
+		t.Fatal(e)
+	}
+	f.restart()
+	for range 4 {
+		_ = f.step()
+	}
+	if m.lbs[vipA].uid != "" || hasIngress(f.get(), vipA) {
+		t.Fatal("unexpected takeover")
+	}
+}
+
+type lostClaimResponse struct{ client.Client }
+
+func (c lostClaimResponse) Status() client.SubResourceWriter { return missingAck{c.Client.Status()} }
+
+type missingAck struct{ client.SubResourceWriter }
+
+func (w missingAck) Update(ctx context.Context, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+	if e := w.SubResourceWriter.Update(ctx, obj, opts...); e != nil {
+		return e
+	}
+	return context.DeadlineExceeded
+}
+
+func TestReleaseCheckpointsAndLostResponses(t *testing.T) {
+	f, m := claimFixture(t)
+	f.steps(5)
+	c := makeClaim(t, f, explicit("endpoint", f.get()))
+	other := makeClaim(t, f, explicit("sibling", f.get()))
+	if c.Status.Result != "Reserved" || other.Status.Result != "Reserved" {
+		t.Fatal(c.Status, other.Status)
+	}
+	c.Spec.Intent = "Release"
+	c.Spec.RequestID = "release"
+	c.Generation++
+	if e := f.k.Update(f.ctx, c); e != nil {
+		t.Fatal(e)
+	}
+	f.r.Client = cleanupStatusConflict{f.k}
+	c = attemptClaim(t, f, c)
+	if len(m.marks[vipA]) != 2 || c.Status.Reason == "ReleaseInProgress" {
+		t.Fatal("cleanup without progress")
+	}
+	f.r.Client = lostClaimResponse{f.k}
+	c = runClaim(t, f, c, 1)
+	if c.Status.Result != "Pending" || c.Status.Reason != "ReleaseInProgress" || len(m.marks[vipA]) != 2 {
+		t.Fatal("progress", c.Status)
+	}
+	f.restart()
+	m = f.r.Store.(*claimStore)
+	m.blocked = vipA
+	c = attemptClaim(t, f, c)
+	if c.Status.Result != "Unknown" || c.Status.Reason != "ReleaseInProgress" || len(m.marks[vipA]) != 2 {
+		t.Fatal(c.Status)
+	}
+	m.blocked = netip.Addr{}
+	f.r.Client = cleanupStatusConflict{f.k}
+	c = attemptClaim(t, f, c)
+	if c.Status.Result == "Released" || len(m.marks[vipA]) != 1 || m.marks[vipA][0].UID != string(other.UID) {
+		t.Fatal("partial cleanup", c.Status)
+	}
+	f.restart()
+	m = f.r.Store.(*claimStore)
+	f.r.Client = lostClaimResponse{f.k}
+	m.after = func() { t.Fatal("repeated cleanup after durable removal") }
+	c = runClaim(t, f, c, 3)
+	if !released(c) || len(m.lbs[vipA].rules.Ports) == 0 {
+		t.Fatal(c.Status)
+	}
+}
+
+func TestEarlyReleaseAndStatusLoss(t *testing.T) {
+	f, m := claimFixture(t)
+	f.steps(5)
+	c := explicit("waiting", f.get())
+	c.Spec.ServicePort = 443
+	c = makeClaim(t, f, c)
+	if c.Status.Result != "Rejected" {
+		t.Fatal(c.Status)
+	}
+	c.Spec.Intent = "Release"
+	c.Spec.RequestID = "cancel"
+	c.Generation++
+	if e := f.k.Update(f.ctx, c); e != nil {
+		t.Fatal(e)
+	}
+	c = runClaim(t, f, c, 1)
+	if c.Status.Result != "Pending" || c.Status.RequestID != "cancel" {
+		t.Fatal(c.Status)
+	}
+	f.restart()
+	c = runClaim(t, f, c, 2)
+	if !released(c) || len(m.lbs[vipA].rules.Ports) == 0 {
+		t.Fatal(c.Status)
+	}
+	c.Status = receipt{}
+	if e := f.k.Status().Update(f.ctx, c); e != nil {
+		t.Fatal(e)
+	}
+	f.restart()
+	for range 3 {
+		c = attemptClaim(t, f, c)
+	}
+	if c.Status.Result != "Unknown" {
+		t.Fatal("invented release progress", c.Status)
+	}
+}
+
+func TestReleaseCannotEraseUnreportedPost(t *testing.T) {
+	f, m := claimFixture(t)
+	c := explicit("hold", f.get())
+	c.Spec.RequireAllocated = false
+	c.Spec.ServiceRef = nil
+	c.Spec.Protocol = ""
+	c.Spec.ServicePort = 0
+	c = makeClaim(t, f, c)
+	if c.Status.Result != "Pending" {
+		t.Fatal(c.Status)
+	}
+	f.request(vipC)
+	store := &lostCreation{claimStore: m}
+	f.r.Store = store
+	f.r.Client = cleanupStatusConflict{f.k}
+	c = attemptClaim(t, f, c)
+	if !store.sent || c.Status.Result != "Pending" {
+		t.Fatal("expected unrecorded POST", c.Status)
+	}
+	c.Generation++
+	c.Spec.Intent = "Release"
+	c.Spec.RequestID = "release"
+	if e := f.k.Update(f.ctx, c); e != nil {
+		t.Fatal(e)
+	}
+	f.r.Client = f.k
+	c = attemptClaim(t, f, c)
+	f.restart()
+	for range 3 {
+		c = attemptClaim(t, f, c)
+	}
+	if c.Status.Result != "Unknown" || c.Status.Reason != "ReleaseUnverified" || c.Status.Message != unresolvedPrefix+vipA.String()+" POST" {
+		t.Fatal(c.Status)
+	}
+}
+
+func TestReleaseReceiptAfterForeignSuccession(t *testing.T) {
+	for _, residual := range []bool{false, true} {
+		f, m := claimFixture(t)
+		c := explicit("hold", f.get())
+		c.Spec.RequireAllocated = false
+		c.Spec.ServiceRef = nil
+		c.Spec.Protocol = ""
+		c.Spec.ServicePort = 0
+		f.request(vipC)
+		c = makeClaim(t, f, c)
+		if c.Status.Result != "Reserved" {
+			t.Fatal(c.Status)
+		}
+		c.Generation++
+		c.Spec.RequestID = "release"
+		c.Spec.Intent = "Release"
+		if err := f.k.Update(f.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		c = runClaim(t, f, c, 1)
+		f.r.Client = cleanupStatusConflict{f.k}
+		c = attemptClaim(t, f, c)
+		if _, ok := m.lbs[vipA]; ok || c.Status.Reason != releasing {
+			t.Fatal("missed released object", c.Status)
+		}
+		m.lbs[vipA] = storedLB{deploymentUID: "successor", namespace: "apps", name: "new", uid: "other"}
+		if residual {
+			m.marks[vipA] = []incus.Mark{{UID: string(c.UID), Generation: 1}}
+		}
+		f.restart()
+		c = attemptClaim(t, f, c)
+		if released(c) == residual || m.lbs[vipA].uid != "other" || residual && len(m.marks[vipA]) != 1 {
+			t.Fatal("unsafe successor handling", c.Status)
+		}
+	}
+}
+
+func TestOrdinaryCleanupAfterForeignSuccession(t *testing.T) {
+	for _, deleting := range []bool{true, false} {
+		f, m := claimFixture(t)
+		f.request(vipC)
+		c := makeClaim(t, f, proposal("ordinary", nil))
+		if deleting {
+			if err := f.k.Delete(f.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			c.Generation++
+			c.Spec.VIP = vipB.String()
+			if err := f.k.Update(f.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			c = runClaim(t, f, c, 1)
+			if c.Status.RetiringVIP != vipA.String() {
+				t.Fatal(c.Status)
+			}
+		}
+		// The last mark was removed just before the old leader stopped.
+		delete(m.marks, vipA)
+		m.lbs[vipA] = storedLB{deploymentUID: "other", uid: "new", namespace: "ns", name: "other"}
+		f.restart()
+		if _, err := f.r.Reconcile(f.ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(c)}); err != nil {
+			t.Fatal(err)
+		}
+		err := f.k.Get(f.ctx, client.ObjectKeyFromObject(c), c)
+		if deleting && !apierrors.IsNotFound(err) || !deleting && (err != nil || c.Status.RetiringVIP != "") || m.lbs[vipA].uid != "new" {
+			t.Fatal("ordinary cleanup incomplete", c.Status, err)
+		}
+	}
+}
+
+func TestCleanupRejectsFutureMarker(t *testing.T) {
+	for _, p := range []string{"Explicit", "OnDelete"} {
+		t.Run(p, func(t *testing.T) {
+			f, m := claimFixture(t)
+			c := emptyProtection(t, f, p)
+			m.marks[vipA][0].Generation = 99
+			for range 2 {
+				c = attemptClaim(t, f, c)
+			}
+			if released(c) || len(m.marks[vipA]) != 1 || len(c.Finalizers) == 0 {
+				t.Fatal("destroyed disputed protection", c.Status)
+			}
+		})
+	}
+}
+
+func TestReleasePendingSiblings(t *testing.T) {
+	for _, event := range []string{"Confirmed", "Unverified"} {
+		t.Run(event, func(t *testing.T) {
+			f, m := claimFixture(t)
+			f.steps(5)
+			claims := []*claim{makeClaim(t, f, explicit("one", f.get())), makeClaim(t, f, explicit("two", f.get()))}
+			if e := f.k.Delete(f.ctx, f.get()); e != nil {
+				t.Fatal(e)
+			}
+			f.steps(2)
+			for i, c := range claims {
+				m.marks[vipA][i].InvalidationPending = event
+				c.Spec.Intent = "Release"
+				c.Spec.RequestID = "release"
+				c.Generation++
+				if e := f.k.Update(f.ctx, c); e != nil {
+					t.Fatal(e)
+				}
+				claims[i] = runClaim(t, f, c, 1)
+			}
+			f.restart()
+			for i, c := range claims {
+				c = attemptClaim(t, f, c)
+				if !released(c) {
+					t.Fatal("blocked by sibling", c.Status)
+				}
+				if i == 0 && (len(m.marks[vipA]) != 1 || m.marks[vipA][0].UID != "two" || m.marks[vipA][0].InvalidationPending != event) {
+					t.Fatal("changed sibling")
+				}
+				f.restart()
+			}
+			if _, exists := m.lbs[vipA]; exists {
+				t.Fatal("not retired")
+			}
+		})
+	}
+}
+
+func TestObservedCancellationBeforeFirstReconcile(t *testing.T) {
+	f, _ := claimFixture(t)
+	c := explicit("cancel", f.get())
+	if e := f.k.Create(f.ctx, c); e != nil {
+		t.Fatal(e)
+	}
+	f.r.earlyReleases = new(sync.Map)
+	event := func() *unstructured.Unstructured {
+		obj, e := runtime.DefaultUnstructuredConverter.ToUnstructured(c)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return &unstructured.Unstructured{Object: obj}
+	}
+	old := event()
+	c.Spec.Intent = "Release"
+	c.Spec.RequestID = "new"
+	c.Generation++
+	if e := f.k.Update(f.ctx, c); e != nil {
+		t.Fatal(e)
+	}
+	f.r.observeIntent(old, event())
+	c = runClaim(t, f, c, 3)
+	if !released(c) {
+		t.Fatal(c.Status)
+	}
+}
+
+func TestLostReleaseHistoryRemainsUnknown(t *testing.T) {
+	f, _ := claimFixture(t)
+	c := explicit("lost", f.get())
+	c.Spec.Intent = "Release"
+	c.Spec.RequestID = "new"
+	c.Generation++
+	if e := f.k.Create(f.ctx, c); e != nil {
+		t.Fatal(e)
+	}
+	f.r.earlyReleases = new(sync.Map)
+	f.r.earlyReleases.Store(c.UID, c.Spec.RequestID)
+	// The fake client discards managed fields on create. Supply the live API evidence to the first pass.
+	c.ManagedFields = []metav1.ManagedFieldsEntry{{Subresource: "status"}}
+	r, e := f.r.view(f.ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = r.release(f.ctx, c); e != nil {
+		t.Fatal(e)
+	}
+	c = runClaim(t, f, c, 3)
+	if c.Status.Result != "Unknown" || c.Status.Reason != "ReleaseHistoryUnknown" {
+		t.Fatal(c.Status)
+	}
+}

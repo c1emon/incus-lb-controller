@@ -10,7 +10,7 @@
 2. 在部署源的 Kustomize patches 中按 kind ValidatingAdmissionPolicy 和名称 claims.incus-lb.clemon.icu 应用补丁，保持共享策略一致。核实变量顺序、策略编译、Binding 生效和越权 dry-run 确实被拒，再授予消费者权限。授权允许集群级读取，禁止批量删除和状态写入。
 3. 消费者在创建前从已知部署配置筛选类名相等、CIDR 包含规范化 VIP、业务 Namespace 在范围内的负责方。仅当恰好匹配一个时创建。无匹配或多匹配都报配置错误，不自动降级。身份、前缀、类名或字段错误先检查 API 拒绝信息。更换 Reserve ID 必须有同代次原请求的 Invalidated 回执，显式释放必须换 ID，之后不可撤销。收到本轮 Released 后才能移除保护标记。
 
-参考 [Go 接入示例](../config/examples/preflight.go)。删除使用默认或 Background 策略，避免引入其他级联删除标记。
+参考 [Go 接入示例](../examples/consumer/preflight.go)。删除使用默认或 Background 策略，避免引入其他级联删除标记。
 
 ## 核实 Incus 归属
 

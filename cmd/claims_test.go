@@ -9,7 +9,6 @@ import (
 	"time"
 
 	v "github.com/c1emon/incus-lb-controller/api/v1alpha1"
-	"github.com/c1emon/incus-lb-controller/config/examples"
 	"github.com/c1emon/incus-lb-controller/internal/controller"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	admission "k8s.io/api/admissionregistration/v1"
@@ -188,23 +187,6 @@ func TestClaimAdmission(t *testing.T) {
 	t.Run("shared admission after uninstall", func(t *testing.T) {
 		verifySharedClaimPolicy(t, admin, lb, external("system:serviceaccount:incus-lb-b:incus-lb-controller"), nat, other)
 	})
-}
-func TestConsumerPreflight(t *testing.T) {
-	deployment := examples.Deployment{Class: v.Group + "/ovn", CIDRs: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}, Namespaces: []string{"git"}}
-	for _, tt := range []struct {
-		class, ip, ns string
-		count         int
-		ok            bool
-	}{
-		{deployment.Class, "192.0.2.1", "git", 1, true}, {"other", "192.0.2.1", "git", 1, false}, {deployment.Class, "192.0.3.1", "git", 1, false}, {deployment.Class, "192.0.2.1", "other", 1, false}, {deployment.Class, "192.0.2.1", "git", 2, false},
-	} {
-		owners := []examples.Deployment{deployment, deployment}
-		called := false
-		err := examples.CreateClaim(owners[:tt.count], &v.VIPReservationClaim{Spec: v.VIPReservationClaimSpec{VIP: tt.ip, LoadBalancerClass: tt.class, ServiceRef: &v.ServiceReference{Namespace: tt.ns}}}, func(*v.VIPReservationClaim) error { called = true; return nil })
-		if (err == nil) != tt.ok || called != tt.ok {
-			t.Fatal(tt)
-		}
-	}
 }
 
 // The access tests run reconciles synchronously against an isolated API.

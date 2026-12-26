@@ -56,7 +56,7 @@
 
 ## External NAT 仓库接入要求
 
-- 替换旧 VIPReservation 的类型、清单、监听、读取、创建和状态判据。配置负责方范围、允许的类、账号、前缀和消费者 Finalizer，使用[预检](../config/examples/preflight.go)。按规范化 VIP、协议、十进制端口组成的 `VIP/协议/端口` 计算 SHA-256，取前 28 字节小写十六进制，加 `ext-nat-`。同端点跨网关、命名空间和申请聚合责任。
+- 替换旧 VIPReservation 的类型、清单、监听、读取、创建和状态判据。配置负责方范围、允许的类、账号、前缀和消费者 Finalizer，使用[预检](../examples/consumer/preflight.go)。按规范化 VIP、协议、十进制端口组成的 `VIP/协议/端口` 计算 SHA-256，取前 28 字节小写十六进制，加 `ext-nat-`。同端点跨网关、命名空间和申请聚合责任。
 - 按原 Service UID、类名、完整端点、Claim UID、Reserve 请求 ID、当前代次核对 Reserved，进入删除后不再新增映射。Unknown 暂停新建与重建。Invalidated 撤销依赖映射，核实后用新 ID。不得把同名后继对象当成原确认。
 - 网关故障期间保留责任，核清全部网关、旧映射、状态和未决操作后，使用新 ID 请求不可撤销的 Release。重试沿用本轮 ID。匹配 Released 才先移除 Finalizer，再按 UID 及最新资源版本删除。恢复扫描包括已去掉 Finalizer 的待删对象。去掉旧删除确认注解、上一代回执特例。
 - 无协作策略且无遗留责任时，另仓须在没有 Claim CRD 和权限的环境验证启动、运行、收尾、退休，分别覆盖 runtime.go、reserve.go、loop.go 到 exit.go、retire.go。协作查询失败不能降级为独立模式。

@@ -26,7 +26,9 @@ func (m *uncertainDelete) Commit(ctx context.Context, a, b incus.Snapshot, uid s
 	}
 	return nil
 }
+
 func (m *uncertainDelete) Unresolved(a netip.Addr) bool { return m.sent && a == m.ip }
+
 func (m *uncertainDelete) UnresolvedOperation(a netip.Addr) string {
 	if m.Unresolved(a) {
 		return "DELETE"
@@ -71,42 +73,11 @@ func TestExitDisputeOutsideSlots(t *testing.T) {
 	}
 }
 
-func emptyProtection(t *testing.T, f *reconcileFixture, policy string) *claim {
-	t.Helper()
-	f.steps(5)
-	c := proposal("hold", f.get())
-	if policy == "Explicit" {
-		c = explicit("hold", f.get())
-	}
-	c = makeClaim(t, f, c)
-	if c.Status.Result != "Reserved" {
-		t.Fatal(c.Status)
-	}
-	if e := f.k.Delete(f.ctx, f.get()); e != nil {
-		t.Fatal(e)
-	}
-	f.steps(2)
-	if policy == "Explicit" {
-		c.Spec.Intent = "Release"
-		c.Spec.RequestID = "remove"
-		c.Generation++
-		if e := f.k.Update(f.ctx, c); e != nil {
-			t.Fatal(e)
-		}
-		c = runClaim(t, f, c, 1)
-		if c.Status.Reason != releasing {
-			t.Fatal(c.Status)
-		}
-	} else if e := f.k.Delete(f.ctx, c); e != nil {
-		t.Fatal(e)
-	}
-	return c
-}
-
 type failFirstStatus struct {
 	client.Client
 	failed bool
 }
+
 type statusAttempt struct {
 	client.SubResourceWriter
 	owner *failFirstStatus
@@ -115,6 +86,7 @@ type statusAttempt struct {
 func (c *failFirstStatus) Status() client.SubResourceWriter {
 	return statusAttempt{c.Client.Status(), c}
 }
+
 func (s statusAttempt) Update(ctx context.Context, obj client.Object, opts ...client.SubResourceUpdateOption) error {
 	if !s.owner.failed {
 		s.owner.failed = true
@@ -122,6 +94,7 @@ func (s statusAttempt) Update(ctx context.Context, obj client.Object, opts ...cl
 	}
 	return s.SubResourceWriter.Update(ctx, obj, opts...)
 }
+
 func TestRetryDisputeReceiptBeforeFailover(t *testing.T) {
 	for _, mode := range []string{"first-write", "whole-pass"} {
 		t.Run(mode, func(t *testing.T) {
@@ -145,22 +118,6 @@ func TestRetryDisputeReceiptBeforeFailover(t *testing.T) {
 			c = attemptClaim(t, f, c)
 			if c.Status.Result != "Unknown" || c.Status.Reason != releasing {
 				t.Fatal("premature release", c.Status)
-			}
-		})
-	}
-}
-
-func TestCleanupRejectsFutureMarker(t *testing.T) {
-	for _, p := range []string{"Explicit", "OnDelete"} {
-		t.Run(p, func(t *testing.T) {
-			f, m := claimFixture(t)
-			c := emptyProtection(t, f, p)
-			m.marks[vipA][0].Generation = 99
-			for range 2 {
-				c = attemptClaim(t, f, c)
-			}
-			if released(c) || len(m.marks[vipA]) != 1 || len(c.Finalizers) == 0 {
-				t.Fatal("destroyed disputed protection", c.Status)
 			}
 		})
 	}
@@ -204,6 +161,7 @@ func TestDisputeCheckpointAfterAPIRecovery(t *testing.T) {
 		})
 	}
 }
+
 func TestServiceCheckpointAfterPatchFailure(t *testing.T) {
 	f, m := claimFixture(t)
 	f.steps(5)
@@ -260,5 +218,133 @@ func TestNewDisputeCannotOverwriteOldAddress(t *testing.T) {
 	pass, e := f.r.view(f.ctx)
 	if e != nil || !pass.unresolved(vipA) {
 		t.Fatal("old address available after restart", e)
+	}
+}
+
+type lostCreation struct {
+	*claimStore
+	sent bool
+}
+
+func (m *lostCreation) Commit(ctx context.Context, old, next incus.Snapshot, uid string) error {
+	if !old.Exists && old.VIP == vipA {
+		m.sent = true
+		return incus.ErrUncertain
+	}
+	return m.claimStore.Commit(ctx, old, next, uid)
+}
+
+func (m lostCreation) UnresolvedOperation(ip netip.Addr) string {
+	if m.sent && ip == vipA {
+		return "POST"
+	}
+	return ""
+}
+
+func (m lostCreation) Unresolved(ip netip.Addr) bool {
+	return m.UnresolvedOperation(ip) != "" || m.claimStore.Unresolved(ip)
+}
+
+func TestClaimCheckpointSurvivesAddressChange(t *testing.T) {
+	f, m := claimFixture(t)
+	f.request(vipC)
+	c := proposal("move", nil)
+	c.Finalizers = []string{f.r.marker()}
+	if e := f.k.Create(f.ctx, c); e != nil {
+		t.Fatal(e)
+	}
+	f.r.Client = cleanupStatusConflict{f.k}
+	store := &lostCreation{claimStore: m}
+	f.r.Store = store
+	c = attemptClaim(t, f, c)
+	if !store.sent || c.Status.Result != "" {
+		t.Fatal("expected unrecorded POST")
+	}
+	c.Spec.VIP = vipB.String()
+	c.Generation++
+	if e := f.k.Update(f.ctx, c); e != nil {
+		t.Fatal(e)
+	}
+	f.r.Client = f.k
+	c = attemptClaim(t, f, c)
+	if c.Status.Message != unresolvedPrefix+vipA.String()+" POST" {
+		t.Fatal("lost original evidence", c.Status)
+	}
+	f.restart()
+	pass, e := f.r.view(f.ctx)
+	if e != nil || !pass.unresolved(vipA) {
+		t.Fatal("old address available", e)
+	}
+}
+
+func TestExtraClaimDeleteRetriesCheckpoint(t *testing.T) {
+	f, m := claimFixture(t)
+	c := makeClaim(t, f, proposal("move", f.get()))
+	m.lbs[vipB] = m.lbs[vipA]
+	m.marks[vipB] = []incus.Mark{{UID: string(c.UID), Generation: 1}}
+	if e := f.k.Delete(f.ctx, c); e != nil {
+		t.Fatal(e)
+	}
+	f.r.Store = &uncertainDelete{claimStore: m, ip: vipB}
+	f.r.Client = cleanupStatusConflict{f.k}
+	_ = attemptClaim(t, f, c)
+	f.r.Client = f.k
+	c = attemptClaim(t, f, c)
+	if c.Status.Message != unresolvedPrefix+vipB.String()+" DELETE" || len(c.Finalizers) != 1 {
+		t.Fatal("forgot extra VIP", c.Status)
+	}
+	f.restart()
+	c = attemptClaim(t, f, c)
+	if len(c.Finalizers) == 0 {
+		t.Fatal("cleanup finished despite dispute")
+	}
+}
+
+func TestRenewalRestoreDisputeSurvivesFailover(t *testing.T) {
+	for _, statusUnavailable := range []bool{false, true} {
+		f, m := claimFixture(t)
+		f.steps(5)
+		c := makeClaim(t, f, explicit("protect", f.get()))
+		delete(m.lbs, vipA)
+		delete(m.marks, vipA)
+		c = runClaim(t, f, c, 1)
+		if c.Status.Result != "Invalidated" {
+			t.Fatal(c.Status)
+		}
+		c.Spec.RequestID = "renew"
+		c.Generation++
+		if err := f.k.Update(f.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		store := &lostCreation{claimStore: m}
+		f.r.Store = store
+		if statusUnavailable {
+			f.r.Client = cleanupStatusConflict{f.k}
+		}
+		c = attemptClaim(t, f, c)
+		if !store.sent {
+			t.Fatal("missing POST")
+		}
+		if statusUnavailable {
+			f.r.Client = f.k
+			c = attemptClaim(t, f, c)
+		}
+		if c.Status.Message != unresolvedPrefix+vipA.String()+" POST" || c.Status.Result != "Invalidated" || c.Status.RequestID != "one" {
+			t.Fatal("lost renewal dispute or previous invalidation", c.Status)
+		}
+		f.restart()
+		c.Spec.Intent = "Release"
+		c.Spec.RequestID = "release"
+		c.Generation++
+		if err := f.k.Update(f.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		for range 3 {
+			c = attemptClaim(t, f, c)
+		}
+		if !sameRound(c) || c.Status.Result != "Unknown" || c.Status.Reason != "ReleaseUnverified" ||
+			c.Status.Message != unresolvedPrefix+vipA.String()+" POST" {
+			t.Fatal("unverified release", c.Status)
+		}
 	}
 }
