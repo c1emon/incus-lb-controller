@@ -32,9 +32,11 @@ type binding struct {
 // Candidate becomes Current only after Kubernetes has published it. Until Retiring
 // is cleared, this family cannot reserve another candidate.
 type familyBinding struct {
-	Current   netip.Addr `json:"current"`
-	Candidate netip.Addr `json:"candidate,omitzero"`
-	Retiring  netip.Addr `json:"retiring,omitzero"`
+	// ResourceVersion used to publish Current, compared only for equality.
+	CurrentVersion string     `json:"currentVersion,omitempty"`
+	Current        netip.Addr `json:"current"`
+	Candidate      netip.Addr `json:"candidate,omitzero"`
+	Retiring       netip.Addr `json:"retiring,omitzero"`
 	// A status entry already present at reservation time cannot acknowledge
 	// this candidate until an owned listener has been successfully reconciled.
 	PreexistingIngress bool `json:"preexistingIngress,omitempty"`

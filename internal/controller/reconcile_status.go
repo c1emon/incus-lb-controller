@@ -118,13 +118,15 @@ func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result,
 	}
 	old, sources := readPublications(s)
 	if sources == nil {
-		sources = make(map[netip.Addr]string)
+		sources = make(map[netip.Addr]publicationSource)
 	}
 	for f, ip := range records {
-		if ip.IsValid() && ip != old[f] && p.published[f] == ip && p.request[f] == ip && !p.frozen[f] {
-			if c := p.claims[s.Annotations[directKey(f)+"-claim"]]; c != nil {
-				sources[ip] = string(c.UID)
+		if p.snapshots != nil && ip.IsValid() && ip != old[f] && p.published[f] == ip && !p.frozen[f] {
+			source := publicationSource{version: s.ResourceVersion}
+			if c := p.claims[s.Annotations[directKey(f)+"-claim"]]; c != nil && p.request[f] == ip {
+				source.uid = string(c.UID)
 			}
+			sources[ip] = source
 		}
 	}
 	writePublications(s, order, records, sources, ok)

@@ -43,7 +43,7 @@ func (r *Reconciler) recoverBinding(ctx context.Context, store serviceStore, s *
 				b.Families[f] = original
 			}
 			result.frozen[f] = true
-			if errors.Is(familyErr, errDisputedPublication) && original != nil && original.Current.IsValid() {
+			if errors.Is(familyErr, errDisputedPublication) && original != nil && original.Current.IsValid() && !confirmedPublication(s, original.Current) {
 				result.maintainCurrent[f] = true
 			}
 			result.err = errors.Join(result.err, familyErr)
@@ -91,10 +91,14 @@ func (r *Reconciler) recoverPublishedFamily(ctx context.Context, store serviceSt
 	}
 	// The condition and ingress were committed in one status write. A later
 	// writer can restore old ingress even when the binding is also stale.
-	published := publicationRecords(s)[family]
+	records, sources := readPublications(s)
+	published := records[family]
 	before := b.Families[family]
-	if r.allowedAddress(published) && (before == nil || before.Current != published) {
+	if r.allowedAddress(published) && (before == nil || before.Current != published || before.CurrentVersion != sources[published].version) {
 		if e := r.verifyRecovered(ctx, s, published); e != nil {
+			if errors.Is(e, errLostPublication) {
+				result.lostPublication = published
+			}
 			return result, e
 		}
 	}

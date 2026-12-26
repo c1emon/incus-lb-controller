@@ -21,7 +21,10 @@ const (
 	pendingReason        = "RequestPending"
 	satisfiedReason      = "Satisfied"
 	claimSourceSeparator = " via Claim UID "
+	versionSeparator     = " at Service version "
 )
+
+type publicationSource struct{ uid, version string }
 
 func publicationLine(addr netip.Addr) string {
 	return fmt.Sprintf("Published %s VIP: %s", addressFamily(addr), addr)
@@ -40,7 +43,7 @@ func publicationRecords(s *corev1.Service) map[corev1.IPFamily]netip.Addr {
 
 // Bind the Claim UID to the status commit itself. The binding annotation
 // may be restored from an earlier checkpoint independently of status.
-func readPublications(s *corev1.Service) (map[corev1.IPFamily]netip.Addr, map[netip.Addr]string) {
+func readPublications(s *corev1.Service) (map[corev1.IPFamily]netip.Addr, map[netip.Addr]publicationSource) {
 	condition := meta.FindStatusCondition(s.Status.Conditions, requestCondition)
 	if condition == nil {
 		return nil, nil
@@ -51,8 +54,12 @@ func readPublications(s *corev1.Service) (map[corev1.IPFamily]netip.Addr, map[ne
 		return nil, nil
 	}
 	result := make(map[corev1.IPFamily]netip.Addr)
-	sources := make(map[netip.Addr]string)
+	sources := make(map[netip.Addr]publicationSource)
 	for line := range strings.SplitSeq(records, "\n") {
+		line, version, versioned := strings.Cut(line, versionSeparator)
+		if versioned && (version == "" || strings.ContainsAny(version, " \r\t")) {
+			return nil, nil
+		}
 		line, uid, viaClaim := strings.Cut(line, claimSourceSeparator)
 		if viaClaim && (uid == "" || strings.ContainsAny(uid, " \r\t")) {
 			return nil, nil
@@ -67,9 +74,7 @@ func readPublications(s *corev1.Service) (map[corev1.IPFamily]netip.Addr, map[ne
 			return nil, nil
 		}
 		result[family] = ip
-		if viaClaim {
-			sources[ip] = uid
-		}
+		sources[ip] = publicationSource{uid: uid, version: version}
 	}
 	return result, sources
 }
@@ -89,7 +94,7 @@ func setRequestCondition(s *corev1.Service, order []corev1.IPFamily, records map
 	writePublications(s, order, records, sources, ok)
 }
 
-func writePublications(s *corev1.Service, order []corev1.IPFamily, records map[corev1.IPFamily]netip.Addr, sources map[netip.Addr]string, ok bool) {
+func writePublications(s *corev1.Service, order []corev1.IPFamily, records map[corev1.IPFamily]netip.Addr, sources map[netip.Addr]publicationSource, ok bool) {
 	condition := metav1.Condition{Type: requestCondition, ObservedGeneration: s.Generation, Status: metav1.ConditionFalse, Reason: pendingReason, Message: pendingMessage}
 	if ok {
 		condition.Status = metav1.ConditionTrue
@@ -99,8 +104,11 @@ func writePublications(s *corev1.Service, order []corev1.IPFamily, records map[c
 	for _, f := range order {
 		if addr := records[f]; addr.IsValid() {
 			condition.Message += "\n" + publicationLine(addr)
-			if uid := sources[addr]; uid != "" {
+			if uid := sources[addr].uid; uid != "" {
 				condition.Message += claimSourceSeparator + uid
+			}
+			if version := sources[addr].version; version != "" {
+				condition.Message += versionSeparator + version
 			}
 		}
 	}

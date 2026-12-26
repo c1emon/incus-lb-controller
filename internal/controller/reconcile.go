@@ -225,6 +225,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 	}
 	run := newReconcilePass(r, store, s, b)
 	run.serviceInput = input
+	run.frozen = recovery.frozen
 	run.maintainCurrent = recovery.maintainCurrent
 	for _, addr := range recovery.lostPublications {
 		run.tracked[addr] = true
@@ -255,7 +256,6 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 				}
 			}
 			if advanceHealthy && inventoryErr == nil && !shutdown {
-				run.frozen = recovery.frozen
 				recoveryErr = errors.Join(errOwnership, familyErr)
 			} else {
 				blockingErr = errors.Join(familyErr, inventoryErr)
@@ -273,7 +273,6 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 				blockingErr = errors.Join(blockingErr, run.withdrawParked(ctx))
 			}
 		} else if inventoryErr != nil {
-			run.frozen = recovery.frozen
 			for _, addr := range run.unrecorded {
 				// An out-of-scope object can invalidate an otherwise readable
 				// inventory. Keep verified in-scope extras reserved and closed.
@@ -409,6 +408,12 @@ func (p *reconcilePass) saveBinding(ctx context.Context) (bool, error) {
 			fb := p.b.Families[addressFamily(addr)]
 			return fb == nil || !slices.Contains(fb.addresses(), addr)
 		})
+		records, sources := readPublications(s)
+		for f, fb := range p.b.Families {
+			if !p.frozen[f] && fb.Current.IsValid() && records[f] == fb.Current {
+				fb.CurrentVersion = sources[fb.Current].version
+			}
+		}
 		blob, err := json.Marshal(p.b)
 		if err != nil {
 			return false, err

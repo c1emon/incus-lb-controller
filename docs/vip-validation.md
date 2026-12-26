@@ -11,7 +11,7 @@
 | L3、L6 生命周期 | 清除旧 NodePort、保留空 LB、授权转交、连续换址、撤销未授权候选、清理积压 | TestClaimProtectsAfterExit、TestClaimSwitchAndTransfer、TestRestoreBeforeThirdAddress、TestLatePublicationCannotPromoteTransferredCandidate |
 | L8–L14 故障与释放 | 区分三种历史，核实停转发事件、相同端口不同协议、误删、迟到操作、部分释放、响应丢失、切主补报和原 UID 补删 | TestProtectionHistoryOnFailover、TestStopEvidenceSurvivesFailover、TestReleaseCheckpointsAndLostResponses、TestUnknownOperationBlocksHandoff、TestReleaseCannotConfirmLateDelete、TestClaimAdmission |
 | 权限与部署 | List 被拒时仍可停转发，受限观察、多部署撤权、Namespace 重建和共享准入 | TestIndependentClaimWatch、TestManagerNamespaceWatch、TestClaimAdmission |
-| 集成 | 无业务时管理员先占址，A 引用，模拟 NAT 分别保护 TCP 和 UDP 443。删除 A 后三份保护仍在，同名 B 等待。释放 TCP 后保留管理员与 UDP 两个 UID，最后释放 UDP 后 B 接管，未等消费者删对象 | TestLocalProtectionFlow |
+| 集成 | 管理员预留后 A 引用，模拟 NAT 分别保护 TCP 和 UDP 443。删除 A 后三份保护仍在，同名 B 等待。释放 TCP 后切主，新 Manager 经 Lease 当选并重新调谐 B，保留管理员与 UDP 两个 UID。最后释放 UDP 后 B 接管，无需等待消费者删对象 | TestLocalProtectionFlow |
 
 运行 `go test ./...`、`go vet ./...`、`go build ./...`。将本地 setup-envtest 所在目录加入 PATH，使用 `setup-envtest use -i -p path 1.37.x` 的输出设置 KUBEBUILDER_ASSETS，运行 `./hack/test-envtest.sh`。脚本带 race 和 count=1。另运行 `kubectl kustomize config/default`、`kubectl kustomize config/cluster-wide`、`openspec validate add-vip-reservation-claims --strict`。不要将现有集群配置传给测试。TestManagersTransferPublishedVIP 使用真实 Lease 和两个 manager，Claim 写入中断则以重建调谐器、共享 API 和替身状态验证。HTTP 测试模拟丢响应和回滚后的状态，未模拟真实 OVN 事务或网络时序。
 
@@ -36,6 +36,7 @@
 | 发布后连续改址或丢失归属 | 已确认的中间地址可继续切换，外部占用不再发布。TestRepeatedClaimMoveAfterPublication、TestLostCandidateWithSnapshotRecovery |
 | 重建占址请求超时、解绑前丢失使用者 | 保留失效回执与未决写入，先核实停转发再结束清理。TestRenewalRestoreDisputeSurvivesFailover、TestOwnerlessExitMustStopBeforeFinalizing |
 | Claim API 中断时退出 | 已核实归属的清理责任计入指标，解绑后清零。TestExitCountDuringClaimOutage |
+| 只剩最后一份保护时使用者身份丢失、受限部署移除端口 | 删除前查验实际使用证据，无法排除范围外复用时仅对涉及的端点保留待核实记录。TestLastClaimCannotDeleteVIPWithMissingOwner、TestScopedRemovedListenerMayHaveBeenReused |
 
 这些用例分别在控制器替身与 Incus HTTP 替身上验证状态机和请求行为。切主替身重新构造调谐器与客户端，只继承部署配置与服务端数据。进程内未决写入、故障开关、回调和指标不继承，持续故障需在新副本显式注入。TestRestartOnlySharesServerState 检查该边界。未执行真实网关切换。
 

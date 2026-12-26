@@ -228,16 +228,19 @@ func (r *Reconciler) forwardingService(ctx context.Context, s *core.Service, b *
 	if in.shutdown() || removedFromSpec(s, f) {
 		return nil
 	}
-	if r.claims == nil && (b == nil || b.Families[f] == nil || b.Families[f].Current != snap.VIP) {
+	records, sources := readPublications(s)
+	committed := b != nil && b.Families[f] != nil && b.Families[f].Current == snap.VIP &&
+		(records[f] != snap.VIP || b.Families[f].CurrentVersion == sources[snap.VIP].version)
+	if r.claims == nil && !committed {
 		return nil
 	}
-	if b != nil && len(snap.Rules.Ports) > 0 {
+	if !committed && records[f] == snap.VIP {
+		if r.checkRecovered(ctx, s, snap) != nil {
+			return nil
+		}
+	} else if b != nil && len(snap.Rules.Ports) > 0 {
 		if fb := b.Families[f]; fb != nil && fb.Candidate == snap.VIP {
-			if confirmedPublication(s, snap.VIP) {
-				if r.checkRecovered(ctx, s, snap) != nil {
-					return nil
-				}
-			} else if _, err := r.authorize(ctx, s, snap.VIP); err != nil {
+			if _, err := r.authorize(ctx, s, snap.VIP); err != nil {
 				return nil
 			}
 		}
@@ -287,10 +290,29 @@ func (r *Reconciler) verifyRecovered(ctx context.Context, s *core.Service, ip ne
 	// A definitive loss belongs to the normal withdrawal path. Never
 	// close a foreign listener or keep advertising it as ours.
 	if errors.Is(e, incus.ErrConflict) || e == nil && (!snap.Exists || snap.Owner.UID != "" && snap.Owner != r.serviceOwner(s)) {
+		// Losing the destination does not establish authorization for
+		// retiring the old address. Withdraw ingress but retain both slots
+		// if a transfer, release or deletion crossed the status commit.
+		_, sources := readPublications(s)
+		cs, err := r.listClaims(ctx)
+		if err != nil {
+			return errors.Join(errLostPublication, errDisputedPublication, err)
+		}
+		if uid := sources[ip].uid; uid != "" {
+			c := cs.uid(uid)
+			if c == nil || !r.scope(c) || c.DeletionTimestamp != nil || c.Spec.Intent == "Release" || !matches(c.Spec.ServiceRef, s) || address(c.Spec.VIP) != ip {
+				return errors.Join(errLostPublication, errDisputedPublication)
+			}
+		}
+		for _, c := range cs {
+			if !released(c) && refers(c, ip) && (c.Spec.Intent == "Release" || c.DeletionTimestamp != nil || !matches(c.Spec.ServiceRef, s)) {
+				return errors.Join(errLostPublication, errDisputedPublication)
+			}
+		}
 		return nil
 	}
 	if e == nil && snap.Owner != r.serviceOwner(s) {
-		return incus.ErrConflict
+		return errDisputedPublication
 	}
 	if e != nil {
 		return e
@@ -302,6 +324,7 @@ func (r *Reconciler) verifyRecovered(ctx context.Context, s *core.Service, ip ne
 }
 
 var errDisputedPublication = errors.New("published candidate authorization disputed")
+var errLostPublication = errors.New("published candidate lost ownership")
 
 func (r *Reconciler) checkRecovered(ctx context.Context, s *core.Service, snap incus.Snapshot) error {
 	cs, err := r.listClaims(ctx)
@@ -310,7 +333,7 @@ func (r *Reconciler) checkRecovered(ctx context.Context, s *core.Service, snap i
 	}
 	ip := snap.VIP
 	_, sources := readPublications(s)
-	if uid := sources[ip]; uid != "" {
+	if uid := sources[ip].uid; uid != "" {
 		c := cs.uid(uid)
 		if c == nil || snap.Index(uid) < 0 || !matches(c.Spec.ServiceRef, s) {
 			return incus.ErrConflict

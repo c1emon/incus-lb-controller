@@ -179,9 +179,17 @@ func TestExitCountDuringClaimOutage(t *testing.T) {
 }
 
 func TestRecreatedClaimCannotAcknowledgeOldPublication(t *testing.T) {
-	for _, rollback := range []string{"intact", "previous", "lost"} {
+	for _, rollback := range []string{"intact", "previous", "lost", "same-address", "foreign", "absent", "ownerless"} {
 		t.Run(rollback, func(t *testing.T) {
 			f, m := claimFixture(t)
+			var historic string
+			if rollback == "same-address" {
+				f.request(vipB)
+				f.steps(5)
+				historic = f.get().Annotations[bindingKey]
+				f.request(vipA)
+				f.steps(6)
+			}
 			f.steps(5)
 			checkpoint := f.get().Annotations[bindingKey]
 			c := proposal("source", f.get())
@@ -215,19 +223,31 @@ func TestRecreatedClaimCannotAcknowledgeOldPublication(t *testing.T) {
 				case "lost":
 					delete(s.Annotations, bindingKey)
 					s.Finalizers = nil
+				case "same-address":
+					s.Annotations[bindingKey] = historic
+				case "foreign":
+					m.lbs[vipB] = storedLB{deploymentUID: "foreign", uid: "other"}
+				case "absent":
+					delete(m.lbs, vipB)
+					delete(m.marks, vipB)
+				case "ownerless":
+					m.lbs[vipB] = storedLB{deploymentUID: f.r.DeploymentUID}
 				}
 			})
 			f.restart()
 			if f.step() == nil || len(m.lbs[vipB].rules.Ports) > 0 || len(m.lbs[vipA].rules.Ports) == 0 {
 				t.Fatal("promoted with a different claim UID")
 			}
-			if rollback != "lost" {
+			if rollback != "lost" && rollback != "same-address" {
 				f.edit(func(s *core.Service) { s.Spec.Ports[0].NodePort++ })
 				for range 3 {
 					_ = f.step()
 				}
 				if rules := m.lbs[vipA].rules; len(rules.Backends) != 1 || rules.Backends[0].TargetPort != "31081" || len(m.lbs[vipB].rules.Ports) > 0 {
 					t.Fatal("dispute blocked maintenance of current", rules)
+				}
+				if (rollback == "absent" || rollback == "foreign") && hasIngress(f.get(), vipB) {
+					t.Fatal("lost candidate remains advertised")
 				}
 			}
 		})
