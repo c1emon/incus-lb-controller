@@ -107,7 +107,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		stopErr := r.shrink(ctx)
 		if c != nil && sameRound(c) && (c.Status.Result == "Reserved" && c.Spec.Intent != "Release" ||
 			c.Spec.Intent == "Release" && c.Status.Reason == releasing) {
-			viewErr = r.unknown(claimCtx, c, viewErr)
+			// The Incus scan may have consumed the entire read budget.
+			writeCtx, cancel := context.WithTimeout(ctx, time.Second)
+			defer cancel()
+			viewErr = r.unknown(writeCtx, c, viewErr)
 		}
 		return ctrl.Result{}, errors.Join(viewErr, stopErr)
 	}

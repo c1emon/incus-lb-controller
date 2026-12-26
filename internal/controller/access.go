@@ -219,9 +219,19 @@ func (r *Reconciler) access(ctx context.Context, snap incus.Snapshot, cs claimSe
 // same IP. Without a matching publication it cannot inherit an exemption
 // from a transferred reservation solely because the Service UID matches.
 func (r *Reconciler) permitsPrevious(s *core.Service, snap incus.Snapshot, cs claimSet) bool {
+	records, sources := readPublications(s)
+	published := records[addressFamily(snap.VIP)]
 	for _, m := range snap.Claims {
 		c := cs.uid(m.UID)
-		if c == nil || !r.scope(c) || !matches(c.Spec.ServiceRef, s) {
+		if c == nil || !r.scope(c) {
+			return false
+		}
+		// During a contested switch the Claim itself can still prove
+		// which allocation preceded the disputed status commit.
+		previous := c.Spec.ReleasePolicy == "OnDelete" && sources[published].uid == m.UID &&
+			address(c.Status.CurrentVIP) == snap.VIP && c.Status.CurrentVIPGeneration == m.Generation &&
+			address(c.Status.CandidateVIP) == published && m.Generation < c.Generation
+		if !previous && !matches(c.Spec.ServiceRef, s) {
 			return false
 		}
 	}

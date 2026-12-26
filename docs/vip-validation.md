@@ -21,6 +21,9 @@
 
 | 故障顺序 | 断言及本地用例 |
 | --- | --- |
+| 换回待退役地址、解绑失败和换址中转交 | 原地保留最新目标，清理未完成前不取得第三址，争议期间维持已核实的旧入口。TestReturnToRetiringAddressReusesObject、TestTransferUnpublishedCandidate、TestTransferWhileSwitchAwaitingCheckpoint |
+| 旧址有后继、同址 network forward 已占用 | 普通删除和退役只补收尾，创建前已核实的 forward 冲突解除后可重试。TestOrdinaryCleanupAfterForeignSuccession、TestAPIConfirmForwardAfterCreate500 |
+| 全网扫描耗时、无使用者的空 LB 丢标后出现误投 | 撤回回执独立计时，丢失停转发证据时不能恢复原请求成功。TestWithdrawSuccessAfterSlowScan、TestOwnerlessStopDuringClaimOutage |
 | 同址授权落标后立即换址、旧绑定回滚后候选撤权 | 恢复已核实的中间代次，拒绝给未发布的旧地址重新开放转发。TestMoveAfterInterruptedAuthorizationUpdate、TestRolledBackCurrentCannotReopenTransferredCandidate |
 | 首轮成功回执冲突、释放后另一部署先接管 | 切主后重核首次条件，后继归属和标记均可核实时只补释放回执。TestFirstReserveStatusConflictAfterCommit、TestReleaseReceiptAfterForeignSuccession、TestForeignSuccessorEvidence |
 | Claim 列表失败、单查超时、丢标或误投 | 分别验证 Service、Claim 先出队时的停转发、归因、回执和同步条件。TestStopWithoutMarkerAndClaimList、TestServiceFirstWithClaimListUnavailable、TestClaimTimeoutDoesNotCancelShutdown、TestClaimDetectsMisrouteWithoutWaitingForResync、TestPendingEndpointDoesNotReportSuccess |

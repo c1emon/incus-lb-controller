@@ -180,22 +180,20 @@ func (p *reconcilePass) reconcileUnrecorded(ctx context.Context, shutdown bool) 
 		fb := p.b.Families[f]
 		_, direct := p.s.Annotations[directKey(f)]
 		revoked := p.transferred(addr) || !direct && p.action(f) == maintainCurrent && p.s.Annotations[directKey(f)+"-claim"] != ""
-		if !shutdown && fb != nil && fb.Current.IsValid() && fb.confirms(p.s, fb.Current) && revoked {
-			if err := p.verifyUnpublished(ctx, addr); err != nil {
-				result = errors.Join(result, err)
-			} else {
-				result = errors.Join(result, p.retire(ctx, f, addr))
-			}
-			continue
-		}
 		// A valid request can adopt an unpublished candidate through the
 		// usual reservation path. Keep it closed until that path succeeds.
-		if p.action(f) == maintainCurrent || p.action(f) == parkFamily || p.request == nil || want.IsValid() && (shutdown || want == addr) {
+		var err error
+		if !shutdown && fb != nil && fb.Current.IsValid() && fb.confirms(p.s, fb.Current) && revoked {
+			err = p.verifyUnpublished(ctx, addr)
+		} else if p.action(f) == maintainCurrent || p.action(f) == parkFamily || p.request == nil || want.IsValid() && (shutdown || want == addr) {
 			p.metrics.setCleanup(p.store.reservation(addr), slotCleanup, false)
 			result = errors.Join(result, p.disableAddress(ctx, f, addr))
 			continue
 		}
-		if err := p.retire(ctx, f, addr); err != nil {
+		if err == nil {
+			err = p.retire(ctx, f, addr)
+		}
+		if err != nil {
 			result = errors.Join(result, err)
 			if p.blockCandidate == nil {
 				p.blockCandidate = make(map[corev1.IPFamily]bool)

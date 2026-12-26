@@ -28,6 +28,37 @@ func (r failedAPIList) List(ctx context.Context, list client.ObjectList, opts ..
 	return r.Reader.List(ctx, list, opts...)
 }
 
+func TestOwnerlessStopDuringClaimOutage(t *testing.T) {
+	f, m := claimFixture(t)
+	f.steps(5)
+	c := makeClaim(t, f, explicit("missing", f.get()))
+	rules := m.lbs[vipA].rules
+	if e := f.k.Delete(f.ctx, f.get()); e != nil {
+		t.Fatal(e)
+	}
+	f.steps(2)
+	empty := m.lbs[vipA]
+	if empty.uid != "" || len(empty.rules.Ports) != 0 || len(m.marks[vipA]) != 1 {
+		t.Fatal("expected empty protected LB")
+	}
+	delete(m.marks, vipA)
+	empty.rules = rules
+	m.lbs[vipA] = empty
+	misroute(t, f, m)
+	f.restart()
+	f.r.Reader = failedAPIList{f.k, false}
+	if _, err := f.r.Reconcile(f.ctx, ctrl.Request{}); err == nil || len(m.lbs[vipA].rules.Ports) > 0 {
+		t.Fatal("missed ownerless stop", err)
+	}
+	f.restart()
+	for range 3 {
+		c = attemptClaim(t, f, c)
+	}
+	if c.Status.Result != "Unknown" || len(m.marks[vipA]) != 1 || m.marks[vipA][0].InvalidationPending != "Unverified" {
+		t.Fatal("unverified hold reported continuous", c.Status)
+	}
+}
+
 func TestServiceFirstWithClaimListUnavailable(t *testing.T) {
 	for _, indexed := range []bool{true, false} {
 		f, m := claimFixture(t)

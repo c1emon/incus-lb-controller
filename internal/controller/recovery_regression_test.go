@@ -38,7 +38,7 @@ func TestInventoryFailureWithdrawsSuccess(t *testing.T) {
 }
 
 func TestTransferUnpublishedCandidate(t *testing.T) {
-	for _, mode := range []string{"reference", "direct", "removed", "rolled-reference", "rolled-direct", "rolled-deleted"} {
+	for _, mode := range []string{"reference", "direct", "removed", "rolled-reference", "rolled-direct", "rolled-deleted", "rolled-blocked"} {
 		t.Run(mode, func(t *testing.T) {
 			f, m := claimFixture(t)
 			successor := f.get()
@@ -85,13 +85,31 @@ func TestTransferUnpublishedCandidate(t *testing.T) {
 			if mode == "removed" {
 				f.edit(func(s *core.Service) { delete(s.Annotations, VIP4Annotation) })
 			}
-			if mode == "rolled-reference" || mode == "rolled-direct" || mode == "rolled-deleted" {
+			if mode == "rolled-reference" || mode == "rolled-direct" || mode == "rolled-deleted" || mode == "rolled-blocked" {
 				f.edit(func(s *core.Service) { s.Annotations[bindingKey] = checkpoint })
 			}
 			if err := f.k.Create(f.ctx, successor); err != nil {
 				t.Fatal(err)
 			}
 			f.restart()
+			if mode == "rolled-blocked" {
+				f.edit(func(s *core.Service) {
+					s.Spec.ExternalTrafficPolicy = core.ServiceExternalTrafficPolicyCluster
+					s.Annotations[VIP4Annotation] = vipC.String()
+				})
+				peer := f.r.Store.(*claimStore)
+				f.r.Store = blockedDetach{peer}
+				for range 4 {
+					_ = f.step()
+					if _, exists := m.lbs[vipC]; exists || !confirmedPublication(f.get(), vipA) || m.lbs[vipB].uid == "" {
+						t.Fatal("acquired third address before cleanup")
+					}
+				}
+				f.restart()
+				f.steps(6)
+				f.status(true, vipC)
+				return
+			}
 			for range 3 {
 				_ = f.step()
 			}

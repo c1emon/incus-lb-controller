@@ -224,6 +224,11 @@ func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
 			return e
 		}
 	}
+	if address(st.RetiringVIP) == ip && ip.IsValid() {
+		// The administrator reversed the move before cleanup. Reuse
+		// the existing hold rather than releasing the requested VIP.
+		st.CandidateVIP, st.RetiringVIP = st.RetiringVIP, ""
+	}
 	if st.RetiringVIP != "" || st.CandidateVIP != "" && address(st.CandidateVIP) != ip {
 		old := st.RetiringVIP
 		if old == "" {

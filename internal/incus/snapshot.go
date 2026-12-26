@@ -207,6 +207,11 @@ func (c *Client) Commit(ctx context.Context, old, next Snapshot, resolvedUID str
 			op = "PUT"
 			err = server.UpdateNetworkLoadBalancer(c.network, vip.String(), put, current.tag)
 		} else {
+			// OVN can report a forward overlap as HTTP 500. Check before
+			// issuing POST so an actual ambiguous write stays fenced.
+			if c.forwardAt(server, vip) {
+				return ErrConflict
+			}
 			op = "POST"
 			err = server.CreateNetworkLoadBalancer(c.network, api.NetworkLoadBalancersPost{ListenAddress: vip.String(), NetworkLoadBalancerPut: put})
 		}

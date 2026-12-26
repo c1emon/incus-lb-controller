@@ -26,7 +26,7 @@
 
 部署此版本时先更新共享 CRD。普通 Claim 的可选字段 `status.currentVIPGeneration` 记录 currentVIP 的实际生效代次，换址期间可以小于 observedGeneration。旧址标记缺失时按原代次恢复。若状态与 Incus 都无法证明原代次，控制器报告 Unknown / PreviousVIPUnverified 并阻止接管。请核对原始记录，切勿按当前 generation 减一推算。
 
-显式 Reserve 首次落标前会先写入 Pending / CheckingRequest。发生写冲突后，控制器按首次确认条件重新核实。若已确认的保护条目与对应使用者的监听同时丢失，无法排除中断时，补回的标记带 Unverified，原请求保持 Unknown。其他协议可以独立更新。有期望监听被阻止时，Service 的 Reconciled 为 False。
+显式 Reserve 首次落标前会先写入 Pending / CheckingRequest。发生写冲突后，控制器按首次确认条件重新核实。若已确认的保护条目与对应监听同时缺失，无法排除中断时，补回的标记带 Unverified，原请求保持 Unknown。这也适用于已无使用者的空 LB。其他协议可以独立更新。有期望监听被阻止时，Service 的 Reconciled 为 False。
 
 确认 Service 退出时，对照 Incus 监听和后端、使用者三项、每份 Claim 的 UID 与生效代次。清理失败时同址积压只计一次。安全解绑后即使有空 LB，原 Service 的清理积压也应清零。保留对象没有业务监听，不能据此认定缺少合格后端，也不能将该地址分配给无资格的 Service。
 

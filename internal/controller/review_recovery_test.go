@@ -9,6 +9,7 @@ import (
 
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	core "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -500,5 +501,125 @@ func TestRolledBackCurrentCannotReopenTransferredCandidate(t *testing.T) {
 		if len(m.lbs[vipA].rules.Ports) != 0 {
 			t.Fatal("reopened a transferred candidate")
 		}
+	}
+}
+
+type blockedDetach struct{ *claimStore }
+
+func (s blockedDetach) Commit(ctx context.Context, old, n incus.Snapshot, uid string) error {
+	if n.VIP == vipB {
+		return context.DeadlineExceeded
+	}
+	return s.claimStore.Commit(ctx, old, n, uid)
+}
+
+func TestOrdinaryCleanupAfterForeignSuccession(t *testing.T) {
+	for _, deleting := range []bool{true, false} {
+		f, m := claimFixture(t)
+		f.request(vipC)
+		c := makeClaim(t, f, proposal("ordinary", nil))
+		if deleting {
+			if err := f.k.Delete(f.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			c.Generation++
+			c.Spec.VIP = vipB.String()
+			if err := f.k.Update(f.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			c = runClaim(t, f, c, 1)
+			if c.Status.RetiringVIP != vipA.String() {
+				t.Fatal(c.Status)
+			}
+		}
+		// The last mark was removed just before the old leader stopped.
+		delete(m.marks, vipA)
+		m.lbs[vipA] = storedLB{deploymentUID: "other", uid: "new", namespace: "ns", name: "other"}
+		f.restart()
+		if _, err := f.r.Reconcile(f.ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(c)}); err != nil {
+			t.Fatal(err)
+		}
+		err := f.k.Get(f.ctx, client.ObjectKeyFromObject(c), c)
+		if deleting && !apierrors.IsNotFound(err) || !deleting && (err != nil || c.Status.RetiringVIP != "") || m.lbs[vipA].uid != "new" {
+			t.Fatal("ordinary cleanup incomplete", c.Status, err)
+		}
+	}
+}
+
+func TestReturnToRetiringAddressReusesObject(t *testing.T) {
+	f, m := claimFixture(t)
+	f.request(vipC)
+	c := makeClaim(t, f, proposal("ordinary", nil))
+	for _, ip := range []netip.Addr{vipB, vipA} {
+		c.Generation++
+		c.Spec.VIP = ip.String()
+		if err := f.k.Update(f.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		c = runClaim(t, f, c, 1)
+		if len(m.marks[vipA]) != 1 || c.Status.CurrentVIP != ip.String() {
+			t.Fatal("dropped latest target", c.Status)
+		}
+	}
+	c = runClaim(t, f, c, 2)
+	if len(m.lbs) != 1 || m.marks[vipA][0].Generation != 3 {
+		t.Fatal(c.Status)
+	}
+}
+
+func TestTransferWhileSwitchAwaitingCheckpoint(t *testing.T) {
+	f, m := claimFixture(t)
+	c := makeClaim(t, f, proposal("move", f.get()))
+	f.edit(func(s *core.Service) {
+		delete(s.Annotations, VIP4Annotation)
+		s.Annotations[VIP4ClaimAnnotation] = c.Name
+	})
+	f.steps(5)
+	c.Spec.VIP = vipB.String()
+	c.Generation++
+	if err := f.k.Update(f.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	c = runClaim(t, f, c, 1)
+	f.steps(2)
+	f.status(true, vipB)
+	c.Spec.ServiceRef.UID = "next"
+	c.Generation++
+	if err := f.k.Update(f.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	f.restart()
+	_ = f.step()
+	if len(m.lbs[vipA].rules.Ports) == 0 || len(m.lbs[vipB].rules.Ports) != 0 {
+		t.Fatal("lost confirmed old listener during transfer")
+	}
+}
+
+type slowScan struct{ *claimStore }
+
+func (m slowScan) Reservations(ctx context.Context, dep string) ([]incus.Reservation, error) {
+	time.Sleep(1100 * time.Millisecond)
+	return m.claimStore.Reservations(ctx, dep)
+}
+
+type respectDeadline struct{ failedAPIList }
+
+func (r respectDeadline) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+func TestWithdrawSuccessAfterSlowScan(t *testing.T) {
+	f, m := claimFixture(t)
+	f.steps(5)
+	c := makeClaim(t, f, explicit("slow", f.get()))
+	f.r.Reader = respectDeadline{failedAPIList{f.k, false}}
+	f.r.Store = slowScan{m}
+	c = attemptClaim(t, f, c)
+	if c.Status.Result != "Unknown" || c.Status.Reason != previous {
+		t.Fatal("expired fallback write deadline", c.Status)
 	}
 }

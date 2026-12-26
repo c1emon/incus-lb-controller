@@ -613,6 +613,24 @@ func TestAPIConfirmForwardAfterCreate500(t *testing.T) {
 				errors.Is(err, ErrConflict) != tc.conflict || errors.Is(err, ErrNotFound) {
 				t.Fatalf("unexpected conflict classification: %v", err)
 			}
+			vip := netip.MustParseAddr("192.0.2.17")
+			old, err := c.ReadVIP(t.Context(), "deployment", vip)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := old.Clone()
+			next.Exists = true
+			next.Owner = testOwner("owner")
+			err = c.Commit(t.Context(), old, next, "")
+			if errors.Is(err, ErrConflict) != tc.conflict || errors.Is(err, ErrUncertain) == tc.conflict || c.Unresolved(vip) == tc.conflict {
+				t.Fatalf("unexpected snapshot conflict classification: %v", err)
+			}
+			if tc.conflict {
+				f.forwardStatus, f.createFailure = 404, 0
+				if err = c.Commit(t.Context(), old, next, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
 		})
 	}
 }

@@ -116,7 +116,7 @@ func (r *Reconciler) release(ctx context.Context, c *claim) error {
 		}
 	}
 	snap, e := r.safeSnapshot(ctx, ip)
-	if e != nil && !(errors.Is(e, incus.ErrConflict) && r.verifiedSuccessor(snap, c)) {
+	if e != nil && !(errors.Is(e, incus.ErrConflict) && r.verifiedSuccessor(snap, c, ip)) {
 		return r.unknown(ctx, c, e)
 	}
 	if snap.Unmarked() || snap.Index(string(c.UID)) >= 0 || r.unresolved(ip) {
@@ -386,7 +386,7 @@ func (r *Reconciler) recoverExplicit(ctx context.Context, c *claim) (bool, error
 			generation = c.Generation - 1
 		}
 		mark := incus.Mark{UID: uid, Generation: generation}
-		if !knownInvalid && !restoreHold && s.Exists && s.Owner.UID != "" {
+		if !knownInvalid && !restoreHold && s.Exists {
 			// A stop during a Claim outage may have had neither a mark
 			// nor a readable Claim to associate with the lost endpoint.
 			mark.InvalidationPending = "Unverified"

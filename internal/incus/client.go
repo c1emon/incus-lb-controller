@@ -452,22 +452,14 @@ func (c *Client) EnsureReservation(ctx context.Context, res Reservation, rules R
 			return c.update(server, lb, etag, rules)
 		}
 		createErr := requestError("create load balancer", err)
-		if api.StatusErrorCheck(err, http.StatusInternalServerError) && server.HasExtension("network_forward") {
+		if api.StatusErrorCheck(err, http.StatusInternalServerError) && c.forwardAt(server, vip) {
 			// OVN reports an overlap with a same-network forward as HTTP 500.
 			// Only a positively identified forward proves a conflict. For a
 			// negative or failed lookup the original POST remains ambiguous.
-			forward, _, lookupErr := server.GetNetworkForward(c.network, vip.String())
-			if lookupErr != nil && !api.StatusErrorCheck(lookupErr, http.StatusNotFound) {
-				recordRequestFailure(lookupErr)
+			if _, targetErr := c.target(server); targetErr != nil {
+				return errors.Join(createErr, targetErr)
 			}
-			if lookupErr == nil {
-				if addr, parseErr := netip.ParseAddr(forward.ListenAddress); parseErr == nil && addr == vip {
-					if _, targetErr := c.target(server); targetErr != nil {
-						return errors.Join(createErr, targetErr)
-					}
-					return errors.Join(createErr, ErrConflict)
-				}
-			}
+			return errors.Join(createErr, ErrConflict)
 		}
 		status, rejected := api.StatusErrorMatch(err, http.StatusBadRequest, http.StatusUnauthorized,
 			http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusConflict,
@@ -491,6 +483,21 @@ func (c *Client) EnsureReservation(ctx context.Context, res Reservation, rules R
 		return err
 	}
 	return c.update(server, lb, etag, rules)
+}
+
+func (c *Client) forwardAt(server sdk.InstanceServer, vip netip.Addr) bool {
+	if !server.HasExtension("network_forward") {
+		return false
+	}
+	forward, _, err := server.GetNetworkForward(c.network, vip.String())
+	if err != nil {
+		if !api.StatusErrorCheck(err, http.StatusNotFound) {
+			recordRequestFailure(err)
+		}
+		return false
+	}
+	addr, err := netip.ParseAddr(forward.ListenAddress)
+	return err == nil && addr == vip
 }
 
 func (c *Client) DisableReservation(ctx context.Context, res Reservation) error {
