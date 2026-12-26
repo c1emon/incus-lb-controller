@@ -52,8 +52,6 @@ type ServiceOwner struct {
 type Reservation struct {
 	Owner ServiceOwner
 	VIP   netip.Addr
-	// AllowUnmarked applies only to addresses recorded by a pre-scope Service binding.
-	AllowUnmarked bool
 }
 
 type Rules struct {
@@ -242,13 +240,6 @@ func family(vip netip.Addr) string {
 	return "IPv6"
 }
 
-type reservationReadMode bool
-
-const (
-	probeReservation   reservationReadMode = false // A confirmed absence answers an existence/cleanup check.
-	requireReservation reservationReadMode = true  // A confirmed absence fails the requested operation.
-)
-
 // Inventory and DELETE only require identity. Defer rule decoding until
 // comparison so a malformed listener cannot mask the owner of a reservation.
 type lbIdentity struct {
@@ -263,41 +254,40 @@ type reservationSnapshot struct {
 	Backends    json.RawMessage `json:"backends"`
 }
 
-func (c *Client) readReservation(server sdk.InstanceServer, res Reservation, mode reservationReadMode) (*reservationSnapshot, string, error) {
+func (c *Client) verifyReservation(server sdk.InstanceServer, res Reservation) error {
 	uid, vip := res.Owner.UID, res.VIP
 	if uid == "" || !vip.IsValid() || vip.Is4In6() || vip.Zone() != "" {
-		return nil, "", errors.New("invalid VIP or Service UID")
+		return errors.New("invalid VIP or Service UID")
 	}
-	lb, tag, err := c.readVIP(server, vip, mode)
+	lb, _, err := c.readVIP(server, vip)
 	if err != nil {
-		return nil, "", err
+		return err
 	}
 	if lb.Config[uidKey] != uid {
-		return nil, "", ErrConflict
+		return ErrConflict
 	}
 	current := reservationOwner(lb.Config)
 	if current.DeploymentUID == "" || current.Namespace == "" || current.Name == "" || lb.Config[familyKey] != family(vip) {
-		return nil, "", errors.New("incomplete Service reservation identity")
+		return errors.New("incomplete Service reservation identity")
 	}
 	if current != res.Owner {
-		return nil, "", ErrConflict
+		return ErrConflict
 	}
 	if _, err := decodeMarks(lb.Config); err != nil {
-		return nil, "", err
+		return err
 	}
-	return lb, tag, nil
+	return nil
 }
-func (c *Client) readVIP(server sdk.InstanceServer, vip netip.Addr, mode reservationReadMode) (*reservationSnapshot, string, error) {
+
+func (c *Client) readVIP(server sdk.InstanceServer, vip netip.Addr) (*reservationSnapshot, string, error) {
 	path := api.NewURL().Path("1.0", "networks", c.network, "load-balancers", vip.String()).WithQuery("project", c.project)
 	resp, tag, err := server.RawQuery(http.MethodGet, path.String(), nil, "")
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
 		// Incus also hides inaccessible networks behind a 404. Check the
 		// parent again before releasing this reservation or its finalizer.
 		_, targetErr := c.target(server)
-		if targetErr != nil || mode == requireReservation {
-			recordRequestFailure(err)
-		}
 		if targetErr != nil {
+			recordRequestFailure(err)
 			return nil, "", targetErr
 		}
 		return nil, "", ErrNotFound
@@ -328,7 +318,7 @@ func (c *Client) OwnsReservation(ctx context.Context, res Reservation) (bool, er
 	if _, err := c.target(server); err != nil {
 		return false, err
 	}
-	_, _, err := c.readReservation(server, res, probeReservation)
+	err := c.verifyReservation(server, res)
 	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
 		return false, nil
 	}
@@ -424,67 +414,6 @@ func (c *Client) listLoadBalancers(ctx context.Context) ([]lbIdentity, error) {
 	return objects, nil
 }
 
-func (c *Client) EnsureReservation(ctx context.Context, res Reservation, rules Rules) error {
-	owner, vip := res.Owner, res.VIP
-	if owner.DeploymentUID == "" || owner.Namespace == "" || owner.Name == "" {
-		return errors.New("missing Service ownership scope")
-	}
-	uid := owner.UID
-	server := c.server.WithContext(ctx)
-	if _, err := c.target(server); err != nil {
-		return err
-	}
-	lb, etag, err := c.readReservation(server, res, probeReservation)
-	if errors.Is(err, ErrNotFound) {
-		post := api.NetworkLoadBalancersPost{ListenAddress: vip.String(), NetworkLoadBalancerPut: api.NetworkLoadBalancerPut{
-			Config: api.ConfigMap{uidKey: uid, familyKey: family(vip), deploymentKey: owner.DeploymentUID, namespaceKey: owner.Namespace, nameKey: owner.Name},
-		}}
-		// This POST creates a fully marked reservation. Neither success nor a
-		// rejected create authorizes a newly appeared markerless object.
-		res.AllowUnmarked = false
-		err = server.CreateNetworkLoadBalancer(c.network, post)
-		if err == nil {
-			// A delayed reservation can survive a cancelled request. Begin forwarding only after a fresh ownership read.
-			lb, etag, err = c.readReservation(server, res, requireReservation)
-			if err != nil {
-				return err
-			}
-			return c.update(server, lb, etag, rules)
-		}
-		createErr := requestError("create load balancer", err)
-		if api.StatusErrorCheck(err, http.StatusInternalServerError) && c.forwardAt(server, vip) {
-			// OVN reports an overlap with a same-network forward as HTTP 500.
-			// Only a positively identified forward proves a conflict. For a
-			// negative or failed lookup the original POST remains ambiguous.
-			if _, targetErr := c.target(server); targetErr != nil {
-				return errors.Join(createErr, targetErr)
-			}
-			return errors.Join(createErr, ErrConflict)
-		}
-		status, rejected := api.StatusErrorMatch(err, http.StatusBadRequest, http.StatusUnauthorized,
-			http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusConflict,
-			http.StatusPreconditionFailed, http.StatusUnprocessableEntity)
-		if !rejected {
-			// A timeout or server error can arrive after the create has taken effect.
-			return createErr
-		}
-		// Confirm the current state after rejection. An earlier GET cannot establish
-		// absence when another writer may have claimed the VIP in the meantime.
-		lb, etag, err = c.readReservation(server, res, probeReservation)
-		if err != nil {
-			if status == http.StatusConflict && errors.Is(err, ErrNotFound) {
-				// A forward or another network can occupy a VIP without an LB at this path.
-				return errors.Join(createErr, ErrConflict, ErrNotFound)
-			}
-			return errors.Join(createErr, err)
-		}
-	}
-	if err != nil {
-		return err
-	}
-	return c.update(server, lb, etag, rules)
-}
-
 func (c *Client) forwardAt(server sdk.InstanceServer, vip netip.Addr) bool {
 	if !server.HasExtension("network_forward") {
 		return false
@@ -498,53 +427,6 @@ func (c *Client) forwardAt(server sdk.InstanceServer, vip netip.Addr) bool {
 	}
 	addr, err := netip.ParseAddr(forward.ListenAddress)
 	return err == nil && addr == vip
-}
-
-func (c *Client) DisableReservation(ctx context.Context, res Reservation) error {
-	return c.updateReservation(ctx, res, Rules{}, probeReservation)
-}
-
-func (c *Client) UpdateReservation(ctx context.Context, res Reservation, rules Rules) error {
-	return c.updateReservation(ctx, res, rules, requireReservation)
-}
-
-func (c *Client) updateReservation(ctx context.Context, res Reservation, rules Rules, mode reservationReadMode) error {
-	if res.Owner.DeploymentUID == "" || res.Owner.Namespace == "" || res.Owner.Name == "" {
-		return errors.New("missing reservation scope")
-	}
-	server := c.server.WithContext(ctx)
-	if _, err := c.target(server); err != nil {
-		return err
-	}
-	lb, etag, err := c.readReservation(server, res, mode)
-	if err != nil {
-		return err
-	}
-	return c.update(server, lb, etag, rules)
-}
-
-func (c *Client) update(server sdk.InstanceServer, snapshot *reservationSnapshot, etag string, rules Rules) error {
-	// Missing RawMessage fails decoding. Explicit null is a valid nil slice.
-	lb := api.NetworkLoadBalancerPut{Config: snapshot.Config, Description: snapshot.Description}
-	if json.Unmarshal(snapshot.Ports, &lb.Ports) != nil || json.Unmarshal(snapshot.Backends, &lb.Backends) != nil {
-		apiErrors.Inc()
-		return errors.New("missing or invalid Incus load balancer rules")
-	}
-	samePorts := slices.EqualFunc(lb.Ports, rules.Ports, func(a, b api.NetworkLoadBalancerPort) bool {
-		return a.Protocol == b.Protocol && a.Description == b.Description && a.ListenPort == b.ListenPort && slices.Equal(a.TargetBackend, b.TargetBackend)
-	})
-	if samePorts && slices.Equal(lb.Backends, rules.Backends) {
-		return nil
-	}
-	if etag == "" {
-		return errors.New("missing Incus load balancer ETag")
-	}
-	put := lb
-	put.Ports, put.Backends = rules.Ports, rules.Backends
-	if err := server.UpdateNetworkLoadBalancer(c.network, snapshot.ListenAddress, put, etag); err != nil {
-		return requestError("update load balancer", err)
-	}
-	return nil
 }
 
 func reservationOwner(config api.ConfigMap) ServiceOwner {
@@ -570,40 +452,4 @@ func (c *Client) Reservations(ctx context.Context, deploymentUID string) ([]Rese
 		result = append(result, Reservation{Owner: owner, VIP: addr})
 	}
 	return result, nil
-}
-
-func (c *Client) DeleteReservation(ctx context.Context, res Reservation) error {
-	if res.Owner.DeploymentUID == "" || res.Owner.Name == "" || res.Owner.Namespace == "" {
-		return errors.New("missing reservation scope")
-	}
-	server := c.server.WithContext(ctx)
-	if _, err := c.target(server); err != nil {
-		return err
-	}
-	before, _, err := c.readReservation(server, res, probeReservation)
-	if err == nil && before.Config[claimsKey] != "" {
-		return ErrConflict
-	}
-	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	deleteErr := server.DeleteNetworkLoadBalancer(c.network, res.VIP.String())
-	if deleteErr != nil && !api.StatusErrorCheck(deleteErr, http.StatusNotFound) {
-		return requestError("delete load balancer", deleteErr)
-	}
-	_, _, err = c.readReservation(server, res, probeReservation)
-	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
-		return nil
-	}
-	if deleteErr != nil {
-		// The DELETE's 404 did not establish that the reservation was released.
-		recordRequestFailure(deleteErr)
-	}
-	if err != nil {
-		return err
-	}
-	return errors.New("owned load balancer still present after deletion")
 }

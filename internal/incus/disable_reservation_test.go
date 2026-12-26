@@ -12,12 +12,12 @@ func TestDisableReservationRechecksIdentity(t *testing.T) {
 	for _, key := range []string{deploymentKey, namespaceKey, nameKey, uidKey} {
 		prev := server.object.Config[key]
 		server.object.Config[key] = "other"
-		if err := c.DisableReservation(t.Context(), res); !errors.Is(err, ErrConflict) || server.puts != puts {
+		if err := c.stopRules(t.Context(), res); !errors.Is(err, ErrConflict) || server.puts != puts {
 			t.Fatalf("changed owner marker %s: %v", key, err)
 		}
 		server.object.Config[key] = prev
 	}
-	if err := c.DisableReservation(t.Context(), res); err != nil || server.puts != puts+1 ||
+	if err := c.stopRules(t.Context(), res); err != nil || server.puts != puts+1 ||
 		len(server.object.Ports)+len(server.object.Backends) != 0 || reservationOwner(server.object.Config) != res.Owner {
 		t.Fatalf("disable current owner's reservation: %v", err)
 	}
@@ -46,10 +46,10 @@ func TestRecoveredReservationWritesCheckFullIdentity(t *testing.T) {
 		name string
 		run  func() error
 	}{
-		{"ensure", func() error { return c.EnsureReservation(t.Context(), res, Rules{}) }},
-		{"update", func() error { return c.UpdateReservation(t.Context(), res, Rules{}) }},
-		{"disable", func() error { return c.DisableReservation(t.Context(), res) }},
-		{"delete", func() error { return c.DeleteReservation(t.Context(), res) }},
+		{"ensure", func() error { return c.ensureRules(t.Context(), res, Rules{}) }},
+		{"update", func() error { return c.replaceRules(t.Context(), res, Rules{}) }},
+		{"disable", func() error { return c.stopRules(t.Context(), res) }},
+		{"delete", func() error { return c.deleteOwned(t.Context(), res) }},
 	}
 	for _, marker := range []string{"foreign-deployment", ""} {
 		server.object.Config[deploymentKey] = marker
@@ -68,45 +68,45 @@ func TestRecoveredReservationWritesCheckFullIdentity(t *testing.T) {
 		}
 	}
 	server.object = nil
-	if err := c.EnsureReservation(t.Context(), res, rules); err != nil || server.object == nil || reservationOwner(server.object.Config) != res.Owner || len(server.object.Ports) == 0 {
+	if err := c.ensureRules(t.Context(), res, rules); err != nil || server.object == nil || reservationOwner(server.object.Config) != res.Owner || len(server.object.Ports) == 0 {
 		t.Fatalf("create strictly owned reservation: %v", err)
 	}
 }
 
 func TestLegacyReservationRequiresAbsentOrMatchingScope(t *testing.T) {
 	c, server, vip, rules := activeLBForRetry(t)
-	res := Reservation{Owner: testOwner("owner"), VIP: vip, AllowUnmarked: true}
+	res := Reservation{Owner: testOwner("owner"), VIP: vip}
 	for _, key := range []string{deploymentKey, namespaceKey, nameKey} {
 		delete(server.object.Config, key)
 	}
 	if owned, err := c.OwnsReservation(t.Context(), res); err == nil || owned {
 		t.Fatal("accepted missing deployment")
 	}
-	if err := c.UpdateReservation(t.Context(), res, rules); err == nil {
+	if err := c.replaceRules(t.Context(), res, rules); err == nil {
 		t.Fatal("updated missing deployment")
 	}
 	for _, value := range []string{"", res.Owner.Name} {
 		server.object.Config[nameKey] = value
 		puts := server.puts
-		if err := c.EnsureReservation(t.Context(), res, Rules{}); err == nil || errors.Is(err, ErrConflict) || server.puts != puts {
+		if err := c.ensureRules(t.Context(), res, Rules{}); err == nil || errors.Is(err, ErrConflict) || server.puts != puts {
 			t.Fatalf("updated partial identity: %v", err)
 		}
-		if err := c.DeleteReservation(t.Context(), res); err == nil || server.deletes != 0 {
+		if err := c.deleteOwned(t.Context(), res); err == nil || server.deletes != 0 {
 			t.Fatalf("deleted partial identity: %v", err)
 		}
 	}
 	server.object.Config[namespaceKey] = res.Owner.Namespace
 	server.object.Config[deploymentKey] = "other"
-	if err := c.DisableReservation(t.Context(), res); !errors.Is(err, ErrConflict) || len(server.object.Ports) == 0 {
+	if err := c.stopRules(t.Context(), res); !errors.Is(err, ErrConflict) || len(server.object.Ports) == 0 {
 		t.Fatalf("disabled foreign listener: %v", err)
 	}
-	if err := c.DeleteReservation(t.Context(), res); err != nil || server.deletes != 0 {
+	if err := c.deleteOwned(t.Context(), res); err != nil || server.deletes != 0 {
 		t.Fatalf("deleted foreign listener: %v", err)
 	}
 	for _, key := range []string{deploymentKey, namespaceKey, nameKey} {
 		delete(server.object.Config, key)
 	}
-	if err := c.DeleteReservation(t.Context(), res); err == nil || server.deletes != 0 {
+	if err := c.deleteOwned(t.Context(), res); err == nil || server.deletes != 0 {
 		t.Fatalf("release markerless listener: %v", err)
 	}
 }

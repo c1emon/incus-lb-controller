@@ -23,13 +23,14 @@ func TestRuleEvidence(t *testing.T) {
 			s.listResponse = fmt.Sprintf(`{"type":"sync","status_code":200,"metadata":[%s]}`, s.objectResponse)
 			before := s.puts
 			failed := testutil.ToFloat64(apiErrors)
-			if err := c.DisableReservation(ctx, res); err == nil || s.puts != before || len(s.object.Ports) == 0 {
+			if err := c.stopRules(ctx, res); err == nil || s.puts != before || len(s.object.Ports) == 0 {
 				t.Fatal("disable accepted incomplete rules")
 			}
-			if testutil.ToFloat64(apiErrors) != failed+1 {
-				t.Fatal("expected one failed API read")
+			snap, err := c.ReadVIP(ctx, res.Owner.DeploymentUID, vip)
+			if err != nil || !snap.Exists || snap.RulesKnown || snap.Owner != res.Owner || testutil.ToFloat64(apiErrors) != failed {
+				t.Fatal("unverified rules must preserve identity and successful HTTP read", err)
 			}
-			if err := c.EnsureReservation(ctx, res, rules); err == nil || s.puts != before {
+			if err := c.ensureRules(ctx, res, rules); err == nil || s.puts != before {
 				t.Fatal("ensure accepted incomplete rules")
 			}
 			if ok, err := c.OwnsReservation(ctx, res); err != nil || !ok {
@@ -41,7 +42,7 @@ func TestRuleEvidence(t *testing.T) {
 		})
 	}
 	s.objectResponse = nil
-	if err := c.DisableReservation(ctx, res); err != nil || len(s.object.Ports)+len(s.object.Backends) != 0 {
+	if err := c.stopRules(ctx, res); err != nil || len(s.object.Ports)+len(s.object.Backends) != 0 {
 		t.Fatal("did not recover", err)
 	}
 	// v7.7.0 serializes nil slices as null and non-nil empty slices as [].
@@ -49,10 +50,10 @@ func TestRuleEvidence(t *testing.T) {
 		for _, backends := range [][]api.NetworkLoadBalancerBackend{nil, {}} {
 			s.object.Ports, s.object.Backends = ports, backends
 			before := s.puts
-			if err := c.DisableReservation(ctx, res); err != nil || s.puts != before {
+			if err := c.stopRules(ctx, res); err != nil || s.puts != before {
 				t.Fatal("non-idempotent disable", err)
 			}
-			if err := c.EnsureReservation(ctx, res, rules); err != nil || s.puts != before+1 {
+			if err := c.ensureRules(ctx, res, rules); err != nil || s.puts != before+1 {
 				t.Fatal("cannot configure empty reservation", err)
 			}
 		}
@@ -60,7 +61,7 @@ func TestRuleEvidence(t *testing.T) {
 	for _, partial := range []Rules{{Ports: rules.Ports}, {Backends: rules.Backends}} {
 		s.object.Ports, s.object.Backends = partial.Ports, partial.Backends
 		before := s.puts
-		if err := c.DisableReservation(ctx, res); err != nil || s.puts != before+1 {
+		if err := c.stopRules(ctx, res); err != nil || s.puts != before+1 {
 			t.Fatal("partial rules left in place", err)
 		}
 	}
@@ -73,7 +74,7 @@ func TestDeleteWithDamagedRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.objectResponse = json.RawMessage(fmt.Sprintf(`{"listen_address":%q,"config":%s,"ports":false}`, vip.String(), cfg))
-	if err := c.DeleteReservation(t.Context(), Reservation{Owner: testOwner("owner"), VIP: vip}); err != nil || s.object != nil || s.deletes != 1 {
+	if err := c.deleteOwned(t.Context(), Reservation{Owner: testOwner("owner"), VIP: vip}); err != nil || s.object != nil || s.deletes != 1 {
 		t.Fatal("deletion blocked by damaged rules", err)
 	}
 }

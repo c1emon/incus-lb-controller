@@ -81,7 +81,7 @@ func (c *Client) ReadVIP(ctx context.Context, deployment string, vip netip.Addr)
 	if _, err := c.target(server); err != nil {
 		return s, err
 	}
-	obj, tag, err := c.readVIP(server, vip, probeReservation)
+	obj, tag, err := c.readVIP(server, vip)
 	if errors.Is(err, ErrNotFound) {
 		return s, nil
 	}

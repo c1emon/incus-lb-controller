@@ -32,9 +32,8 @@ const (
 )
 
 type cleanupClaims struct {
-	binding       bindingClaim
-	orphan        bool
-	allowUnmarked bool // legacy permission from a validated binding
+	binding bindingClaim
+	orphan  bool
 }
 
 func (c cleanupClaims) pending() bool {
@@ -82,8 +81,6 @@ func (m *controllerMetrics) setCleanup(res incus.Reservation, source cleanupSour
 	m.cleanupMu.Lock()
 	defer m.cleanupMu.Unlock()
 	key := reservationKey(res)
-	legacy := res.AllowUnmarked
-	res.AllowUnmarked = false // Only owner and VIP identify the claim.
 	c := m.targets[key][res]
 	switch source {
 	case orphanCleanup:
@@ -102,7 +99,6 @@ func (m *controllerMetrics) setCleanup(res incus.Reservation, source cleanupSour
 		case !pending:
 			c.binding = candidateSlot
 		}
-		c.allowUnmarked = legacy
 	case slotCleanup:
 		c.orphan = false // The validated binding supersedes orphan classification.
 		if !pending {
@@ -110,14 +106,12 @@ func (m *controllerMetrics) setCleanup(res incus.Reservation, source cleanupSour
 		} else if c.binding != releasedSlot {
 			c.binding = pendingSlot
 		}
-		c.allowUnmarked = legacy
 	case bindingCleanup:
 		if !pending {
 			c.binding = noClaim
 		} else if c.binding == noClaim {
 			c.binding = pendingUnrecorded
 		}
-		c.allowUnmarked = legacy
 	}
 	m.save(key, res, c)
 }
@@ -129,7 +123,6 @@ func (m *controllerMetrics) released(res incus.Reservation) {
 	m.cleanupMu.Lock()
 	defer m.cleanupMu.Unlock()
 	key := reservationKey(res)
-	res.AllowUnmarked = false
 	c := m.targets[key][res]
 	c.orphan = false
 	switch c.binding {
@@ -152,7 +145,6 @@ func (m *controllerMetrics) observedOwned(res incus.Reservation) {
 	m.cleanupMu.Lock()
 	defer m.cleanupMu.Unlock()
 	key := reservationKey(res)
-	res.AllowUnmarked = false
 	c := m.targets[key][res]
 	switch c.binding {
 	case releasedSlot, unverifiedCleanup:
@@ -219,19 +211,19 @@ func (m *controllerMetrics) completeScan() {
 	}
 }
 
-func (m *controllerMetrics) pendingClaims() map[incus.Reservation]cleanupClaims {
+func (m *controllerMetrics) pendingClaims() map[incus.Reservation]struct{} {
 	if m == nil {
 		return nil
 	}
 	m.cleanupMu.Lock()
 	defer m.cleanupMu.Unlock()
-	claims := make(map[incus.Reservation]cleanupClaims)
+	claims := make(map[incus.Reservation]struct{})
 	for _, group := range m.targets {
 		for res, c := range group {
 			// The collector can resolve an initial unknown even if the
 			// foreground DELETE and its fallback disable both timed out.
 			if c.pending() || c.binding == unverifiedCleanup {
-				claims[res] = c
+				claims[res] = struct{}{}
 			}
 		}
 	}

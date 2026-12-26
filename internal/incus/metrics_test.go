@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -26,23 +27,28 @@ func TestRequestErrorCounter(t *testing.T) {
 		}
 	}
 
-	// The create and its diagnostic forward lookup fail independently.
-	f.createFailure, f.forwardStatus = http.StatusInternalServerError, http.StatusGatewayTimeout
+	// The create and its preflight forward lookup fail independently.
+	f.createFailure, f.forwardStatus = http.StatusForbidden, http.StatusGatewayTimeout
 	for attempt := 1; attempt <= 2; attempt++ {
-		if err := c.EnsureReservation(t.Context(), res, Rules{}); err == nil {
+		if err := c.ensureRules(t.Context(), res, Rules{}); err == nil {
 			t.Fatal("expected create failure")
 		}
 		wantDelta(float64(attempt * 2))
 	}
+	f.createFailure = http.StatusInternalServerError
 	f.forwardStatus = http.StatusNotFound
-	if err := c.EnsureReservation(t.Context(), res, Rules{}); err == nil {
+	if err := c.ensureRules(t.Context(), res, Rules{}); err == nil {
 		t.Fatal("expected create failure with absent forward")
 	}
 	wantDelta(5)
-	if err := c.DeleteReservation(t.Context(), res); err != nil {
+	if err := c.ensureRules(t.Context(), res, Rules{}); !errors.Is(err, ErrUncertain) || f.posts != 3 {
+		t.Fatal("ambiguous write was retried", err)
+	}
+	wantDelta(5)
+	if err := c.deleteOwned(t.Context(), res); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.DisableReservation(t.Context(), Reservation{}); err == nil {
+	if err := c.stopRules(t.Context(), Reservation{}); err == nil {
 		t.Fatal("expected local scope rejection")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -86,31 +92,32 @@ func TestNotFoundCounterUsesOperationOutcome(t *testing.T) {
 	if owned, err := c.OwnsReservation(ctx, res); owned || err != nil {
 		t.Fatalf("absent reservation: owned=%v err=%v", owned, err)
 	}
-	if err := c.DisableReservation(ctx, res); !errors.Is(err, ErrNotFound) {
+	if err := c.stopRules(ctx, res); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("disable absent reservation: %v", err)
 	}
-	if err := c.DeleteReservation(ctx, res); err != nil {
+	if err := c.deleteOwned(ctx, res); err != nil {
 		t.Fatal(err)
 	}
 	checkDelta(0)
 
-	if err := c.UpdateReservation(ctx, res, Rules{}); !errors.Is(err, ErrNotFound) {
+	if err := c.replaceRules(ctx, res, Rules{}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("update absent reservation: %v", err)
 	}
-	checkDelta(1)
+	// A successful absence probe does not fail the HTTP request.
+	checkDelta(0)
 
 	f.readAfterCreateFailure = http.StatusNotFound
-	if err := c.EnsureReservation(ctx, res, Rules{}); !errors.Is(err, ErrNotFound) || f.posts != 1 {
+	if err := c.ensureRules(ctx, res, Rules{}); err == nil || !strings.Contains(err.Error(), "read-back mismatch") || f.posts != 1 {
 		t.Fatalf("post-create verification: posts=%d err=%v", f.posts, err)
 	}
-	checkDelta(1)
+	checkDelta(0)
 
 	f.readAfterCreateFailure = 0
 	f.deleteFailure = http.StatusNotFound
-	if err := c.DeleteReservation(ctx, res); err == nil {
+	if err := c.deleteOwned(ctx, res); err == nil {
 		t.Fatal("expected deletion failure while the owned reservation still exists")
 	}
-	checkDelta(1)
+	checkDelta(0)
 
 	f.hideNetworkOnVIPRead = true
 	if owned, err := c.OwnsReservation(ctx, res); owned || err == nil || errors.Is(err, ErrNotFound) {
