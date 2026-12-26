@@ -67,13 +67,27 @@ func (r *Reconciler) warn(s *corev1.Service, reason, message string) {
 // request from publishing a candidate after an annotation or policy change.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	r, viewErr := r.view(ctx)
-	if c := r.claims[req.Name]; req.Namespace == "" && c != nil {
-		viewErr = errors.Join(viewErr, r.retryClaimCheckpoint(ctx, c))
+	var c *claim
+	if req.Namespace == "" && req.Name != "" {
+		c = r.claims[req.Name]
+		if viewErr != nil && r.claims == nil {
+			// A failed LIST must not prevent withdrawing a stale receipt.
+			// A single GET cannot establish a complete allocation view.
+			var live claim
+			if err := r.Reader.Get(ctx, req.NamespacedName, &live); err != nil {
+				viewErr = errors.Join(viewErr, client.IgnoreNotFound(err))
+			} else if live.UID != "" && live.Generation > 0 && r.scope(&live) {
+				c = &live
+			}
+		}
+		if c != nil {
+			viewErr = errors.Join(viewErr, r.retryClaimCheckpoint(ctx, c))
+		}
 	}
 	if req.Namespace == "" && viewErr != nil {
 		// Inventory failure blocks allocation, but a scoped Claim read can
 		// still revoke a stale success while the Kubernetes API is healthy.
-		if c := r.claims[req.Name]; c != nil && sameRound(c) && (c.Status.Result == "Reserved" && c.Spec.Intent != "Release" ||
+		if c != nil && sameRound(c) && (c.Status.Result == "Reserved" && c.Spec.Intent != "Release" ||
 			c.Spec.Intent == "Release" && c.Status.Reason == releasing) {
 			viewErr = r.unknown(ctx, c, viewErr)
 		}
@@ -101,6 +115,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	r.metrics.listenerIdentity(req.NamespacedName, s.UID)
+	if viewErr != nil {
+		in := r.classify(s)
+		if in.leaving || in.shutdown() {
+			r.metrics.replaceListeners(s, nil)
+		} else {
+			r.metrics.pruneListeners(s, nil)
+		}
+	}
 	pruneErr := r.prune(ctx, s)
 	for res, op := range r.pendingBindings {
 		if res.Owner == r.serviceOwner(s) {

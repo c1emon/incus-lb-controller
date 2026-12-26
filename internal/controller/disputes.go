@@ -35,8 +35,15 @@ func (r *Reconciler) recoverDisputes(ctx context.Context) error {
 	}
 	for i := range services {
 		s := &services[i]
-		b, e := r.loadBinding(s)
-		if e != nil || b == nil {
+		// Negative evidence remains useful if the finalizer or a slot was
+		// lost. This partial decode must never authorize an Incus mutation.
+		var b struct {
+			UID, Endpoint, Project, Network string
+			UnresolvedWrites                map[netip.Addr]string
+		}
+		raw := s.Annotations[bindingKey]
+		if raw == "" || json.Unmarshal([]byte(raw), &b) != nil || b.UID == "" || b.UID != string(s.UID) ||
+			strings.TrimSuffix(b.Endpoint, "/") != strings.TrimSuffix(r.Endpoint, "/") || b.Project != r.Project || b.Network != r.Network {
 			continue
 		}
 		for ip, op := range b.UnresolvedWrites {
@@ -121,10 +128,15 @@ func (r *Reconciler) recordInvalidatedWrite(ctx context.Context, c *claim, ip ne
 // Ordinary deletion may never reach report again while a write is pending.
 // Retry the checkpoint even if the next inventory request failed.
 func (r *Reconciler) retryClaimCheckpoint(ctx context.Context, c *claim) error {
-	if c.Status.Result == "Invalidated" && !strings.HasPrefix(c.Status.Message, unresolvedPrefix) {
+	if c.Spec.ReleasePolicy == "Explicit" && !strings.HasPrefix(c.Status.Message, unresolvedPrefix) {
 		ip := address(c.Spec.VIP)
 		if op := r.snapshots.UnresolvedOperation(ip); op != "" {
-			return errors.Join(incus.ErrUncertain, r.recordInvalidatedWrite(ctx, c, ip, op))
+			if c.Status.Result == "Invalidated" {
+				return errors.Join(incus.ErrUncertain, r.recordInvalidatedWrite(ctx, c, ip, op))
+			}
+			// Persist the operation before advancing even the first Release
+			// checkpoint. This may be our last successful API write.
+			return r.unknown(ctx, c, incus.ErrUncertain)
 		}
 	}
 	if c.Spec.ReleasePolicy != "OnDelete" || !slices.Contains(c.Finalizers, r.marker()) {

@@ -35,7 +35,7 @@ func (r *Reconciler) scope(c *claim) bool {
 	if s.ReleasePolicy == "Explicit" {
 		return s.Requester != "" && s.RequestID != "" && len(c.Finalizers) == 1
 	}
-	return len(c.Finalizers) == 0 || len(c.Finalizers) == 1 && c.Finalizers[0] == r.marker()
+	return len(c.Finalizers) == 0 && c.Status == (receipt{}) || len(c.Finalizers) == 1 && c.Finalizers[0] == r.marker()
 }
 func (cs claimSet) uid(uid string) *claim {
 	for _, c := range cs {

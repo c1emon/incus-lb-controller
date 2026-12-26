@@ -202,11 +202,6 @@ func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
 	ip := address(c.Spec.VIP)
 	uid := string(c.UID)
 	st := c.Status
-	if c.Spec.ReleasePolicy == "OnDelete" && c.DeletionTimestamp == nil {
-		if e := r.beforeRepair(ctx, c, ip); e != nil {
-			return e
-		}
-	}
 	if c.Spec.Intent == "Release" {
 		return r.release(ctx, c)
 	}
@@ -258,6 +253,11 @@ func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
 		return r.report(ctx, c, st, "Pending", "Rechecking", "previous address retired")
 	}
 	snap, e := r.safeSnapshot(ctx, ip)
+	if c.Spec.ReleasePolicy == "OnDelete" {
+		if err := r.beforeRepair(ctx, c, ip, snap, e); err != nil {
+			return err
+		}
+	}
 	if e != nil {
 		return r.claimFailure(ctx, c, e)
 	}

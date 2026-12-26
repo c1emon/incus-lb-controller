@@ -239,10 +239,7 @@ func (r *Reconciler) recordStop(ctx context.Context, s incus.Snapshot, n *incus.
 			}
 			// Deletion can advance the observed generation without
 			// changing the original protection.
-			generation := c.Status.ObservedGeneration
-			if c.DeletionTimestamp != nil && generation == c.Generation && generation > 1 {
-				generation--
-			}
+			generation := protectionGeneration(c)
 			n.Claims = append(n.Claims, incus.Mark{UID: string(c.UID), Generation: generation, InvalidationPending: issue})
 		}
 	}
@@ -275,6 +272,14 @@ func (r *Reconciler) clearEvent(ctx context.Context, c *claim, s incus.Snapshot,
 func (r *Reconciler) invalid(ctx context.Context, c *claim) error {
 	return r.report(ctx, c, c.Status, "Invalidated", "ProtectionInterrupted", "a new Reserve request is required")
 }
+func protectionGeneration(c *claim) int64 {
+	generation := c.Status.ObservedGeneration
+	if c.DeletionTimestamp != nil && generation == c.Generation && generation > 1 {
+		generation--
+	}
+	return generation
+}
+
 func (r *Reconciler) recoverExplicit(ctx context.Context, c *claim) (bool, error) {
 	ip := address(c.Spec.VIP)
 	st := c.Status
@@ -370,12 +375,9 @@ func (r *Reconciler) recoverExplicit(ctx context.Context, c *claim) (bool, error
 		if e = r.fresh(ctx, c); e != nil {
 			return true, e
 		}
-		if c.DeletionTimestamp != nil && st.ObservedGeneration == c.Generation {
-			return true, r.unknown(ctx, c, errors.New("original protection generation not recoverable"))
-		}
 		n := s.Clone()
 		n.Exists = true
-		generation := st.ObservedGeneration
+		generation := protectionGeneration(c)
 		if restoreHold {
 			generation = c.Generation - 1
 		}
@@ -393,13 +395,13 @@ func (r *Reconciler) recoverExplicit(ctx context.Context, c *claim) (bool, error
 
 // Report all demonstrable interruptions before any ordinary repair can
 // obscure the original disappearance. Successful siblings are idempotent.
-func (r *Reconciler) beforeRepair(ctx context.Context, c *claim, ip netip.Addr) error {
+// Use the actual write precondition, never an earlier independent read.
+func (r *Reconciler) beforeRepair(ctx context.Context, c *claim, ip netip.Addr, s incus.Snapshot, e error) error {
 	var failures error
 	for _, x := range r.claims {
 		if x.UID == c.UID || x.Spec.Intent != "Reserve" || address(x.Spec.VIP) != ip || history(x) != previous {
 			continue
 		}
-		s, e := r.safeSnapshot(ctx, ip)
 		if errors.Is(e, incus.ErrConflict) || e == nil && !s.Exists {
 			failures = errors.Join(failures, r.invalid(ctx, x))
 			continue

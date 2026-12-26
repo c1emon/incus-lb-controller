@@ -17,6 +17,9 @@ func listenerFamilies(s *corev1.Service, requested map[corev1.IPFamily]netip.Add
 	}
 	if b == nil {
 		records := publicationRecords(s)
+		if records == nil {
+			return map[corev1.IPFamily]netip.Addr{}
+		}
 		for f := range records {
 			if removedFromSpec(s, f) {
 				delete(records, f)
@@ -96,12 +99,12 @@ func (m *controllerMetrics) replaceListeners(s *corev1.Service, missing map[core
 	m.listeners[key] = listenerObservation{s.UID, missing}
 }
 
-// Removing a configured listener is conclusive even when discovery fails.
+// A nil family map means discovery failed. Only prune what the GET disproves.
 func (m *controllerMetrics) pruneListeners(s *corev1.Service, families map[corev1.IPFamily]netip.Addr) {
 	if m == nil {
 		return
 	}
-	if len(families) == 0 {
+	if families != nil && len(families) == 0 {
 		m.replaceListeners(s, nil)
 		return
 	}
@@ -110,7 +113,7 @@ func (m *controllerMetrics) pruneListeners(s *corev1.Service, families map[corev
 	key := client.ObjectKeyFromObject(s)
 	observation := m.listeners[key]
 	for f, missing := range observation.missing {
-		if families[f].IsValid() {
+		if families[f].IsValid() || families == nil && !removedFromSpec(s, f) {
 			missing = slices.DeleteFunc(missing, func(port listenerPort) bool {
 				return !slices.ContainsFunc(s.Spec.Ports, func(sp corev1.ServicePort) bool {
 					return port.protocol == sp.Protocol && port.port == sp.Port
