@@ -81,42 +81,48 @@ func TestNodePortReuseRequiresSameFamily(t *testing.T) {
 }
 
 func TestCandidateDuringClaimOutage(t *testing.T) {
-	for _, global := range []bool{false, true} {
-		for _, published := range []bool{false, true} {
-			f, m := claimFixture(t)
-			f.steps(5)
-			f.request(vipB)
-			f.steps(1)
-			if !published {
-				f.r.Client = cleanupStatusConflict{f.k}
-			}
-			_ = f.step()
-			if confirmedPublication(f.get(), vipB) != published || len(m.lbs[vipB].rules.Ports) == 0 {
-				t.Fatal("candidate fixture")
-			}
-			if published {
-				c := proposal("transfer", f.get())
-				c.Spec.VIP = vipB.String()
-				c.Spec.ServiceRef.UID = "another"
-				c.Finalizers = []string{f.r.marker()}
-				if err := f.k.Create(f.ctx, c); err != nil {
-					t.Fatal(err)
+	for _, rollback := range []bool{false, true} {
+		for _, global := range []bool{false, true} {
+			for _, published := range []bool{false, true} {
+				f, m := claimFixture(t)
+				f.steps(5)
+				checkpoint := f.get().Annotations[bindingKey]
+				f.request(vipB)
+				f.steps(1)
+				if !published {
+					f.r.Client = cleanupStatusConflict{f.k}
 				}
-				m.marks[vipB] = []incus.Mark{{UID: string(c.UID), Generation: c.Generation}}
-			} else {
-				f.request(vipC)
-			}
-			f.restart()
-			f.r.Reader = failedAPIList{f.k, false}
-			req := f.req
-			if global {
-				req = ctrl.Request{}
-			}
-			if _, err := f.r.Reconcile(f.ctx, req); err == nil {
-				t.Fatal("missing outage error")
-			}
-			if len(m.lbs[vipA].rules.Ports) == 0 || len(m.lbs[vipB].rules.Ports) > 0 || m.lbs[vipB].uid == "" || m.lbs[vipC].uid != "" {
-				t.Fatalf("unsafe candidate during outage global=%v published=%v", global, published)
+				_ = f.step()
+				if confirmedPublication(f.get(), vipB) != published || len(m.lbs[vipB].rules.Ports) == 0 {
+					t.Fatal("candidate fixture")
+				}
+				if published {
+					c := proposal("transfer", f.get())
+					c.Spec.VIP = vipB.String()
+					c.Spec.ServiceRef.UID = "another"
+					c.Finalizers = []string{f.r.marker()}
+					if err := f.k.Create(f.ctx, c); err != nil {
+						t.Fatal(err)
+					}
+					m.marks[vipB] = []incus.Mark{{UID: string(c.UID), Generation: c.Generation}}
+				} else {
+					f.request(vipC)
+				}
+				if rollback {
+					f.edit(func(s *core.Service) { s.Annotations[bindingKey] = checkpoint })
+				}
+				f.restart()
+				f.r.Reader = failedAPIList{f.k, false}
+				req := f.req
+				if global {
+					req = ctrl.Request{}
+				}
+				if _, err := f.r.Reconcile(f.ctx, req); err == nil {
+					t.Fatal("missing outage error")
+				}
+				if len(m.lbs[vipA].rules.Ports) == 0 || len(m.lbs[vipB].rules.Ports) > 0 || m.lbs[vipB].uid == "" || m.lbs[vipC].uid != "" {
+					t.Fatalf("unsafe candidate during outage global=%v published=%v", global, published)
+				}
 			}
 		}
 	}
@@ -202,5 +208,46 @@ func TestRecreatedClaimCannotAcknowledgeOldPublication(t *testing.T) {
 	f.restart()
 	if f.step() == nil || len(m.lbs[vipB].rules.Ports) > 0 || len(m.lbs[vipA].rules.Ports) == 0 {
 		t.Fatal("promoted with a different claim UID")
+	}
+}
+
+func TestOwnerlessExitMustStopBeforeFinalizing(t *testing.T) {
+	for _, reuse := range []bool{false, true} {
+		f, m := claimFixture(t)
+		f.steps(5)
+		c := makeClaim(t, f, explicit("protect", f.get()))
+		if reuse {
+			misroute(t, f, m)
+		}
+		old := m.lbs[vipA]
+		old.uid, old.name, old.namespace = "", "", ""
+		m.lbs[vipA] = old
+		if err := f.k.Delete(f.ctx, f.get()); err != nil {
+			t.Fatal(err)
+		}
+		f.restart()
+		f.r.Store = failedStop{f.r.Store.(*claimStore)}
+		if f.step() == nil || f.get().DeletionTimestamp == nil {
+			t.Fatal("finalized without verifying stop")
+		}
+		f.restart()
+		_ = f.step()
+		if !incus.EqualRules(m.lbs[vipA].rules, incus.Rules{}) {
+			t.Fatal("old rules survived exit")
+		}
+		expected := "Unverified"
+		result := "Unknown"
+		if reuse {
+			expected = "Confirmed"
+			result = "Invalidated"
+		}
+		if len(m.marks[vipA]) != 1 || m.marks[vipA][0].InvalidationPending != expected {
+			t.Fatal(m.marks)
+		}
+		f.restart()
+		c = attemptClaim(t, f, c)
+		if c.Status.Result != result {
+			t.Fatal(c.Status)
+		}
 	}
 }

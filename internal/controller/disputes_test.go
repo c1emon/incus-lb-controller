@@ -154,6 +154,7 @@ func TestOrphanForwardingOnReservedAddress(t *testing.T) {
 	obj := m.lbs[vipA]
 	obj.rules = rules
 	m.lbs[vipA] = obj
+	misroute(t, f, m)
 	f.restart()
 	_, _ = f.r.Reconcile(f.ctx, ctrl.Request{})
 	if !incus.EqualRules(m.lbs[vipA].rules, incus.Rules{}) || m.marks[vipA][0].InvalidationPending != "Confirmed" {

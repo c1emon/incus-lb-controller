@@ -56,6 +56,16 @@ func (r *Reconciler) detach(ctx context.Context, res incus.Reservation) error {
 	if e != nil {
 		return e
 	}
+	if old.Exists && old.Owner.UID == "" {
+		// A fresh read must confirm the stop before the Service can exit.
+		if !old.RulesKnown || !incus.EqualRules(old.Rules, incus.Rules{}) {
+			return errors.Join(errors.New("unverified ownerless listener"), r.reduce(ctx, old, nil))
+		}
+		if old.Unmarked() {
+			return errors.New("missing reservation identities")
+		}
+		return nil
+	}
 	if !old.Exists || old.Owner != res.Owner {
 		return nil
 	}

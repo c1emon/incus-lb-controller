@@ -196,6 +196,11 @@ func (r *Reconciler) prune(ctx context.Context, s *core.Service) error {
 			err = errors.Join(err, e)
 			continue
 		}
+		if snap.Exists && snap.Owner.UID == "" {
+			// A missing user identity cannot legitimize any forwarding.
+			err = errors.Join(err, r.reduce(ctx, snap, nil))
+			continue
+		}
 		if snap.Owner != r.serviceOwner(s) {
 			continue
 		}
@@ -223,11 +228,11 @@ func (r *Reconciler) forwardingService(ctx context.Context, s *core.Service, b *
 	if in.shutdown() || removedFromSpec(s, f) {
 		return nil
 	}
+	if r.claims == nil && (b == nil || b.Families[f] == nil || b.Families[f].Current != snap.VIP) {
+		return nil
+	}
 	if b != nil && len(snap.Rules.Ports) > 0 {
 		if fb := b.Families[f]; fb != nil && fb.Candidate == snap.VIP {
-			if r.claims == nil {
-				return nil
-			}
 			if confirmedPublication(s, snap.VIP) {
 				if r.checkRecovered(ctx, s, snap) != nil {
 					return nil

@@ -147,7 +147,9 @@ func forwardingIssue(c *claim, s incus.Snapshot, others []core.Service) string {
 				if b.Name != name {
 					continue
 				}
-				if !ownerMatches(c, s.Owner) {
+				if s.Owner.UID == "" {
+					issue = "Unverified"
+				} else if !ownerMatches(c, s.Owner) {
 					return "Confirmed"
 				}
 				for i := range others {
@@ -156,7 +158,11 @@ func forwardingIssue(c *claim, s incus.Snapshot, others []core.Service) string {
 						if sp.NodePort == 0 || !strings.EqualFold(string(sp.Protocol), p.Protocol) {
 							continue
 						}
-						if string(x.UID) != s.Owner.UID {
+						sameUser := string(x.UID) == s.Owner.UID
+						if s.Owner.UID == "" {
+							sameUser = matches(c.Spec.ServiceRef, x)
+						}
+						if !sameUser {
 							target := address(b.TargetAddress)
 							if strconv.Itoa(int(sp.NodePort)) == b.TargetPort && target.IsValid() &&
 								addressFamily(target) == addressFamily(s.VIP) && slices.Contains(x.Spec.IPFamilies, addressFamily(s.VIP)) {
@@ -186,7 +192,7 @@ func (r *Reconciler) stopEvidence(c *claim, s incus.Snapshot, services []core.Se
 			}
 		}
 	}
-	if issue == "Unverified" && len(r.WatchNamespaces) == 0 {
+	if issue == "Unverified" && s.Owner.UID != "" && len(r.WatchNamespaces) == 0 {
 		return ""
 	}
 	return issue
