@@ -104,6 +104,16 @@ func (r *Reconciler) drop(ctx context.Context, c *claim, ip netip.Addr) error {
 	if s.Unmarked() {
 		return errors.New("cannot verify cleanup of unmarked VIP")
 	}
+	if s.Exists && s.Owner.UID == "" {
+		if !s.RulesKnown || !incus.EqualRules(s.Rules, incus.Rules{}) {
+			return errors.Join(errors.New("recheck ownerless forwarding before release"), r.reduce(ctx, s, nil))
+		}
+		if len(s.Claims) == 1 && s.Claims[0].UID == uid {
+			if err := r.verifyNoUser(ctx, ip); err != nil {
+				return err
+			}
+		}
+	}
 	i := s.Index(uid)
 	if i < 0 {
 		return nil

@@ -152,6 +152,7 @@ func forwardingIssue(c *claim, s incus.Snapshot, others []core.Service) string {
 				} else if !ownerMatches(c, s.Owner) {
 					return "Confirmed"
 				}
+				matched := false
 				for i := range others {
 					x := &others[i]
 					for _, sp := range x.Spec.Ports {
@@ -168,11 +169,14 @@ func forwardingIssue(c *claim, s incus.Snapshot, others []core.Service) string {
 								addressFamily(target) == addressFamily(s.VIP) && slices.Contains(x.Spec.IPFamilies, addressFamily(s.VIP)) {
 								return "Confirmed"
 							}
-						} else if strconv.Itoa(int(sp.Port)) == p.ListenPort && strconv.Itoa(int(sp.NodePort)) != b.TargetPort {
-							// The real recipient may be outside the namespace scope.
-							issue = "Unverified"
+						} else if strconv.Itoa(int(sp.Port)) == p.ListenPort && strconv.Itoa(int(sp.NodePort)) == b.TargetPort {
+							matched = true
 						}
 					}
+				}
+				// A removed port can also have been reassigned outside scope.
+				if !matched {
+					issue = "Unverified"
 				}
 			}
 		}

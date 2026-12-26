@@ -346,3 +346,64 @@ func TestLostCandidateWithSnapshotRecovery(t *testing.T) {
 		}
 	}
 }
+
+func TestLastClaimCannotDeleteVIPWithMissingOwner(t *testing.T) {
+	for _, policy := range []string{"OnDelete", "Explicit"} {
+		f, m := claimFixture(t)
+		f.steps(5)
+		c := proposal("hold", f.get())
+		if policy == "Explicit" {
+			c = explicit("hold", f.get())
+		}
+		c = makeClaim(t, f, c)
+		o := m.lbs[vipA]
+		o.uid, o.name, o.namespace = "", "", ""
+		m.lbs[vipA] = o
+		if policy == "Explicit" {
+			c.Generation++
+			c.Spec.Intent = "Release"
+			c.Spec.RequestID = "release"
+			if err := f.k.Update(f.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := f.k.Delete(f.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		for range 3 {
+			f.restart()
+			_, _ = f.r.Reconcile(f.ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: c.Name}})
+		}
+		if o, ok := m.lbs[vipA]; !ok || !incus.EqualRules(o.rules, incus.Rules{}) || len(m.marks[vipA]) != 1 {
+			t.Fatal("lost occupied address", policy)
+		}
+	}
+}
+
+func TestScopedRemovedListenerMayHaveBeenReused(t *testing.T) {
+	f, m := claimFixture(t)
+	f.edit(func(s *core.Service) {
+		s.Spec.Ports = append(s.Spec.Ports, core.ServicePort{Name: "udp", Protocol: "UDP", Port: 80, NodePort: 31081})
+	})
+	f.steps(5)
+	tcp := makeClaim(t, f, explicit("tcp", f.get()))
+	udp := explicit("udp", f.get())
+	udp.Spec.Protocol = "UDP"
+	udp = makeClaim(t, f, udp)
+	f.edit(func(s *core.Service) { s.Spec.Ports = s.Spec.Ports[1:] })
+	other := &core.Service{ObjectMeta: meta.ObjectMeta{Namespace: "outside", Name: "other", UID: "other"}}
+	other.Spec.IPFamilies = []core.IPFamily{core.IPv4Protocol}
+	other.Spec.Ports = []core.ServicePort{{Protocol: "TCP", Port: 443, NodePort: 31080}}
+	if err := f.k.Create(f.ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.step()
+	if len(m.lbs[vipA].rules.Ports) != 1 || m.lbs[vipA].rules.Ports[0].Protocol != "udp" {
+		t.Fatal("did not isolate TCP")
+	}
+	f.restart()
+	tcp = attemptClaim(t, f, tcp)
+	udp = attemptClaim(t, f, udp)
+	if tcp.Status.Result != "Unknown" || udp.Status.Result != "Reserved" {
+		t.Fatal(tcp.Status, udp.Status)
+	}
+}

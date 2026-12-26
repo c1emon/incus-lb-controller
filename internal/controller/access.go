@@ -83,6 +83,28 @@ func (r *Reconciler) services(ctx context.Context) ([]core.Service, error) {
 	return services, nil
 }
 
+func (r *Reconciler) userEvidence(s *core.Service, ip netip.Addr) bool {
+	if b, _ := r.loadBinding(s); b != nil {
+		if fb := b.Families[addressFamily(ip)]; fb != nil && fb.Current == ip {
+			return true
+		}
+	}
+	return Managed(s, r.WatchNamespaces) && confirmedPublication(s, ip)
+}
+
+func (r *Reconciler) verifyNoUser(ctx context.Context, ip netip.Addr) error {
+	services, err := r.services(ctx)
+	if err != nil {
+		return err
+	}
+	for i := range services {
+		if r.userEvidence(&services[i], ip) {
+			return errors.New("ownerless VIP still has a current binding or publication")
+		}
+	}
+	return nil
+}
+
 // Check all eligible applicants together. An unresolved first allocation
 // request cannot exclude the Service whose allocation it needs to verify.
 func (r *Reconciler) access(ctx context.Context, snap incus.Snapshot, cs claimSet, svc *core.Service, target *claim) error {
@@ -167,13 +189,7 @@ func (r *Reconciler) access(ctx context.Context, snap incus.Snapshot, cs claimSe
 			if svc != nil && x.UID != svc.UID {
 				// A surviving Claim alone does not prove that the previous
 				// user exited. Its owner fields may have been lost separately.
-				b, _ := r.loadBinding(x)
-				if b != nil {
-					if fb := b.Families[addressFamily(ip)]; fb != nil && fb.Current == ip {
-						return incus.ErrConflict
-					}
-				}
-				if Managed(x, r.WatchNamespaces) && confirmedPublication(x, ip) {
+				if r.userEvidence(x, ip) {
 					return incus.ErrConflict
 				}
 			}

@@ -346,22 +346,7 @@ func (r *Reconciler) safeSnapshot(ctx context.Context, ip netip.Addr) (incus.Sna
 		if s.Unmarked() {
 			// Loss of both identities can look like an empty reservation.
 			// Do not hide a missing current user by restoring only the Claim.
-			services, err := r.services(ctx)
-			if err != nil {
-				return s, err
-			}
-			for i := range services {
-				svc := &services[i]
-				b, _ := r.loadBinding(svc)
-				if b != nil {
-					if fb := b.Families[addressFamily(ip)]; fb != nil && fb.Current == ip {
-						return s, errors.New("unmarked VIP still has a current binding")
-					}
-				}
-				if Managed(svc, r.WatchNamespaces) && confirmedPublication(svc, ip) {
-					return s, errors.New("unmarked VIP still has a published Service")
-				}
-			}
+			return s, r.verifyNoUser(ctx, ip)
 		}
 		return s, nil
 	}
