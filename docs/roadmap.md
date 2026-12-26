@@ -2,6 +2,10 @@
 
 One controller deployment can serve selected application namespaces or the entire Kubernetes cluster on one Incus OVN network. All watched Services share the configured VIP ranges.
 
+## Under discussion
+
+The [VIP reservation draft (中文)](vip-reservation.md) covers per-family Service annotations, independent claims on a VIP, and coordination with External NAT Controller. For the current release, use the [existing Service examples](services.md).
+
 ## Completed milestones
 
 ### Service reconciliation in v0.3.0
