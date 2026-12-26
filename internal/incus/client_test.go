@@ -31,6 +31,7 @@ type apiDouble struct {
 	createFailure          int
 	readAfterCreateFailure int
 	deleteFailure          int
+	vanishBeforeDelete     bool
 	gets                   int
 	untrusted              bool
 	extensions             []string
@@ -179,6 +180,11 @@ func (f *apiDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			send(200, nil)
 		case "DELETE":
+			if f.vanishBeforeDelete {
+				f.object = nil
+				send(http.StatusNotFound, nil)
+				return
+			}
 			if f.deleteFailure != 0 {
 				send(f.deleteFailure, nil)
 				return

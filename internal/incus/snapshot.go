@@ -6,11 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/lxc/incus/v7/shared/api"
 	"maps"
 	"net/netip"
 	"slices"
 	"strings"
+
+	"github.com/lxc/incus/v7/shared/api"
 )
 
 const claimsKey = "user.incus-lb.clemon.icu.claims"
@@ -154,6 +155,7 @@ func (c *Client) Commit(ctx context.Context, old, next Snapshot, resolvedUID str
 		return ErrConflict
 	}
 	server := c.server.WithContext(ctx)
+	var deleteNotFound error
 	op := "DELETE"
 	if !next.Exists {
 		if !old.Exists || len(next.Claims) != 0 || next.Owner.UID != "" {
@@ -161,6 +163,7 @@ func (c *Client) Commit(ctx context.Context, old, next Snapshot, resolvedUID str
 		}
 		err = server.DeleteNetworkLoadBalancer(c.network, vip.String())
 		if api.StatusErrorCheck(err, 404) {
+			deleteNotFound = err
 			err = nil
 		}
 	} else {
@@ -229,8 +232,16 @@ func (c *Client) Commit(ctx context.Context, old, next Snapshot, resolvedUID str
 		return fmt.Errorf("%w: %s %s: %w", ErrUncertain, op, vip, failure)
 	}
 	got, err := c.ReadVIP(ctx, dep, vip)
+	// A DELETE 404 is expected only when a fresh read confirms absence.
+	if deleteNotFound != nil && (err != nil || got.Exists) {
+		recordRequestFailure(deleteNotFound)
+	}
 	if err != nil {
 		return err
+	}
+	// An absence probe normally succeeds on 404. POST and PUT require the object.
+	if next.Exists && !got.Exists {
+		recordRequestFailure(ErrNotFound)
 	}
 	if !sameSnapshot(got, next) {
 		return fmt.Errorf("VIP %s read-back mismatch", vip)

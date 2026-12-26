@@ -110,12 +110,20 @@ func TestNotFoundCounterUsesOperationOutcome(t *testing.T) {
 	if err := c.ensureRules(ctx, res, Rules{}); err == nil || !strings.Contains(err.Error(), "read-back mismatch") || f.posts != 1 {
 		t.Fatalf("post-create verification: posts=%d err=%v", f.posts, err)
 	}
-	checkDelta(0)
+	checkDelta(1)
 
 	f.readAfterCreateFailure = 0
 	f.deleteFailure = http.StatusNotFound
 	if err := c.deleteOwned(ctx, res); err == nil {
 		t.Fatal("expected deletion failure while the owned reservation still exists")
+	}
+	checkDelta(1)
+
+	// If a competing delete won, DELETE and its verification both return 404.
+	f.deleteFailure = 0
+	f.vanishBeforeDelete = true
+	if err := c.deleteOwned(ctx, res); err != nil || f.object != nil {
+		t.Fatalf("confirmed deletion: %v", err)
 	}
 	checkDelta(0)
 
