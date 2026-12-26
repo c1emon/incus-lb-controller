@@ -79,6 +79,10 @@ func (r *Reconciler) report(ctx context.Context, c *claim, st receipt, result, r
 	if st.Result != c.Status.Result || st.Reason != c.Status.Reason || st.RequestID != c.Status.RequestID || st.LastTransitionTime.IsZero() {
 		st.LastTransitionTime = meta.Now().Rfc3339Copy()
 	}
+	return r.persistStatus(ctx, c, st)
+}
+
+func (r *Reconciler) persistStatus(ctx context.Context, c *claim, st receipt) error {
 	if st == c.Status {
 		return nil
 	}
@@ -190,6 +194,9 @@ func (r *Reconciler) claimFailure(ctx context.Context, c *claim, e error) error 
 }
 func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
 	if strings.HasPrefix(c.Status.Message, unresolvedPrefix) && c.Spec.Intent != "Reserve" {
+		if c.Spec.Intent == "Release" {
+			return r.unknown(ctx, c, incus.ErrUncertain)
+		}
 		return incus.ErrUncertain
 	}
 	ip := address(c.Spec.VIP)

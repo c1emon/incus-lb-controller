@@ -92,10 +92,9 @@ func (r *Reconciler) commit(ctx context.Context, old, next incus.Snapshot, uid s
 			}
 		} else if c.Spec.Intent == "" {
 			reason = "WriteUnresolved"
-		} else if c.Status.Result == "Invalidated" && !sameRound(c) {
-			continue
 		} else if c.Status.Result == "Invalidated" {
-			result, reason = c.Status.Result, c.Status.Reason
+			e = errors.Join(e, r.recordInvalidatedWrite(ctx, c, a, operation))
+			continue
 		}
 		msg := fmt.Sprintf("%s%s %s", unresolvedPrefix, a, operation)
 		err := r.report(ctx, c, c.Status, result, reason, msg)
@@ -111,9 +110,23 @@ func (r *Reconciler) commit(ctx context.Context, old, next incus.Snapshot, uid s
 	return e
 }
 
+// The old receipt may still be needed to acknowledge a pending event.
+// Never stamp that invalidation with the renewing request's ID.
+func (r *Reconciler) recordInvalidatedWrite(ctx context.Context, c *claim, ip netip.Addr, op string) error {
+	st := c.Status
+	st.Message = fmt.Sprintf("%s%s %s", unresolvedPrefix, ip, op)
+	return r.persistStatus(ctx, c, st)
+}
+
 // Ordinary deletion may never reach report again while a write is pending.
 // Retry the checkpoint even if the next inventory request failed.
 func (r *Reconciler) retryClaimCheckpoint(ctx context.Context, c *claim) error {
+	if c.Status.Result == "Invalidated" && !strings.HasPrefix(c.Status.Message, unresolvedPrefix) {
+		ip := address(c.Spec.VIP)
+		if op := r.snapshots.UnresolvedOperation(ip); op != "" {
+			return errors.Join(incus.ErrUncertain, r.recordInvalidatedWrite(ctx, c, ip, op))
+		}
+	}
 	if c.Spec.ReleasePolicy != "OnDelete" || !slices.Contains(c.Finalizers, r.marker()) {
 		return nil
 	}

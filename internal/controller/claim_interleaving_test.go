@@ -190,6 +190,10 @@ func (m lostCreation) UnresolvedOperation(ip netip.Addr) string {
 	return ""
 }
 
+func (m lostCreation) Unresolved(ip netip.Addr) bool {
+	return m.UnresolvedOperation(ip) != "" || m.claimStore.Unresolved(ip)
+}
+
 func TestClaimCheckpointSurvivesAddressChange(t *testing.T) {
 	f, m := claimFixture(t)
 	f.request(vipC)
@@ -242,5 +246,54 @@ func TestExtraClaimDeleteRetriesCheckpoint(t *testing.T) {
 	c = attemptClaim(t, f, c)
 	if len(c.Finalizers) == 0 {
 		t.Fatal("cleanup finished despite dispute")
+	}
+}
+
+func TestRenewalRestoreDisputeSurvivesFailover(t *testing.T) {
+	for _, statusUnavailable := range []bool{false, true} {
+		f, m := claimFixture(t)
+		f.steps(5)
+		c := makeClaim(t, f, explicit("protect", f.get()))
+		delete(m.lbs, vipA)
+		delete(m.marks, vipA)
+		c = runClaim(t, f, c, 1)
+		if c.Status.Result != "Invalidated" {
+			t.Fatal(c.Status)
+		}
+		c.Spec.RequestID = "renew"
+		c.Generation++
+		if err := f.k.Update(f.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		store := &lostCreation{claimStore: m}
+		f.r.Store = store
+		if statusUnavailable {
+			f.r.Client = cleanupStatusConflict{f.k}
+		}
+		c = attemptClaim(t, f, c)
+		if !store.sent {
+			t.Fatal("missing POST")
+		}
+		if statusUnavailable {
+			f.r.Client = f.k
+			c = attemptClaim(t, f, c)
+		}
+		if c.Status.Message != unresolvedPrefix+vipA.String()+" POST" || c.Status.Result != "Invalidated" || c.Status.RequestID != "one" {
+			t.Fatal("lost renewal dispute or previous invalidation", c.Status)
+		}
+		f.restart()
+		c.Spec.Intent = "Release"
+		c.Spec.RequestID = "release"
+		c.Generation++
+		if err := f.k.Update(f.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		for range 3 {
+			c = attemptClaim(t, f, c)
+		}
+		if !sameRound(c) || c.Status.Result != "Unknown" || c.Status.Reason != "ReleaseUnverified" ||
+			c.Status.Message != unresolvedPrefix+vipA.String()+" POST" {
+			t.Fatal("unverified release", c.Status)
+		}
 	}
 }

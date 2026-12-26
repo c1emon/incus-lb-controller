@@ -69,7 +69,11 @@ func (r *Reconciler) unknown(ctx context.Context, c *claim, e error) error {
 	} else if c.Status.Result == "Invalidated" {
 		return e
 	}
-	return errors.Join(e, r.report(ctx, c, c.Status, "Unknown", reason, e.Error()))
+	msg := e.Error()
+	if strings.HasPrefix(c.Status.Message, unresolvedPrefix) {
+		msg = c.Status.Message
+	}
+	return errors.Join(e, r.report(ctx, c, c.Status, "Unknown", reason, msg))
 }
 func (r *Reconciler) release(ctx context.Context, c *claim) error {
 	st := c.Status
