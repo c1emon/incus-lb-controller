@@ -1,0 +1,65 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: vipreservationclaims.incus-lb.clemon.icu
+spec:
+  group: incus-lb.clemon.icu
+  scope: Cluster
+  names:
+    plural: vipreservationclaims
+    singular: vipreservationclaim
+    kind: VIPReservationClaim
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources: {status: {}}
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [vip]
+              properties:
+                vip: {type: string, minLength: 2, maxLength: 45}
+                loadBalancerClass: {type: string, minLength: 1, maxLength: 317}
+                requester: {type: string, minLength: 1, maxLength: 512}
+                protocol: {type: string, enum: [TCP, UDP]}
+                servicePort: {type: integer, format: int32, minimum: 1, maximum: 65535}
+                serviceRef:
+                  type: object
+                  required: [namespace, name]
+                  properties:
+                    namespace: {type: string, minLength: 1, maxLength: 63}
+                    name: {type: string, minLength: 1, maxLength: 63}
+                    uid: {type: string, minLength: 1, maxLength: 128}
+                requireAllocated: {type: boolean, default: false}
+                releasePolicy: {type: string, default: OnDelete, enum: [OnDelete, Explicit]}
+                intent: {type: string, enum: [Reserve, Release]}
+                requestID: {type: string, minLength: 1, maxLength: 256}
+              x-kubernetes-validations:
+                - rule: "isIP(self.vip) && !self.vip.contains('%')"
+                - rule: "self.vip.contains(':') == oldSelf.vip.contains(':')"
+                - rule: "has(self.protocol) == has(self.servicePort)"
+                - rule: "!self.requireAllocated || has(self.serviceRef)"
+                - rule: "self.releasePolicy == 'Explicit' ? has(self.requester) && has(self.intent) && has(self.requestID) : !has(self.intent) && !has(self.requestID)"
+                - rule: "self.requireAllocated == oldSelf.requireAllocated && self.releasePolicy == oldSelf.releasePolicy"
+                - rule: "has(self.requester) == has(oldSelf.requester) && (!has(self.requester) || self.requester == oldSelf.requester)"
+                - rule: "has(self.loadBalancerClass) == has(oldSelf.loadBalancerClass) && (!has(self.loadBalancerClass) || self.loadBalancerClass == oldSelf.loadBalancerClass)"
+                - rule: "has(self.protocol) == has(oldSelf.protocol) && (!has(self.protocol) || (self.protocol == oldSelf.protocol && self.servicePort == oldSelf.servicePort))"
+                - rule: "(!self.requireAllocated && self.releasePolicy == 'OnDelete') || (self.vip == oldSelf.vip && has(self.serviceRef) == has(oldSelf.serviceRef) && (!has(self.serviceRef) || self.serviceRef == oldSelf.serviceRef))"
+                - rule: "!has(oldSelf.intent) || (oldSelf.intent == 'Release' ? self.intent == 'Release' && self.requestID == oldSelf.requestID : self.intent == 'Reserve' || self.requestID != oldSelf.requestID)"
+            status:
+              type: object
+              properties:
+                observedGeneration: {type: integer, format: int64}
+                requestID: {type: string}
+                result: {type: string, enum: [Pending, Reserved, Rejected, Unknown, Invalidated, Released]}
+                reason: {type: string}
+                message: {type: string}
+                lastTransitionTime: {type: string, format: date-time}
+                currentVIP: {type: string}
+                candidateVIP: {type: string}
+                retiringVIP: {type: string}

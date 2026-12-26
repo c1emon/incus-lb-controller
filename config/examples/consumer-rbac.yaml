@@ -1,0 +1,15 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: vip-claim-consumer}
+rules:
+  - apiGroups: [incus-lb.clemon.icu]
+    resources: [vipreservationclaims]
+    verbs: [get, list, watch, create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: vip-claim-consumer}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: vip-claim-consumer}
+subjects:
+  - {kind: ServiceAccount, name: external-nat-controller, namespace: external-nat-system}
+  - {kind: ServiceAccount, name: consumer, namespace: example}

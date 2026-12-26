@@ -1,0 +1,12 @@
+- op: replace
+  path: /spec/variables/5/expression
+  value: "['system:serviceaccount:external-nat-system:external-nat-controller', 'system:serviceaccount:example:consumer']"
+- op: replace
+  path: /spec/variables/7/expression
+  value: "variables.user == 'system:serviceaccount:example:consumer' ? 'example.org/protection' : 'external-nat.clemon.icu/protection'"
+- op: replace
+  path: /spec/variables/8/expression
+  value: "variables.user == 'system:serviceaccount:example:consumer' ? 'ext-example-' : 'ext-nat-'"
+- op: replace
+  path: /spec/variables/9/expression
+  value: "variables.user == 'system:serviceaccount:external-nat-system:external-nat-controller'"

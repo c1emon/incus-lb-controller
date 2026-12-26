@@ -1,0 +1,83 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: claims.incus-lb.clemon.icu}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [incus-lb.clemon.icu]
+        apiVersions: [v1alpha1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [vipreservationclaims]
+  variables:
+    - name: user
+      expression: request.userInfo.username
+    - name: lb
+      expression: "variables.user in ['system:serviceaccount:incus-lb-system:incus-lb-controller']"
+    - name: owner
+      expression: "oldObject == null ? object : oldObject"
+    - name: before
+      expression: "oldObject != null && has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : []"
+    - name: after
+      expression: "object != null && has(object.metadata.finalizers) ? object.metadata.finalizers : []"
+    - name: consumers
+      expression: "[]"
+    - name: external
+      expression: "variables.user in variables.consumers"
+    - name: protection
+      expression: "''"
+    - name: prefix
+      expression: "''"
+    - name: nat
+      expression: "false"
+  validations:
+    - expression: >-
+        request.operation != "DELETE" || request.options == null ||
+        ((!has(request.options.propagationPolicy) || request.options.propagationPolicy == "Background") &&
+         (!has(request.options.orphanDependents) || !request.options.orphanDependents))
+      message: Use background deletion to preserve the Claim finalizer protocol
+    - expression: >-
+        variables.lb ?
+          request.operation == 'UPDATE' && oldObject.spec.releasePolicy == 'OnDelete' &&
+          object.spec == oldObject.spec &&
+          object.metadata.?labels == oldObject.metadata.?labels &&
+          object.metadata.?annotations == oldObject.metadata.?annotations &&
+          object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences &&
+          ((size(variables.before) == 0 && size(variables.after) == 1 && variables.after[0].matches('^incus-lb[.]clemon[.]icu/cleanup-[a-z0-9-]+$')) ||
+           (size(variables.after) == 0 && size(variables.before) == 1 && variables.before[0].startsWith('incus-lb.clemon.icu/cleanup-') && has(oldObject.metadata.deletionTimestamp))) :
+        variables.external ?
+          has(variables.owner.spec.requester) && variables.owner.spec.requester == variables.user &&
+          variables.owner.metadata.name.startsWith(variables.prefix) &&
+          variables.owner.spec.releasePolicy == 'Explicit' &&
+          variables.owner.spec.loadBalancerClass == 'incus-lb.clemon.icu/ovn' &&
+          (!variables.nat || (variables.owner.spec.requireAllocated && has(variables.owner.spec.serviceRef.uid) && has(variables.owner.spec.protocol))) :
+          !variables.user.startsWith('system:serviceaccount:') && !variables.owner.metadata.name.startsWith('ext-') &&
+          variables.owner.spec.releasePolicy == 'OnDelete' &&
+          (!has(variables.owner.spec.requester) || variables.owner.spec.requester == variables.user)
+      message: Claim identity, prefix, class or controller mutation denied
+    - expression: >-
+        variables.lb || request.operation == 'DELETE' ||
+        (variables.external ?
+          (request.operation == 'CREATE' ?
+            object.spec.intent == 'Reserve' && variables.after == [variables.protection] :
+            variables.before == variables.after ||
+            (variables.before == [variables.protection] && size(variables.after) == 0 &&
+             oldObject.spec.intent == 'Release' && oldObject.status.result == 'Released' &&
+             oldObject.status.requestID == oldObject.spec.requestID &&
+             oldObject.status.observedGeneration == oldObject.metadata.generation)) :
+          variables.before == variables.after)
+      message: Invalid cleanup finalizer or missing current release receipt
+    - expression: >-
+        request.operation != 'UPDATE' || object.spec.releasePolicy != 'Explicit' ||
+        object.spec.intent != 'Reserve' || object.spec.requestID == oldObject.spec.requestID ||
+        (!has(oldObject.metadata.deletionTimestamp) && oldObject.status.result == 'Invalidated' &&
+         oldObject.status.requestID == oldObject.spec.requestID &&
+         oldObject.status.observedGeneration == oldObject.metadata.generation)
+      message: Changing Reserve ID requires a matching Invalidated receipt
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: claims.incus-lb.clemon.icu}
+spec:
+  policyName: claims.incus-lb.clemon.icu
+  validationActions: [Deny]

@@ -4,10 +4,10 @@
 
 ## 1. API 与准入
 
-- [ ] 1.1 定义 v1alpha1 Claim、List、Scheme 与集群级 CRD。用本地 envtest 验证默认值、四种组合、字段不可变、状态子资源与 Release 不可撤销。
-- [ ] 1.2 增加两套清单共用的 RBAC、准入策略和 Binding，以及独立的消费者接入示例。分别运行 `kubectl kustomize config/default` 和 `kubectl kustomize config/cluster-wide`，确认标准安装不授予外部写权限。
-- [ ] 1.3 用两个受信消费者验证 API 强制隔离。覆盖 `requester`、专属前缀、未授权类名、Finalizer、状态写权限及删除。接入示例核对唯一负责方，类名、VIP 或业务 Namespace 无匹配时不创建显式申请。核对 `oldObject`，拒绝在 `Invalidated` 前、回执 ID 或代次不符及删除中更换 Reserve ID。匹配时允许重新申请，未确认时仍能切换到 Release。
-- [ ] 1.4 更新 API 及管理员安装说明。用示例创建管理员和模拟消费者的 Claim，核对读回的字段、UID、代次与拒绝原因，确认受限部署未扩大 Service 权限。
+- [x] 1.1 定义 v1alpha1 Claim、List、Scheme 与集群级 CRD。用本地 envtest 验证默认值、四种组合、字段不可变、状态子资源与 Release 不可撤销。
+- [x] 1.2 增加两套清单共用的 RBAC、准入策略和 Binding，以及独立的消费者接入示例。分别运行 `kubectl kustomize config/default` 和 `kubectl kustomize config/cluster-wide`，确认标准安装不授予外部写权限。
+- [x] 1.3 用两个受信消费者验证 API 强制隔离。覆盖 `requester`、专属前缀、未授权类名、Finalizer、状态写权限及删除。接入示例核对唯一负责方，类名、VIP 或业务 Namespace 无匹配时不创建显式申请。核对 `oldObject`，拒绝在 `Invalidated` 前、回执 ID 或代次不符及删除中更换 Reserve ID。匹配时允许重新申请，未确认时仍能切换到 Release。
+- [x] 1.4 更新 API 及管理员安装说明。用示例创建管理员和模拟消费者的 Claim，核对读回的字段、UID、代次与拒绝原因，确认受限部署未扩大 Service 权限。
 
 ## 2. Incus 归属与条件写入
 

@@ -10,6 +10,7 @@ import (
 	"os"
 	"sync/atomic"
 
+	claims "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/config"
 	"github.com/c1emon/incus-lb-controller/internal/controller"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
@@ -17,6 +18,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -25,6 +27,12 @@ import (
 )
 
 const defaultMetricsAddress = "127.0.0.1:8080"
+
+func init() {
+	if err := claims.AddToScheme(scheme.Scheme); err != nil {
+		panic(err)
+	}
+}
 
 func main() {
 	path := flag.String("config", "/etc/incus-lb-controller/config.yaml", "deployment configuration file")

@@ -1,0 +1,6 @@
+apiVersion: incus-lb.clemon.icu/v1alpha1
+kind: VIPReservationClaim
+metadata: {name: git-server-v4}
+spec:
+  vip: 192.0.2.10
+  serviceRef: {namespace: git, name: git-server}
