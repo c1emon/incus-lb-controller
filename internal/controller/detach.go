@@ -220,6 +220,9 @@ func (r *Reconciler) restoreLocations(ctx context.Context, c *claim) (bool, erro
 			st.CandidateVIP = a.String()
 		}
 	}
+	if g := known[address(st.CurrentVIP)]; g > 0 && (st.CurrentVIP != c.Status.CurrentVIP || st.CurrentVIPGeneration == 0) {
+		st.CurrentVIPGeneration = g
+	}
 	if st != c.Status {
 		return true, r.report(ctx, c, st, "Pending", "Recovered", "checking recovered protection")
 	}
@@ -228,37 +231,41 @@ func (r *Reconciler) restoreLocations(ctx context.Context, c *claim) (bool, erro
 
 // Before giving up a superseded destination, distinguish a completed move
 // from an abandoned unpublished listener and a disputed status commit.
-func (r *Reconciler) priorDestination(ctx context.Context, ip netip.Addr) (bool, error) {
+func (r *Reconciler) priorDestination(ctx context.Context, c *claim, ip netip.Addr) (int64, error) {
 	snap, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
 	if e != nil || snap.Owner.UID == "" {
-		return false, e
+		return 0, e
 	}
 	o := snap.Owner
 	if !r.WatchNamespaces.Contains(o.Namespace) {
-		return false, errors.New("owner outside deployment")
+		return 0, errors.New("owner outside deployment")
 	}
 	var svc core.Service
 	e = r.Reader.Get(ctx, client.ObjectKey{Namespace: o.Namespace, Name: o.Name}, &svc)
 	if e != nil && client.IgnoreNotFound(e) != nil {
-		return false, e
+		return 0, e
 	}
 	if e == nil && r.serviceOwner(&svc) == o {
 		b, e := r.loadBinding(&svc)
 		if e != nil {
-			return false, e
+			return 0, e
 		}
 		f := addressFamily(ip)
 		if b != nil && b.Families[f].confirms(&svc, ip) {
-			return true, nil
+			i := snap.Index(string(c.UID))
+			if i < 0 || !validProtectionGeneration(c, snap.Claims[i].Generation) {
+				return 0, errors.New("published destination protection unverified")
+			}
+			return snap.Claims[i].Generation, nil
 		}
 		if confirmedPublication(&svc, ip) {
-			return false, errors.Join(errors.New("awaiting Service publication checkpoint"), r.verifyRecovered(ctx, &svc, ip))
+			return 0, errors.Join(errors.New("awaiting Service publication checkpoint"), r.verifyRecovered(ctx, &svc, ip))
 		}
 		if b != nil && b.Families[f] != nil && b.Families[f].Current == ip {
-			return false, errors.New("waiting for Current publication evidence")
+			return 0, errors.New("waiting for Current publication evidence")
 		}
 	}
-	return false, r.detach(ctx, snap.Reservation)
+	return 0, r.detach(ctx, snap.Reservation)
 }
 
 func (r *Reconciler) stop(ctx context.Context, res incus.Reservation) error {

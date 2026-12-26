@@ -61,5 +61,6 @@ spec:
                 message: {type: string}
                 lastTransitionTime: {type: string, format: date-time}
                 currentVIP: {type: string}
+                currentVIPGeneration: {type: integer, format: int64, minimum: 1}
                 candidateVIP: {type: string}
                 retiringVIP: {type: string}

@@ -193,3 +193,94 @@ func TestOutagePrunesRemovedListenerMetrics(t *testing.T) {
 		t.Fatal("still counted deleted port")
 	}
 }
+
+func TestRollbackRetiringIsPublishedAgain(t *testing.T) {
+	for _, clearIngress := range []bool{true, false} {
+		f, m := claimFixture(t)
+		f.steps(5)
+		f.request(vipB)
+		f.steps(3)
+		checkpoint := f.get().Annotations[bindingKey]
+		b, e := f.r.loadBinding(f.get())
+		if e != nil || b.Families[core.IPv4Protocol].Retiring != vipA {
+			t.Fatal("retiring fixture", checkpoint, e)
+		}
+		f.steps(4)
+		f.request(vipA)
+		f.steps(6)
+		f.edit(func(s *core.Service) { s.Annotations[bindingKey] = checkpoint })
+		if clearIngress {
+			s := f.get()
+			s.Status.LoadBalancer.Ingress = nil
+			if e := f.k.Status().Update(f.ctx, s); e != nil {
+				t.Fatal(e)
+			}
+		}
+		f.restart()
+		for range 5 {
+			_ = f.step()
+			if m.lbs[vipA].uid == "" || len(m.lbs[vipA].rules.Ports) == 0 || m.lbs[vipB].uid != "" {
+				t.Fatal("retired a live publication", clearIngress)
+			}
+		}
+		b, e = f.r.loadBinding(f.get())
+		if e != nil || !b.Families[core.IPv4Protocol].confirms(f.get(), vipA) || !hasIngress(f.get(), vipA) {
+			t.Fatal("failed to recover", e)
+		}
+	}
+}
+
+type changedRules struct {
+	*claimStore
+	conflict bool
+	injected bool
+}
+
+func (m *changedRules) Commit(ctx context.Context, old, n incus.Snapshot, uid string) error {
+	if !m.injected && m.conflict && n.VIP == vipA {
+		m.injected = true
+		return incus.ErrConflict
+	}
+	if err := m.claimStore.Commit(ctx, old, n, uid); err != nil {
+		return err
+	}
+	if !m.injected && !m.conflict && n.VIP == vipB && len(n.Rules.Ports) > 0 {
+		m.injected = true
+		lb := m.lbs[vipB]
+		lb.rules = incus.Rules{}
+		m.lbs[vipB] = lb
+	}
+	return nil
+}
+
+func TestCandidateRulesLostBeforePublication(t *testing.T) {
+	f, m := claimFixture(t)
+	f.steps(5)
+	f.request(vipB)
+	f.steps(1)
+	store := &changedRules{claimStore: m}
+	f.r.Store = store
+	_ = f.step()
+	if !store.injected || confirmedPublication(f.get(), vipB) || !hasIngress(f.get(), vipA) || len(m.lbs[vipA].rules.Ports) == 0 {
+		t.Fatal("published a candidate without forwarding", store.injected)
+	}
+	f.restart()
+	f.steps(6)
+	f.status(true, vipB)
+}
+
+func TestCurrentConditionalWriteConflictPreservesPublication(t *testing.T) {
+	f, m := claimFixture(t)
+	f.steps(5)
+	f.r.Selector = map[string]string{"offline": "yes"}
+	store := &changedRules{claimStore: m, conflict: true}
+	f.r.Store = store
+	_ = f.step()
+	if !store.injected || !confirmedPublication(f.get(), vipA) || !hasIngress(f.get(), vipA) {
+		t.Fatal("lost publication after write conflict", store.injected)
+	}
+	f.steps(2)
+	if len(m.lbs[vipA].rules.Ports) != 0 {
+		t.Fatal("retry did not converge")
+	}
+}

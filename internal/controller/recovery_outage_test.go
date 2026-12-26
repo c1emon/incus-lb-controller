@@ -81,6 +81,15 @@ func TestNodePortReuseRequiresSameFamily(t *testing.T) {
 }
 
 func TestCandidateDuringClaimOutage(t *testing.T) {
+	testCandidateDuringOutage(t, false)
+}
+
+func TestCandidateDuringServiceOutage(t *testing.T) {
+	testCandidateDuringOutage(t, true)
+}
+
+func testCandidateDuringOutage(t *testing.T, services bool) {
+	t.Helper()
 	for _, rollback := range []bool{false, true} {
 		for _, global := range []bool{false, true} {
 			for _, published := range []bool{false, true} {
@@ -112,7 +121,7 @@ func TestCandidateDuringClaimOutage(t *testing.T) {
 					f.edit(func(s *core.Service) { s.Annotations[bindingKey] = checkpoint })
 				}
 				f.restart()
-				f.r.Reader = failedAPIList{f.k, false}
+				f.r.Reader = failedAPIList{f.k, services}
 				req := f.req
 				if global {
 					req = ctrl.Request{}
@@ -448,6 +457,16 @@ func TestScopedRemovedListenerMayHaveBeenReused(t *testing.T) {
 		_ = f.step()
 		if len(m.lbs[vipA].rules.Ports) != 1 || m.lbs[vipA].rules.Ports[0].Protocol != "udp" {
 			t.Fatal("did not isolate TCP")
+		}
+		if !claimFirst {
+			if !hasIngress(f.get(), vipA) || !confirmedPublication(f.get(), vipA) {
+				t.Fatal("TCP uncertainty withdrew UDP publication")
+			}
+			f.r.Selector = map[string]string{"offline": "true"}
+			_ = f.step()
+			if len(m.lbs[vipA].rules.Ports) != 0 {
+				t.Fatal("UDP update blocked by TCP")
+			}
 		}
 		f.restart()
 		tcp = attemptClaim(t, f, tcp)

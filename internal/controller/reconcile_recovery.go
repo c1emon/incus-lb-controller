@@ -78,7 +78,7 @@ func (r *Reconciler) recoverPublishedFamily(ctx context.Context, store serviceSt
 			fb.PreexistingIngress = true
 			result.changed = true
 		}
-		if hasIngress(s, fb.Retiring) {
+		if hasIngress(s, fb.Retiring) && !confirmedPublication(s, fb.Retiring) {
 			owned, err := store.owns(ctx, fb.Retiring)
 			if err != nil {
 				return result, fmt.Errorf("check ownership of published retiring VIP %s: %w", fb.Retiring, err)
@@ -102,7 +102,7 @@ func (r *Reconciler) recoverPublishedFamily(ctx context.Context, store serviceSt
 			return result, e
 		}
 	}
-	if r.allowedAddress(published) && (before == nil || !slices.Contains(before.addresses(), published)) {
+	if r.allowedAddress(published) && (before == nil || before.Retiring == published || !slices.Contains(before.addresses(), published)) {
 		owned, err := store.owns(ctx, published)
 		if err != nil {
 			return result, fmt.Errorf("check ownership of published %s VIP %s: %w", family, published, err)
@@ -119,6 +119,9 @@ func (r *Reconciler) recoverPublishedFamily(ctx context.Context, store serviceSt
 		recovered := &familyBinding{Current: published}
 		if before != nil {
 			for _, old := range before.addresses() {
+				if old == published {
+					continue
+				}
 				owned, err := store.owns(ctx, old)
 				if err != nil {
 					return result, fmt.Errorf("check ownership of recorded %s VIP %s: %w", family, old, err)

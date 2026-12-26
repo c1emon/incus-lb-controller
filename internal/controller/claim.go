@@ -228,13 +228,14 @@ func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
 		old := st.RetiringVIP
 		if old == "" {
 			old = st.CandidateVIP
-			published, e := r.priorDestination(ctx, address(old))
+			generation, e := r.priorDestination(ctx, c, address(old))
 			if e != nil {
 				return e
 			}
-			if published {
+			if generation > 0 {
 				st.RetiringVIP = st.CurrentVIP
 				st.CurrentVIP = old
+				st.CurrentVIPGeneration = generation
 				st.CandidateVIP = ""
 				return r.report(ctx, c, st, "Pending", "Rechecking", "recovering completed switch")
 			}
@@ -251,6 +252,13 @@ func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
 			st.CandidateVIP = ""
 		}
 		return r.report(ctx, c, st, "Pending", "Rechecking", "previous address retired")
+	}
+	if c.Spec.ReleasePolicy == "OnDelete" && st.CurrentVIP != "" && address(st.CurrentVIP) != ip {
+		generation, err := r.protectPrevious(ctx, c)
+		if err != nil {
+			return errors.Join(err, r.report(ctx, c, st, "Unknown", "PreviousVIPUnverified", err.Error()))
+		}
+		st.CurrentVIPGeneration = generation
 	}
 	snap, e := r.safeSnapshot(ctx, ip)
 	if c.Spec.ReleasePolicy == "OnDelete" {
@@ -334,9 +342,51 @@ func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
 		st.RetiringVIP = st.CurrentVIP
 	}
 	st.CurrentVIP = ip.String()
+	if c.Spec.ReleasePolicy == "OnDelete" {
+		st.CurrentVIPGeneration = c.Generation
+	}
 	st.CandidateVIP = ""
 	return r.report(ctx, c, st, "Reserved", reason, msg)
 }
+
+// Until the switch commits, the previous VIP still needs its own mark.
+// ObservedGeneration may describe a new destination several edits later.
+func (r *Reconciler) protectPrevious(ctx context.Context, c *claim) (int64, error) {
+	ip := address(c.Status.CurrentVIP)
+	if !r.allowedAddress(ip) || ip.Is4() != address(c.Spec.VIP).Is4() || r.unresolved(ip) {
+		return 0, errors.New("unverified previous VIP")
+	}
+	snap, err := r.safeSnapshot(ctx, ip)
+	if e := r.beforeRepair(ctx, c, ip, snap, err); e != nil || err != nil {
+		return 0, errors.Join(e, err)
+	}
+	g := c.Status.CurrentVIPGeneration
+	uid := string(c.UID)
+	if i := snap.Index(uid); i >= 0 {
+		m := snap.Claims[i]
+		if !validProtectionGeneration(c, m.Generation) || g != 0 && g != m.Generation {
+			return 0, errors.New("inconsistent previous protection generation")
+		}
+		if m.InvalidationPending != "" {
+			return m.Generation, r.clearEvent(ctx, c, snap, i)
+		}
+		return m.Generation, nil
+	}
+	if g < 1 || g >= c.Generation {
+		return 0, errors.New("missing previous protection generation")
+	}
+	if err := r.fresh(ctx, c); err != nil {
+		return 0, err
+	}
+	next := snap.Clone()
+	next.Exists = true
+	next.Claims = append(next.Claims, incus.Mark{UID: uid, Generation: g})
+	if err := r.commit(ctx, snap, next, ""); err != nil {
+		return 0, err
+	}
+	return g, nil
+}
+
 func ownerMatches(c *claim, o incus.ServiceOwner) bool {
 	ref := c.Spec.ServiceRef
 	return ref != nil && ref.Name == o.Name && ref.Namespace == o.Namespace && (ref.UID == "" || string(ref.UID) == o.UID)

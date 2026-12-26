@@ -37,7 +37,7 @@ func TestInventoryFailureWithdrawsSuccess(t *testing.T) {
 }
 
 func TestTransferUnpublishedCandidate(t *testing.T) {
-	for _, mode := range []string{"reference", "direct", "removed"} {
+	for _, mode := range []string{"reference", "direct", "removed", "rolled-reference", "rolled-direct"} {
 		t.Run(mode, func(t *testing.T) {
 			f, m := claimFixture(t)
 			successor := f.get()
@@ -47,12 +47,13 @@ func TestTransferUnpublishedCandidate(t *testing.T) {
 			successor.Spec.Ports[0].NodePort++
 			successor.Annotations[VIP4Annotation] = vipB.String()
 			f.steps(5)
+			checkpoint := f.get().Annotations[bindingKey]
 			c := proposal("reserved", f.get())
 			c.Spec.VIP = vipB.String()
 			c = makeClaim(t, f, c)
 			f.edit(func(s *core.Service) {
 				s.Spec.ExternalTrafficPolicy = core.ServiceExternalTrafficPolicyLocal
-				if mode == "reference" {
+				if mode == "reference" || mode == "rolled-reference" {
 					delete(s.Annotations, VIP4Annotation)
 					s.Annotations[VIP4ClaimAnnotation] = c.Name
 				} else {
@@ -71,6 +72,9 @@ func TestTransferUnpublishedCandidate(t *testing.T) {
 			c = runClaim(t, f, c, 2)
 			if mode == "removed" {
 				f.edit(func(s *core.Service) { delete(s.Annotations, VIP4Annotation) })
+			}
+			if mode == "rolled-reference" || mode == "rolled-direct" {
+				f.edit(func(s *core.Service) { s.Annotations[bindingKey] = checkpoint })
 			}
 			if err := f.k.Create(f.ctx, successor); err != nil {
 				t.Fatal(err)

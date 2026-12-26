@@ -25,6 +25,18 @@ func (p *reconcilePass) transferred(ip netip.Addr) bool {
 	return false
 }
 
+// The status commit may have published a candidate since inventory was read.
+func (p *reconcilePass) verifyUnpublished(ctx context.Context, ip netip.Addr) error {
+	var live corev1.Service
+	if err := p.Reader.Get(ctx, client.ObjectKeyFromObject(p.s), &live); err != nil {
+		return errors.Join(err, p.disableAddress(ctx, addressFamily(ip), ip))
+	}
+	if live.UID != p.s.UID || live.ResourceVersion != p.s.ResourceVersion || confirmedPublication(&live, ip) {
+		return errors.New("candidate publication changed, recheck")
+	}
+	return nil
+}
+
 func (p *reconcilePass) candidateTarget(f corev1.IPFamily) netip.Addr {
 	want := p.request[f]
 	if p.transferred(want) {
@@ -148,15 +160,8 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 		decision := fb.decideSlot(want, p.blockCandidate[f])
 		if decision.disable.IsValid() && p.snapshots != nil && !publishedOnly &&
 			(p.s.Annotations[directKey(f)+"-claim"] != "" || p.transferred(fb.Candidate)) {
-			// Recheck the checkpoint before discarding the candidate. A
-			// concurrent status commit may have published it since the read.
-			var live corev1.Service
-			if err := p.Reader.Get(ctx, client.ObjectKeyFromObject(p.s), &live); err != nil {
-				result = errors.Join(result, err, p.disableAddress(ctx, f, fb.Candidate))
-				continue
-			}
-			if live.UID != p.s.UID || live.ResourceVersion != p.s.ResourceVersion || confirmedPublication(&live, fb.Candidate) {
-				result = errors.Join(result, errors.New("candidate publication changed, recheck"))
+			if err := p.verifyUnpublished(ctx, fb.Candidate); err != nil {
+				result = errors.Join(result, err)
 				continue
 			}
 			decision = slotDecision{retire: fb.Candidate}
@@ -215,6 +220,10 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 			if err := p.ensure(ctx, f, fb.Candidate, rules, true); err != nil {
 				result = errors.Join(result, err)
 			} else if fb.canPublishCandidate(len(rules.Ports) > 0) {
+				if p.candidateRules == nil {
+					p.candidateRules = make(map[corev1.IPFamily]incus.Rules)
+				}
+				p.candidateRules[f] = rules
 				p.published[f] = fb.Candidate
 				p.tracked[fb.Candidate] = true
 				fb.PreexistingIngress = false
@@ -241,6 +250,12 @@ func (p *reconcilePass) ensure(ctx context.Context, f corev1.IPFamily, addr neti
 	}
 	if err != nil {
 		if errors.Is(err, incus.ErrConflict) || errors.Is(err, incus.ErrNotFound) {
+			// ETag and authorization conflicts alone do not prove loss.
+			if p.snapshots != nil {
+				if owned, probeErr := p.store.owns(ctx, addr); probeErr != nil || owned {
+					return p.failure(f, addr, errors.Join(err, probeErr))
+				}
+			}
 			p.metrics.released(p.store.reservation(addr))
 			p.forgetPublication(f, addr)
 		}

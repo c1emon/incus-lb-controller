@@ -39,6 +39,7 @@ type Reconciler struct {
 	earlyReleases              *sync.Map
 	notify                     func(context.Context, []string, client.ObjectKey)
 	claims                     claimSet
+	incompleteView             bool
 	snapshots                  SnapshotStore
 	disputed                   map[netip.Addr]bool
 	pendingBindings            map[incus.Reservation]string // single worker, until the Service patch succeeds
@@ -67,6 +68,9 @@ func (r *Reconciler) warn(s *corev1.Service, reason, message string) {
 // request from publishing a candidate after an annotation or policy change.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	r, viewErr := r.view(ctx)
+	if viewErr != nil {
+		r.incompleteView = true
+	}
 	var c *claim
 	if req.Namespace == "" && req.Name != "" {
 		c = r.claims[req.Name]
@@ -360,6 +364,7 @@ type reconcilePass struct {
 	serviceInput
 	tracked                   map[netip.Addr]bool
 	published                 map[corev1.IPFamily]netip.Addr
+	candidateRules            map[corev1.IPFamily]incus.Rules
 	acknowledged              map[corev1.IPFamily]netip.Addr
 	unrecorded                []netip.Addr
 	lostPublications          []netip.Addr

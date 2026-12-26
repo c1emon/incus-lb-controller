@@ -21,6 +21,11 @@
 
 | 故障顺序 | 断言及本地用例 |
 | --- | --- |
+| 绑定残缺、未决 POST 后回执失败并立即释放 | 保留跨主争议，不能提前接管或报告 Released。TestIncompleteBindingStillBlocksLateDelete、TestReleaseCannotEraseUnreportedPost |
+| 普通修复前对象消失、Claim 列表不可用或部署标识缺失 | 先撤回失效确认，拒绝跨部署收养。TestOrdinaryRepairChecksActualCreateSnapshot、TestClaimListFailureWithdrawsReadableSuccess、TestMissingClaimDeploymentCannotBeReadopted |
+| 绑定回退、旧址再次发布、候选转发丢失或转交 | 复核实际规则，保留合法发布并清理未发布的旧使用者。TestRollbackRetiringIsPublishedAgain、TestCandidateRulesLostBeforePublication、TestTransferUnpublishedCandidate、TestCandidateDuringServiceOutage |
+| 写冲突、端点待核实与 API 故障 | 保留可证实的 Current 和其他协议的更新，移除已删除端口的指标。TestCurrentConditionalWriteConflictPreservesPublication、TestScopedRemovedListenerMayHaveBeenReused、TestOutagePrunesRemovedListenerMetrics |
+| 误删显式保护、普通换址期间丢标和状态丢失 | 恢复原生效代次并核实 CRD 存储。TestMisdeletedProtectionRebuildsOriginalHold、TestClaimSwitchAndTransfer、TestLocalProtectionFlow |
 | 丢失状态、切主、Service 先出队 | 有历史线索或重建标记时不能抢先取得地址。TestServiceBeforeHistoryRecovery |
 | 首次确认遇到误投，或停转发遇到 412、误删与缺标 | 不确认错误端点，原请求不能因覆盖规则恢复成功。TestMisdirectionAtConfirmationAndRepair、TestStopEvidenceAfterETagConflict |
 | 未决写入期间多端口撤销其中一项 | 无法局部裁剪时清空转发。TestPartialShutdownDuringUncertainWrite |

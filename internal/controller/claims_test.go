@@ -235,13 +235,28 @@ func TestClaimSwitchAndTransfer(t *testing.T) {
 	f.steps(5)
 	f.status(true, vipA)
 	c.Spec.VIP = vipB.String()
-	c.Generation++
+	c.Generation += 3 // edits may coalesce before reconciliation
 	if e := f.k.Update(f.ctx, c); e != nil {
 		t.Fatal(e)
 	}
 	c = runClaim(t, f, c, 1)
 	if c.Status.CurrentVIP != vipA.String() || c.Status.CandidateVIP != vipB.String() {
 		t.Fatal(c.Status)
+	}
+	delete(m.marks, vipA)
+	f.restart()
+	c = runClaim(t, f, c, 1)
+	if len(m.marks[vipA]) != 1 || m.marks[vipA][0].UID != string(c.UID) || m.marks[vipA][0].Generation != 1 || len(m.marks[vipB]) != 1 {
+		t.Fatal("lost protection during switch", c.Status)
+	}
+	c.Status = receipt{}
+	if err := f.k.Status().Update(f.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	f.restart()
+	c = runClaim(t, f, c, 2)
+	if c.Status.CurrentVIPGeneration != 1 || c.Status.CandidateVIP != vipB.String() {
+		t.Fatal("lost switch generation", c.Status)
 	}
 	f.steps(6)
 	f.status(true, vipB)

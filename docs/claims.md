@@ -24,6 +24,8 @@
 
 同族普通预留可修改 VIP。先看 observedGeneration，再看 currentVIP、candidateVIP、retiringVIP 和 Service 发布条件。Reserved 只证明申请地址上的保护已落实，切换还需要目标有后端并完成发布。WaitingForCurrentService 表示原合法使用者继续运行。跨部署请在目标部署另建申请，迁移完成再删除旧申请。
 
+部署此版本时先更新共享 CRD。普通 Claim 的可选字段 `status.currentVIPGeneration` 记录 currentVIP 的实际生效代次，换址期间可以小于 observedGeneration。旧址标记缺失时按原代次恢复。若状态与 Incus 都无法证明原代次，控制器报告 Unknown / PreviousVIPUnverified 并阻止接管。请核对原始记录，切勿按当前 generation 减一推算。
+
 确认 Service 退出时，对照 Incus 监听和后端、使用者三项、每份 Claim 的 UID 与生效代次。清理失败时同址积压只计一次。安全解绑后即使有空 LB，原 Service 的清理积压也应清零。保留对象没有业务监听，不能据此认定缺少合格后端，也不能将该地址分配给无资格的 Service。
 
 ## 释放、切主与排障

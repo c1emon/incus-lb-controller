@@ -174,6 +174,17 @@ func (p *reconcilePass) reconcileUnrecorded(ctx context.Context, shutdown bool) 
 			continue
 		}
 		want := p.request[f]
+		// A rollback may have erased the candidate slot. A separately
+		// confirmed Current proves this transferred VIP is not its user.
+		fb := p.b.Families[f]
+		if !shutdown && fb != nil && fb.Current.IsValid() && fb.confirms(p.s, fb.Current) && p.transferred(addr) {
+			if err := p.verifyUnpublished(ctx, addr); err != nil {
+				result = errors.Join(result, err)
+			} else {
+				result = errors.Join(result, p.retire(ctx, f, addr))
+			}
+			continue
+		}
 		// A valid request can adopt an unpublished candidate through the
 		// usual reservation path. Keep it closed until that path succeeds.
 		if p.action(f) == maintainCurrent || p.action(f) == parkFamily || p.request == nil || want.IsValid() && (shutdown || want == addr) {

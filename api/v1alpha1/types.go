@@ -36,15 +36,16 @@ type VIPReservationClaimSpec struct {
 	RequestID         string            `json:"requestID,omitempty"`
 }
 type VIPReservationClaimStatus struct {
-	ObservedGeneration int64       `json:"observedGeneration"`
-	RequestID          string      `json:"requestID,omitempty"`
-	Result             string      `json:"result"`
-	Reason             string      `json:"reason"`
-	Message            string      `json:"message"`
-	LastTransitionTime metav1.Time `json:"lastTransitionTime"`
-	CurrentVIP         string      `json:"currentVIP,omitempty"`
-	CandidateVIP       string      `json:"candidateVIP,omitempty"`
-	RetiringVIP        string      `json:"retiringVIP,omitempty"`
+	ObservedGeneration   int64       `json:"observedGeneration"`
+	RequestID            string      `json:"requestID,omitempty"`
+	Result               string      `json:"result"`
+	Reason               string      `json:"reason"`
+	Message              string      `json:"message"`
+	LastTransitionTime   metav1.Time `json:"lastTransitionTime"`
+	CurrentVIP           string      `json:"currentVIP,omitempty"`
+	CurrentVIPGeneration int64       `json:"currentVIPGeneration,omitempty"`
+	CandidateVIP         string      `json:"candidateVIP,omitempty"`
+	RetiringVIP          string      `json:"retiringVIP,omitempty"`
 }
 type VIPReservationClaim struct {
 	metav1.TypeMeta   `json:",inline"`

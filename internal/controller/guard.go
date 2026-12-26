@@ -86,11 +86,27 @@ func (r *Reconciler) applyService(ctx context.Context, s *core.Service, ip netip
 	if !incus.EqualRules(snap.Rules, retainedRules(s, snap.Rules)) {
 		return errors.Join(errors.New("stale forwarding, recheck before updating"), r.reduce(ctx, snap, s))
 	}
+	// A pending event on an established Current must not reopen that
+	// endpoint or prevent unrelated ports from tracking backend changes.
+	for _, mark := range snap.Claims {
+		if mark.InvalidationPending == "" {
+			continue
+		}
+		c := r.claims.uid(mark.UID)
+		if c == nil || c.Spec.Protocol == "" {
+			return incus.ErrConflict
+		}
+		allowed := s.DeepCopy()
+		allowed.Spec.Ports = slices.DeleteFunc(allowed.Spec.Ports, func(port core.ServicePort) bool {
+			return endpoint(c, string(port.Protocol), strconv.Itoa(int(port.Port)))
+		})
+		rules = retainedRules(allowed, rules)
+	}
 	n := snap.Clone()
 	n.Rules = rules
 	return r.commit(ctx, snap, n, "")
 }
-func (r *Reconciler) checkPublication(ctx context.Context, s *core.Service, records map[core.IPFamily]netip.Addr) error {
+func (r *Reconciler) checkPublication(ctx context.Context, s *core.Service, records map[core.IPFamily]netip.Addr, expected map[core.IPFamily]incus.Rules) error {
 	if r.snapshots == nil {
 		return nil
 	}
@@ -106,6 +122,9 @@ func (r *Reconciler) checkPublication(ctx context.Context, s *core.Service, reco
 		snap, err := r.authorize(ctx, s, ip)
 		if err != nil || snap.Owner != r.serviceOwner(s) {
 			return errors.Join(errors.New("candidate publication disputed"), err, r.closeVIP(ctx, r.serviceOwner(s), ip))
+		}
+		if rules, ok := expected[f]; ok && (!snap.RulesKnown || !incus.EqualRules(snap.Rules, rules)) {
+			return errors.Join(errors.New("candidate forwarding changed before publication"), r.closeVIP(ctx, r.serviceOwner(s), ip))
 		}
 	}
 	return nil
@@ -231,7 +250,7 @@ func (r *Reconciler) forwardingService(ctx context.Context, s *core.Service, b *
 	records, sources := readPublications(s)
 	committed := b != nil && b.Families[f] != nil && b.Families[f].Current == snap.VIP &&
 		(records[f] != snap.VIP || b.Families[f].CurrentVersion == sources[snap.VIP].version)
-	if r.claims == nil && !committed {
+	if (r.incompleteView || r.claims == nil) && !committed {
 		return nil
 	}
 	if !committed && records[f] == snap.VIP {
@@ -352,7 +371,7 @@ func (p *reconcilePass) verifyCandidates(ctx context.Context, s *core.Service, r
 			candidates[f] = ip
 		}
 	}
-	return p.checkPublication(ctx, s, candidates)
+	return p.checkPublication(ctx, s, candidates, p.candidateRules)
 }
 
 // An unbound VIP is never a legitimate forwarding source. Stop first so

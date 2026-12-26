@@ -248,7 +248,7 @@ func (r *Reconciler) authorize(ctx context.Context, s *core.Service, ip netip.Ad
 		}
 		for _, m := range snap.Claims {
 			c := cs.uid(m.UID)
-			if c == nil || m.InvalidationPending != "" || c.Spec.ReleasePolicy == "Explicit" && !matches(c.Spec.ServiceRef, s) {
+			if c == nil || c.Spec.ReleasePolicy == "Explicit" && !matches(c.Spec.ServiceRef, s) {
 				return snap, incus.ErrConflict
 			}
 		}

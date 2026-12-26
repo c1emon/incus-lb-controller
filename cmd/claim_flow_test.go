@@ -132,6 +132,9 @@ func TestLocalProtectionFlow(t *testing.T) {
 		return c.Status.Result == want && c.Status.RequestID == c.Spec.RequestID && c.Status.ObservedGeneration == c.Generation
 	}
 	await("admin Reserved without Service", func() bool { return receipt(reservation, "Reserved") && len(snapshot().Claims) == 1 })
+	if reservation.Status.CurrentVIPGeneration != reservation.Generation {
+		t.Fatal("API did not retain the effective reservation generation")
+	}
 	create := func() *core.Service {
 		s := &core.Service{ObjectMeta: meta.ObjectMeta{Name: "web", Namespace: ns, Annotations: map[string]string{controller.VIP4ClaimAnnotation: "web"}}, Spec: core.ServiceSpec{Type: core.ServiceTypeLoadBalancer, LoadBalancerClass: new(controller.LoadBalancerClass), Ports: []core.ServicePort{{Name: "tcp", Protocol: "TCP", Port: 443}, {Name: "udp", Protocol: "UDP", Port: 443}}}}
 		must(admin.Create(ctx, s))
