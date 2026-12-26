@@ -175,9 +175,12 @@ func (p *reconcilePass) reconcileUnrecorded(ctx context.Context, shutdown bool) 
 		}
 		want := p.request[f]
 		// A rollback may have erased the candidate slot. A separately
-		// confirmed Current proves this transferred VIP is not its user.
+		// confirmed Current identifies the unpublished extra, even if
+		// the referenced reservation has since been deleted.
 		fb := p.b.Families[f]
-		if !shutdown && fb != nil && fb.Current.IsValid() && fb.confirms(p.s, fb.Current) && p.transferred(addr) {
+		_, direct := p.s.Annotations[directKey(f)]
+		revoked := p.transferred(addr) || !direct && p.action(f) == maintainCurrent && p.s.Annotations[directKey(f)+"-claim"] != ""
+		if !shutdown && fb != nil && fb.Current.IsValid() && fb.confirms(p.s, fb.Current) && revoked {
 			if err := p.verifyUnpublished(ctx, addr); err != nil {
 				result = errors.Join(result, err)
 			} else {

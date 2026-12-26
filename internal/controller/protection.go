@@ -116,7 +116,7 @@ func (r *Reconciler) release(ctx context.Context, c *claim) error {
 		}
 	}
 	snap, e := r.safeSnapshot(ctx, ip)
-	if e != nil && !errors.Is(e, incus.ErrConflict) {
+	if e != nil && !(errors.Is(e, incus.ErrConflict) && r.verifiedSuccessor(snap, c)) {
 		return r.unknown(ctx, c, e)
 	}
 	if snap.Unmarked() || snap.Index(string(c.UID)) >= 0 || r.unresolved(ip) {
@@ -224,7 +224,11 @@ func (r *Reconciler) recordStop(ctx context.Context, s incus.Snapshot, n *incus.
 		return nil
 	}
 	services, err := r.services(ctx)
-	for _, c := range r.claims {
+	claims := r.claims
+	if claims == nil && r.stopHints != nil {
+		claims = r.stopHints(s.VIP)
+	}
+	for _, c := range claims {
 		if c.Spec.Intent == "Reserve" && history(c) == previous && address(c.Spec.VIP) == s.VIP && s.Index(string(c.UID)) < 0 {
 			issue := r.stopEvidence(c, s, services, err)
 			if issue == "" {
@@ -247,7 +251,7 @@ func (r *Reconciler) recordStop(ctx context.Context, s incus.Snapshot, n *incus.
 		if m.InvalidationPending == "Confirmed" {
 			continue
 		}
-		c := r.claims.uid(m.UID)
+		c := claims.uid(m.UID)
 		if c == nil {
 			n.Claims[i].InvalidationPending = "Unverified"
 			continue
@@ -348,7 +352,7 @@ func (r *Reconciler) recoverExplicit(ctx context.Context, c *claim) (bool, error
 			if e = r.stopAffected(ctx, c, s, services); e != nil {
 				return true, r.unknown(ctx, c, e)
 			}
-			if i < 0 && !restoreHold && issue == "Confirmed" {
+			if !restoreHold && issue == "Confirmed" && (i < 0 || s.Claims[i].Generation == protectionGeneration(c)) {
 				return true, r.invalid(ctx, c)
 			}
 			return true, nil
@@ -381,8 +385,26 @@ func (r *Reconciler) recoverExplicit(ctx context.Context, c *claim) (bool, error
 		if restoreHold {
 			generation = c.Generation - 1
 		}
-		n.Claims = append(n.Claims, incus.Mark{UID: uid, Generation: generation})
-		return true, r.commit(ctx, s, n, "")
+		mark := incus.Mark{UID: uid, Generation: generation}
+		if !knownInvalid && !restoreHold && s.Exists && s.Owner.UID != "" {
+			// A stop during a Claim outage may have had neither a mark
+			// nor a readable Claim to associate with the lost endpoint.
+			mark.InvalidationPending = "Unverified"
+			for _, port := range s.Rules.Ports {
+				if endpoint(c, port.Protocol, port.ListenPort) {
+					mark.InvalidationPending = ""
+					break
+				}
+			}
+		}
+		n.Claims = append(n.Claims, mark)
+		if err := r.commit(ctx, s, n, ""); err != nil {
+			return true, err
+		}
+		if mark.InvalidationPending != "" {
+			return true, r.unknown(ctx, c, errors.New("missing protection and listener evidence"))
+		}
+		return true, nil
 	}
 	if knownInvalid {
 		return true, r.invalid(ctx, c)

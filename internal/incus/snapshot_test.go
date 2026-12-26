@@ -7,6 +7,21 @@ import (
 	"testing"
 )
 
+func TestForeignSuccessorEvidence(t *testing.T) {
+	c, f, vip, _ := activeLBForRetry(t)
+	f.object.Config[deploymentKey] = "successor"
+	f.object.Config[claimsKey] = `[{"uid":"other","generation":1}]`
+	s, err := c.ReadVIP(t.Context(), "deployment", vip)
+	if !errors.Is(err, ErrConflict) || !s.Exists || s.Owner.DeploymentUID != "successor" || s.Index("other") < 0 || s.tag != "" || s.config != nil {
+		t.Fatal("expected read-only successor evidence")
+	}
+	f.object.Config[claimsKey] = "broken"
+	s, err = c.ReadVIP(t.Context(), "deployment", vip)
+	if !errors.Is(err, ErrConflict) || s.Exists {
+		t.Fatal("accepted incomplete successor evidence")
+	}
+}
+
 func TestConditionalProtection(t *testing.T) {
 	c, f, vip, _ := activeLBForRetry(t)
 	ctx := t.Context()

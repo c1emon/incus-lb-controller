@@ -89,12 +89,18 @@ func validProtectionGeneration(c *claim, generation int64) bool {
 		(c.Spec.Intent != "Release" || generation < c.Generation)
 }
 
+func (r *Reconciler) verifiedSuccessor(s incus.Snapshot, c *claim) bool {
+	return s.Exists && s.VIP == address(c.Spec.VIP) && s.Owner.DeploymentUID != "" &&
+		s.Owner.DeploymentUID != r.DeploymentUID && !s.Unmarked() && s.Index(string(c.UID)) < 0
+}
+
 func (r *Reconciler) drop(ctx context.Context, c *claim, ip netip.Addr) error {
 	if !r.allowedAddress(ip) || r.unresolved(ip) {
 		return errors.New("cleanup address unverified")
 	}
 	s, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
-	if errors.Is(e, incus.ErrConflict) && !refers(c, ip) {
+	if errors.Is(e, incus.ErrConflict) && (!refers(c, ip) ||
+		c.Spec.Intent == "Release" && sameRound(c) && c.Status.Reason == releasing && r.verifiedSuccessor(s, c)) {
 		return nil
 	}
 	if e != nil {

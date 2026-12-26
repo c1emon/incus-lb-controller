@@ -30,7 +30,7 @@ func (m *claimStore) ReadVIP(ctx context.Context, d string, a netip.Addr) (incus
 		o.deploymentUID = d
 	}
 	if o.deploymentUID != d {
-		return incus.Snapshot{}, incus.ErrConflict
+		return incus.Snapshot{Reservation: incus.Reservation{VIP: a, Owner: o.owner()}, Exists: ok, Claims: m.marks[a]}, incus.ErrConflict
 	}
 	return incus.Snapshot{Reservation: incus.Reservation{VIP: a, Owner: o.owner()}, Exists: ok, RulesKnown: ok, Rules: o.rules, Claims: m.marks[a]}, nil
 }
@@ -315,9 +315,9 @@ func TestFirstVerification(t *testing.T) {
 			if e := f.k.Create(f.ctx, c); e != nil {
 				t.Fatal(e)
 			}
-			_, _ = f.r.Reconcile(f.ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: c.Name}})
-			if e := f.k.Get(f.ctx, client.ObjectKey{Name: c.Name}, c); e != nil {
-				t.Fatal(e)
+			c = attemptClaim(t, f, c)
+			if c.Status.Reason == "CheckingRequest" {
+				c = attemptClaim(t, f, c)
 			}
 			if c.Status.Result != expected {
 				t.Fatal(c.Status)

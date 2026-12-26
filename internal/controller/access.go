@@ -215,6 +215,19 @@ func (r *Reconciler) access(ctx context.Context, snap incus.Snapshot, cs claimSe
 	}
 	return nil
 }
+// A historical Current can now be a new, unpublished candidate at the
+// same IP. Without a matching publication it cannot inherit an exemption
+// from a transferred reservation solely because the Service UID matches.
+func (r *Reconciler) permitsPrevious(s *core.Service, snap incus.Snapshot, cs claimSet) bool {
+	for _, m := range snap.Claims {
+		c := cs.uid(m.UID)
+		if c == nil || !r.scope(c) || !matches(c.Spec.ServiceRef, s) {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *Reconciler) authorize(ctx context.Context, s *core.Service, ip netip.Addr) (incus.Snapshot, error) {
 	snap, e := r.safeSnapshot(ctx, ip)
 	if e != nil {
@@ -241,6 +254,9 @@ func (r *Reconciler) authorize(ctx context.Context, s *core.Service, ip netip.Ad
 		return snap, incus.ErrConflict
 	}
 	if snap.Owner == r.serviceOwner(s) && fb.Current == ip {
+		if published := publicationRecords(&live)[f]; published.IsValid() && published != ip && !r.permitsPrevious(&live, snap, cs) {
+			return snap, incus.ErrConflict
+		}
 		for _, c := range cs {
 			if refers(c, ip) && !released(c) && snap.Index(string(c.UID)) < 0 && c.Spec.Intent != "Release" {
 				return snap, errors.New("missing protection on current VIP")

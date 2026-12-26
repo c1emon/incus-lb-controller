@@ -108,6 +108,31 @@ func (r *Reconciler) startClaimWatch(ctx context.Context, m ctrl.Manager, add fu
 	}()
 	return nil
 }
+
+// On LIST failure use the watch only to find names. A direct GET is
+// required even for stop evidence. Never use this partial set to allocate.
+func (r *Reconciler) readStopHints(ctx context.Context, ip netip.Addr, hint *claim) claimSet {
+	set := claimSet{}
+	if hint != nil && address(hint.Spec.VIP) == ip {
+		set[hint.Name] = hint
+	}
+	if r.watch != nil {
+		objects, _ := r.watch.GetIndexer().ByIndex(interestIndex, ip.String())
+		for _, obj := range objects {
+			u, ok := obj.(*unstructured.Unstructured)
+			if !ok || set[u.GetName()] != nil || ctx.Err() != nil {
+				continue
+			}
+			var c claim
+			if err := r.Reader.Get(ctx, client.ObjectKey{Name: u.GetName()}, &c); err == nil &&
+				c.UID != "" && c.UID == u.GetUID() && c.Generation > 0 && address(c.Spec.VIP) == ip && r.scope(&c) {
+				set[c.Name] = &c
+			}
+		}
+	}
+	return set
+}
+
 func (r *Reconciler) listClaims(ctx context.Context) (claimSet, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

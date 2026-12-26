@@ -258,7 +258,10 @@ func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
 		if err != nil {
 			return errors.Join(err, r.report(ctx, c, st, "Unknown", "PreviousVIPUnverified", err.Error()))
 		}
-		st.CurrentVIPGeneration = generation
+		if generation != st.CurrentVIPGeneration {
+			st.CurrentVIPGeneration = generation
+			return r.report(ctx, c, st, "Pending", "Recovered", "recovered previous protection generation")
+		}
 	}
 	snap, e := r.safeSnapshot(ctx, ip)
 	if c.Spec.ReleasePolicy == "OnDelete" {
@@ -297,6 +300,12 @@ func (r *Reconciler) reserve(ctx context.Context, c *claim) error {
 		return r.clearEvent(ctx, c, snap, i)
 	}
 	if i < 0 || snap.Claims[i].Generation != c.Generation {
+		if c.Spec.Intent == "Reserve" && st.Result == "" {
+			// Establish that this request was still pending before the
+			// first Incus write. A lost success receipt is otherwise
+			// indistinguishable from lost invalidation history.
+			return r.report(ctx, c, st, "Pending", "CheckingRequest", "checking first Reserve")
+		}
 		if e = r.fresh(ctx, c); e != nil {
 			return e
 		}
@@ -364,7 +373,9 @@ func (r *Reconciler) protectPrevious(ctx context.Context, c *claim) (int64, erro
 	uid := string(c.UID)
 	if i := snap.Index(uid); i >= 0 {
 		m := snap.Claims[i]
-		if !validProtectionGeneration(c, m.Generation) || g != 0 && g != m.Generation {
+		// A previous authorization change can reach Incus before its
+		// status write. Accept progress, never a rollback or this move.
+		if m.Generation < 1 || m.Generation < g || m.Generation >= c.Generation {
 			return 0, errors.New("inconsistent previous protection generation")
 		}
 		if m.InvalidationPending != "" {

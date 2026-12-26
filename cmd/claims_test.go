@@ -271,6 +271,7 @@ func verifyConsumerDeletion(t *testing.T, lb, consumer client.Client, c *v.VIPRe
 	must(consumer.Create(ctx, c))
 	key := client.ObjectKeyFromObject(c)
 	store.reconcile(t, lb, "first", "192.0.2.0/24", c.Name)
+	store.reconcile(t, lb, "first", "192.0.2.0/24", c.Name)
 	must(consumer.Get(ctx, key, c))
 	if c.Status.Result != "Reserved" || c.Status.ObservedGeneration != c.Generation || c.Status.RequestID != c.Spec.RequestID {
 		t.Fatalf("missing current Reserve receipt: %+v", c.Status)
@@ -322,6 +323,29 @@ func verifyConsumerDeletion(t *testing.T, lb, consumer client.Client, c *v.VIPRe
 	must(consumer.Get(ctx, key, &got))
 	if got.UID == uid || got.UID != replacement.UID || got.DeletionTimestamp != nil || got.Status.Result != "" || got.Spec.RequestID != "next" || len(got.Finalizers) != 1 {
 		t.Fatal("successor affected by delayed delete")
+	}
+	// Unlike the fake client, the API server advances generation on delete.
+	store.reconcile(t, lb, "first", "192.0.2.0/24", got.Name)
+	store.reconcile(t, lb, "first", "192.0.2.0/24", got.Name)
+	must(consumer.Get(ctx, key, &got))
+	ip := netip.MustParseAddr(got.Spec.VIP)
+	if got.Status.Result != "Reserved" || len(store.objects[ip].Claims) != 1 {
+		t.Fatal("replacement was not protected")
+	}
+	originalMark := store.objects[ip].Claims[0]
+	must(consumer.Delete(ctx, &got))
+	store.reconcile(t, lb, "first", "192.0.2.0/24", got.Name)
+	must(consumer.Get(ctx, key, &got))
+	if got.DeletionTimestamp == nil || got.Generation != originalMark.Generation+1 || got.Status.ObservedGeneration != got.Generation {
+		t.Fatal("missing deletion checkpoint", got.Generation, got.Status)
+	}
+	delete(store.objects, ip)
+	for range 3 {
+		store.reconcile(t, lb, "first", "192.0.2.0/24", got.Name)
+	}
+	must(consumer.Get(ctx, key, &got))
+	if got.Status.Result != "Invalidated" || len(store.objects[ip].Claims) != 1 || store.objects[ip].Claims[0] != originalMark {
+		t.Fatal("failed to restore protection after deletion", got.Status)
 	}
 }
 func verifySharedClaimPolicy(t *testing.T, admin, first, second, nat, other client.Client) {

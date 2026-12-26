@@ -8,6 +8,8 @@ import (
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	core "k8s.io/api/core/v1"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/tools/cache"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -24,6 +26,54 @@ func (r failedAPIList) List(ctx context.Context, list client.ObjectList, opts ..
 		return context.DeadlineExceeded
 	}
 	return r.Reader.List(ctx, list, opts...)
+}
+
+func TestServiceFirstWithClaimListUnavailable(t *testing.T) {
+	for _, indexed := range []bool{true, false} {
+		f, m := claimFixture(t)
+		f.steps(5)
+		c := makeClaim(t, f, explicit("missing", f.get()))
+		delete(m.marks, vipA)
+		misroute(t, f, m)
+		f.r.Reader = failedAPIList{f.k, false}
+		if indexed {
+			f.r.watch = cache.NewSharedIndexInformer(nil, &unstructured.Unstructured{}, 0, cache.Indexers{interestIndex: claimKeys})
+			u := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"vip": vipA.String()}}}
+			u.SetName(c.Name)
+			u.SetUID(c.UID)
+			if err := f.r.watch.GetIndexer().Add(u); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := f.step(); err == nil || len(m.lbs[vipA].rules.Ports) != 0 {
+			t.Fatal("missed stop", err)
+		}
+		f.restart()
+		for range 3 {
+			c = attemptClaim(t, f, c)
+		}
+		if indexed && c.Status.Result != "Invalidated" || !indexed && (c.Status.Result != "Unknown" || len(m.marks[vipA]) != 1 || m.marks[vipA][0].InvalidationPending != "Unverified") {
+			t.Fatal("lost stop during outage", indexed, c.Status, m.marks)
+		}
+	}
+}
+
+func TestStopWithoutMarkerAndClaimList(t *testing.T) {
+	f, m := claimFixture(t)
+	f.steps(5)
+	c := makeClaim(t, f, explicit("missing", f.get()))
+	delete(m.marks, vipA)
+	misroute(t, f, m)
+	f.r.Reader = failedAPIList{f.k, false}
+	c = attemptClaim(t, f, c)
+	if len(m.lbs[vipA].rules.Ports) != 0 || len(m.marks[vipA]) != 1 || m.marks[vipA][0].InvalidationPending != "Confirmed" {
+		t.Fatal("missing stop evidence", m.marks[vipA])
+	}
+	f.restart()
+	c = attemptClaim(t, f, c)
+	if c.Status.Result != "Invalidated" {
+		t.Fatal(c.Status)
+	}
 }
 
 func TestStopWithoutMarkerAndServiceList(t *testing.T) {

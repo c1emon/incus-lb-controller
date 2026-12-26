@@ -90,6 +90,13 @@ func (c *Client) ReadVIP(ctx context.Context, deployment string, vip netip.Addr)
 	}
 	o := reservationOwner(obj.Config)
 	if o.DeploymentUID != "" && o.DeploymentUID != deployment {
+		// Allow read-only completion checks against a verified successor.
+		// Never return a writable snapshot (ETag/config) for another owner.
+		if readableIdentity(obj.Config) && obj.Config[familyKey] == family(vip) {
+			s.Exists = true
+			s.Owner = o
+			s.Claims, _ = decodeMarks(obj.Config)
+		}
 		return s, ErrConflict
 	}
 	if !readableIdentity(obj.Config) || obj.Config[familyKey] != family(vip) {

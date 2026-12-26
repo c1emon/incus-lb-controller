@@ -40,6 +40,7 @@ type Reconciler struct {
 	notify                     func(context.Context, []string, client.ObjectKey)
 	claims                     claimSet
 	incompleteView             bool
+	stopHints                  func(netip.Addr) claimSet
 	snapshots                  SnapshotStore
 	disputed                   map[netip.Addr]bool
 	pendingBindings            map[incus.Reservation]string // single worker, until the Service patch succeeds
@@ -68,8 +69,19 @@ func (r *Reconciler) warn(s *corev1.Service, reason, message string) {
 // request from publishing a candidate after an annotation or policy change.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	r, viewErr := r.view(ctx)
+	claimCtx := ctx
+	var hint *claim
 	if viewErr != nil {
 		r.incompleteView = true
+		// A hung Claim API must not monopolize the single worker.
+		var cancel context.CancelFunc
+		claimCtx, cancel = context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		if r.claims == nil {
+			r.stopHints = func(ip netip.Addr) claimSet {
+				return r.readStopHints(claimCtx, ip, hint)
+			}
+		}
 	}
 	var c *claim
 	if req.Namespace == "" && req.Name != "" {
@@ -78,24 +90,26 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			// A failed LIST must not prevent withdrawing a stale receipt.
 			// A single GET cannot establish a complete allocation view.
 			var live claim
-			if err := r.Reader.Get(ctx, req.NamespacedName, &live); err != nil {
+			if err := r.Reader.Get(claimCtx, req.NamespacedName, &live); err != nil {
 				viewErr = errors.Join(viewErr, client.IgnoreNotFound(err))
 			} else if live.UID != "" && live.Generation > 0 && r.scope(&live) {
 				c = &live
+				hint = c
 			}
 		}
 		if c != nil {
-			viewErr = errors.Join(viewErr, r.retryClaimCheckpoint(ctx, c))
+			viewErr = errors.Join(viewErr, r.retryClaimCheckpoint(claimCtx, c))
 		}
 	}
 	if req.Namespace == "" && viewErr != nil {
 		// Inventory failure blocks allocation, but a scoped Claim read can
 		// still revoke a stale success while the Kubernetes API is healthy.
+		stopErr := r.shrink(ctx)
 		if c != nil && sameRound(c) && (c.Status.Result == "Reserved" && c.Spec.Intent != "Release" ||
 			c.Spec.Intent == "Release" && c.Status.Reason == releasing) {
-			viewErr = r.unknown(ctx, c, viewErr)
+			viewErr = r.unknown(claimCtx, c, viewErr)
 		}
-		return ctrl.Result{}, errors.Join(viewErr, r.shrink(ctx))
+		return ctrl.Result{}, errors.Join(viewErr, stopErr)
 	}
 	if req.Namespace == "" && req.Name != "" {
 		return r.reconcileClaim(ctx, req.NamespacedName)

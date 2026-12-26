@@ -6,6 +6,7 @@ import (
 
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	core "k8s.io/api/core/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -37,7 +38,7 @@ func TestInventoryFailureWithdrawsSuccess(t *testing.T) {
 }
 
 func TestTransferUnpublishedCandidate(t *testing.T) {
-	for _, mode := range []string{"reference", "direct", "removed", "rolled-reference", "rolled-direct"} {
+	for _, mode := range []string{"reference", "direct", "removed", "rolled-reference", "rolled-direct", "rolled-deleted"} {
 		t.Run(mode, func(t *testing.T) {
 			f, m := claimFixture(t)
 			successor := f.get()
@@ -53,7 +54,7 @@ func TestTransferUnpublishedCandidate(t *testing.T) {
 			c = makeClaim(t, f, c)
 			f.edit(func(s *core.Service) {
 				s.Spec.ExternalTrafficPolicy = core.ServiceExternalTrafficPolicyLocal
-				if mode == "reference" || mode == "rolled-reference" {
+				if mode == "reference" || mode == "rolled-reference" || mode == "rolled-deleted" {
 					delete(s.Annotations, VIP4Annotation)
 					s.Annotations[VIP4ClaimAnnotation] = c.Name
 				} else {
@@ -64,16 +65,27 @@ func TestTransferUnpublishedCandidate(t *testing.T) {
 			if m.lbs[vipB].uid != string(f.get().UID) || confirmedPublication(f.get(), vipB) {
 				t.Fatal("missing unpublished candidate")
 			}
-			c.Spec.ServiceRef = proposal("new", successor).Spec.ServiceRef
-			c.Generation++
-			if err := f.k.Update(f.ctx, c); err != nil {
-				t.Fatal(err)
+			expectedMarks := 1
+			if mode == "rolled-deleted" {
+				expectedMarks = 0
+				if err := f.k.Delete(f.ctx, c); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.r.Reconcile(f.ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(c)}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				c.Spec.ServiceRef = proposal("new", successor).Spec.ServiceRef
+				c.Generation++
+				if err := f.k.Update(f.ctx, c); err != nil {
+					t.Fatal(err)
+				}
+				c = runClaim(t, f, c, 2)
 			}
-			c = runClaim(t, f, c, 2)
 			if mode == "removed" {
 				f.edit(func(s *core.Service) { delete(s.Annotations, VIP4Annotation) })
 			}
-			if mode == "rolled-reference" || mode == "rolled-direct" {
+			if mode == "rolled-reference" || mode == "rolled-direct" || mode == "rolled-deleted" {
 				f.edit(func(s *core.Service) { s.Annotations[bindingKey] = checkpoint })
 			}
 			if err := f.k.Create(f.ctx, successor); err != nil {
@@ -84,7 +96,7 @@ func TestTransferUnpublishedCandidate(t *testing.T) {
 				_ = f.step()
 			}
 			b, e := f.r.loadBinding(f.get())
-			if e != nil || b == nil || b.Families[core.IPv4Protocol].Current != vipA || b.Families[core.IPv4Protocol].Candidate.IsValid() || m.lbs[vipB].uid != "" || len(m.marks[vipB]) != 1 {
+			if e != nil || b == nil || b.Families[core.IPv4Protocol].Current != vipA || b.Families[core.IPv4Protocol].Candidate.IsValid() || m.lbs[vipB].uid != "" || len(m.marks[vipB]) != expectedMarks {
 				t.Fatal("old candidate retained", e, m.lbs[vipB])
 			}
 			f.req.NamespacedName = client.ObjectKeyFromObject(successor)

@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	core "k8s.io/api/core/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func TestIncompleteBindingStillBlocksLateDelete(t *testing.T) {
@@ -282,5 +285,220 @@ func TestCurrentConditionalWriteConflictPreservesPublication(t *testing.T) {
 	f.steps(2)
 	if len(m.lbs[vipA].rules.Ports) != 0 {
 		t.Fatal("retry did not converge")
+	}
+}
+
+func TestMoveAfterInterruptedAuthorizationUpdate(t *testing.T) {
+	f, m := claimFixture(t)
+	c := makeClaim(t, f, proposal("old", f.get()))
+	f.edit(func(s *core.Service) {
+		delete(s.Annotations, VIP4Annotation)
+		s.Annotations[VIP4ClaimAnnotation] = c.Name
+	})
+	f.steps(5)
+	c.Generation++
+	c.Spec.ServiceRef.UID = ""
+	if err := f.k.Update(f.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	m.after = func() {
+		next := c.DeepCopy()
+		next.Generation++
+		next.Spec.VIP = vipB.String()
+		if err := f.k.Update(f.ctx, next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c = attemptClaim(t, f, c)
+	if c.Generation != 3 || c.Status.CurrentVIPGeneration != 1 || m.marks[vipA][0].Generation != 2 {
+		t.Fatal("missed interrupted update", c.Status)
+	}
+	f.restart()
+	for range 3 {
+		c = attemptClaim(t, f, c)
+	}
+	if c.Status.Result != "Reserved" || c.Status.CurrentVIPGeneration != 2 || c.Status.CandidateVIP != vipB.String() {
+		t.Fatal("lost effective generation", c.Status)
+	}
+	f.steps(6)
+	c = runClaim(t, f, c, 3)
+	if c.Status.CurrentVIP != vipB.String() || c.Status.CurrentVIPGeneration != 3 || len(m.marks[vipA]) != 0 {
+		t.Fatal(c.Status)
+	}
+}
+
+func TestPendingEndpointDoesNotReportSuccess(t *testing.T) {
+	f, m := claimFixture(t)
+	f.steps(5)
+	_ = makeClaim(t, f, explicit("endpoint", f.get()))
+	f.edit(func(s *core.Service) {
+		s.Spec.Ports[0].NodePort++
+		s.Spec.Ports = append(s.Spec.Ports, core.ServicePort{Name: "udp", Protocol: "UDP", Port: 80, NodePort: 31082})
+	})
+	_ = f.step()
+	if len(m.lbs[vipA].rules.Ports) != 1 || m.lbs[vipA].rules.Ports[0].Protocol != "udp" || !hasIngress(f.get(), vipA) || m.marks[vipA][0].InvalidationPending != "Unverified" {
+		t.Fatal("missing UDP or pending TCP", m.lbs[vipA], m.marks[vipA])
+	}
+	for _, cond := range f.get().Status.Conditions {
+		if cond.Type == syncCondition && cond.Status == "False" {
+			return
+		}
+	}
+	t.Fatal("reported sync success with a blocked TCP listener")
+}
+
+func TestFirstReserveStatusConflictAfterCommit(t *testing.T) {
+	f, m := claimFixture(t)
+	f.steps(5)
+	c := explicit("receipt", f.get())
+	if err := f.k.Create(f.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	c = runClaim(t, f, c, 1)
+	if c.Status.Reason != "CheckingRequest" || len(m.marks[vipA]) != 0 {
+		t.Fatal(c.Status)
+	}
+	m.after = func() {
+		other := c.DeepCopy()
+		other.Labels = map[string]string{"label": "new"}
+		if e := f.k.Update(f.ctx, other); e != nil {
+			t.Fatal(e)
+		}
+	}
+	c = attemptClaim(t, f, c)
+	if c.Status.Result != "Pending" || len(m.marks[vipA]) != 1 {
+		t.Fatal("missed conflict", c.Status)
+	}
+	f.restart()
+	c = runClaim(t, f, c, 1)
+	if c.Status.Result != "Reserved" {
+		t.Fatal(c.Status)
+	}
+}
+
+func TestReleaseReceiptAfterForeignSuccession(t *testing.T) {
+	for _, residual := range []bool{false, true} {
+		f, m := claimFixture(t)
+		c := explicit("hold", f.get())
+		c.Spec.RequireAllocated = false
+		c.Spec.ServiceRef = nil
+		c.Spec.Protocol = ""
+		c.Spec.ServicePort = 0
+		f.request(vipC)
+		c = makeClaim(t, f, c)
+		if c.Status.Result != "Reserved" {
+			t.Fatal(c.Status)
+		}
+		c.Generation++
+		c.Spec.RequestID = "release"
+		c.Spec.Intent = "Release"
+		if err := f.k.Update(f.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		c = runClaim(t, f, c, 1)
+		f.r.Client = cleanupStatusConflict{f.k}
+		c = attemptClaim(t, f, c)
+		if _, ok := m.lbs[vipA]; ok || c.Status.Reason != releasing {
+			t.Fatal("missed released object", c.Status)
+		}
+		m.lbs[vipA] = storedLB{deploymentUID: "successor", namespace: "apps", name: "new", uid: "other"}
+		if residual {
+			m.marks[vipA] = []incus.Mark{{UID: string(c.UID), Generation: 1}}
+		}
+		f.restart()
+		c = attemptClaim(t, f, c)
+		if released(c) == residual || m.lbs[vipA].uid != "other" || residual && len(m.marks[vipA]) != 1 {
+			t.Fatal("unsafe successor handling", c.Status)
+		}
+	}
+}
+
+func TestClaimDetectsMisrouteWithoutWaitingForResync(t *testing.T) {
+	f, m := claimFixture(t)
+	f.steps(5)
+	c := makeClaim(t, f, explicit("hold", f.get()))
+	misroute(t, f, m)
+	notified := false
+	f.r.notify = func(_ context.Context, keys []string, _ client.ObjectKey) {
+		notified = len(keys) == 1 && keys[0] == vipA.String()
+	}
+	c = attemptClaim(t, f, c)
+	if !notified || c.Status.Result != "Invalidated" || len(m.lbs[vipA].rules.Ports) > 0 {
+		t.Fatal("delayed misroute report", c.Status)
+	}
+}
+
+type hangingClaimGet struct{ failedAPIList }
+
+func (r hangingClaimGet) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*claim); ok {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+func TestClaimTimeoutDoesNotCancelShutdown(t *testing.T) {
+	f, m := claimFixture(t)
+	f.steps(5)
+	c := makeClaim(t, f, explicit("hold", f.get()))
+	if e := f.k.Delete(f.ctx, f.get()); e != nil {
+		t.Fatal(e)
+	}
+	f.r.Reader = hangingClaimGet{failedAPIList{f.k, false}}
+	ctx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
+	defer cancel()
+	_, err := f.r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(c)})
+	if err == nil || ctx.Err() != nil || len(m.lbs[vipA].rules.Ports) != 0 || m.lbs[vipA].uid == "" {
+		t.Fatal("cleanup blocked by Claim API", err)
+	}
+}
+
+func TestRolledBackCurrentCannotReopenTransferredCandidate(t *testing.T) {
+	f, m := claimFixture(t)
+	f.steps(5)
+	old := f.get().Annotations[bindingKey]
+	x := proposal("source", f.get())
+	x.Spec.VIP = vipB.String()
+	x = makeClaim(t, f, x)
+	f.edit(func(s *core.Service) {
+		delete(s.Annotations, VIP4Annotation)
+		s.Annotations[VIP4ClaimAnnotation] = x.Name
+	})
+	f.steps(6)
+	if err := f.k.Delete(f.ctx, x); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.r.Reconcile(f.ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(x)}); err != nil {
+		t.Fatal(err)
+	}
+	y := makeClaim(t, f, proposal("destination", f.get()))
+	f.edit(func(s *core.Service) {
+		s.Annotations[VIP4ClaimAnnotation] = y.Name
+		s.Spec.ExternalTrafficPolicy = core.ServiceExternalTrafficPolicyLocal
+	})
+	f.steps(4)
+	if !confirmedPublication(f.get(), vipB) || m.lbs[vipA].uid == "" || len(m.lbs[vipA].rules.Ports) != 0 {
+		t.Fatal("candidate fixture")
+	}
+	y.Spec.ServiceRef.UID = "other"
+	y.Generation++
+	if err := f.k.Update(f.ctx, y); err != nil {
+		t.Fatal(err)
+	}
+	y = runClaim(t, f, y, 2)
+	if y.Status.Reason != "WaitingForCurrentService" {
+		t.Fatal(y.Status)
+	}
+	f.edit(func(s *core.Service) {
+		s.Annotations[bindingKey] = old
+		s.Spec.ExternalTrafficPolicy = core.ServiceExternalTrafficPolicyCluster
+	})
+	f.restart()
+	for range 4 {
+		_ = f.step()
+		if len(m.lbs[vipA].rules.Ports) != 0 {
+			t.Fatal("reopened a transferred candidate")
+		}
 	}
 }

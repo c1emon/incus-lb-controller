@@ -88,6 +88,7 @@ func (r *Reconciler) applyService(ctx context.Context, s *core.Service, ip netip
 	}
 	// A pending event on an established Current must not reopen that
 	// endpoint or prevent unrelated ports from tracking backend changes.
+	requestedPorts := len(rules.Ports)
 	for _, mark := range snap.Claims {
 		if mark.InvalidationPending == "" {
 			continue
@@ -104,7 +105,13 @@ func (r *Reconciler) applyService(ctx context.Context, s *core.Service, ip netip
 	}
 	n := snap.Clone()
 	n.Rules = rules
-	return r.commit(ctx, snap, n, "")
+	if err := r.commit(ctx, snap, n, ""); err != nil {
+		return err
+	}
+	if len(rules.Ports) != requestedPorts {
+		return errors.New("listener blocked by pending protection event")
+	}
+	return nil
 }
 func (r *Reconciler) checkPublication(ctx context.Context, s *core.Service, records map[core.IPFamily]netip.Addr, expected map[core.IPFamily]incus.Rules) error {
 	if r.snapshots == nil {
@@ -190,6 +197,11 @@ func (r *Reconciler) reduce(ctx context.Context, snap incus.Snapshot, s *core.Se
 	n.Rules = keep
 	direct := r.recordStop(ctx, snap, &n)
 	err := r.commit(ctx, snap, n, "")
+	if err == nil && r.notify != nil && slices.ContainsFunc(n.Claims, func(m incus.Mark) bool {
+		return m.InvalidationPending != ""
+	}) {
+		r.notify(ctx, []string{snap.VIP.String()}, client.ObjectKey{})
+	}
 	for _, c := range direct {
 		err = errors.Join(err, r.invalid(ctx, c))
 	}
@@ -250,6 +262,9 @@ func (r *Reconciler) forwardingService(ctx context.Context, s *core.Service, b *
 	records, sources := readPublications(s)
 	committed := b != nil && b.Families[f] != nil && b.Families[f].Current == snap.VIP &&
 		(records[f] != snap.VIP || b.Families[f].CurrentVersion == sources[snap.VIP].version)
+	if committed && records[f].IsValid() && records[f] != snap.VIP && !r.permitsPrevious(s, snap, r.claims) {
+		return nil
+	}
 	if (r.incompleteView || r.claims == nil) && !committed {
 		return nil
 	}

@@ -21,6 +21,9 @@
 
 | 故障顺序 | 断言及本地用例 |
 | --- | --- |
+| 同址授权落标后立即换址、旧绑定回滚后候选撤权 | 恢复已核实的中间代次，拒绝给未发布的旧地址重新开放转发。TestMoveAfterInterruptedAuthorizationUpdate、TestRolledBackCurrentCannotReopenTransferredCandidate |
+| 首轮成功回执冲突、释放后另一部署先接管 | 切主后重核首次条件，后继归属和标记均可核实时只补释放回执。TestFirstReserveStatusConflictAfterCommit、TestReleaseReceiptAfterForeignSuccession、TestForeignSuccessorEvidence |
+| Claim 列表失败、单查超时、丢标或误投 | 分别验证 Service、Claim 先出队时的停转发、归因、回执和同步条件。TestStopWithoutMarkerAndClaimList、TestServiceFirstWithClaimListUnavailable、TestClaimTimeoutDoesNotCancelShutdown、TestClaimDetectsMisrouteWithoutWaitingForResync、TestPendingEndpointDoesNotReportSuccess |
 | 绑定残缺、未决 POST 后回执失败并立即释放 | 保留跨主争议，不能提前接管或报告 Released。TestIncompleteBindingStillBlocksLateDelete、TestReleaseCannotEraseUnreportedPost |
 | 普通修复前对象消失、Claim 列表不可用或部署标识缺失 | 先撤回失效确认，拒绝跨部署收养。TestOrdinaryRepairChecksActualCreateSnapshot、TestClaimListFailureWithdrawsReadableSuccess、TestMissingClaimDeploymentCannotBeReadopted |
 | 绑定回退、旧址再次发布、候选转发丢失或转交 | 复核实际规则，保留合法发布并清理未发布的旧使用者。TestRollbackRetiringIsPublishedAgain、TestCandidateRulesLostBeforePublication、TestTransferUnpublishedCandidate、TestCandidateDuringServiceOutage |
