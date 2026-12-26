@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -71,15 +72,7 @@ func TestLocalProtectionFlow(t *testing.T) {
 	state := &sharedLB{objects: map[netip.Addr]replicaObject{}, creates: map[netip.Addr]int{}}
 	store := watchLB{replicaLB: replicaLB{state: state, replica: 1}, marks: map[netip.Addr][]incus.Mark{}}
 	vip := netip.MustParseAddr("192.0.2.40")
-	var initial types.UID
-	store.onBind = func(ctx context.Context, next incus.Snapshot) {
-		if initial == "" {
-			initial = types.UID(next.Owner.UID)
-			return
-		}
-		if string(initial) == next.Owner.UID {
-			return
-		}
+	checkHandoff := func(ctx context.Context) {
 		for i := range 2 {
 			var c v.VIPReservationClaim
 			err := admin.Get(ctx, client.ObjectKey{Name: fmt.Sprintf("ext-nat-flow-%d", i)}, &c)
@@ -88,16 +81,37 @@ func TestLocalProtectionFlow(t *testing.T) {
 			}
 		}
 	}
-	opts := managerOptions([]string{ns}, system, "0")
-	opts.HealthProbeBindAddress = "0"
-	opts.Controller.SkipNameValidation = new(true)
-	mgr, e := ctrl.NewManager(controllerCredentials(cfg), opts)
-	must(e)
-	r := controller.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), DeploymentUID: dep, Endpoint: "https://incus.example", Project: "p", Network: "n", Allowed: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}, WatchNamespaces: []string{ns}, Store: store, DriftInterval: time.Hour}
-	must(r.SetupWithManager(mgr))
-	done := make(chan error, 1)
-	go func() { done <- mgr.Start(ctx) }()
-	defer func() { cancel(); must(<-done) }()
+	start := func(id int) (func(), <-chan struct{}) {
+		peer := watchLB{replicaLB: replicaLB{state: state, replica: id}, marks: store.marks}
+		var initial string
+		peer.onBind = func(ctx context.Context, next incus.Snapshot) {
+			if id == 1 {
+				if initial == "" {
+					initial = next.Owner.UID
+				}
+				if initial == next.Owner.UID {
+					return
+				}
+			}
+			checkHandoff(ctx)
+		}
+		opts := managerOptions([]string{ns}, system, "0")
+		opts.LeaseDuration = new(5 * time.Second)
+		opts.RenewDeadline = new(3 * time.Second)
+		opts.RetryPeriod = new(time.Second)
+		opts.HealthProbeBindAddress = "0"
+		opts.Controller.SkipNameValidation = new(true)
+		mgr, e := ctrl.NewManager(controllerCredentials(cfg), opts)
+		must(e)
+		r := controller.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), DeploymentUID: dep, Endpoint: "https://incus.example", Project: "p", Network: "n", Allowed: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}, WatchNamespaces: []string{ns}, Store: peer, DriftInterval: time.Hour}
+		must(r.SetupWithManager(mgr))
+		mctx, stop := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		go func() { done <- mgr.Start(mctx) }()
+		return sync.OnceFunc(func() { stop(); must(<-done) }), mgr.Elected()
+	}
+	stopFirst, _ := start(1)
+	defer stopFirst()
 	snapshot := func() incus.Snapshot { x, e := store.ReadVIP(ctx, dep, vip); must(e); return x }
 	await := func(what string, ok func() bool) {
 		t.Helper()
@@ -156,6 +170,23 @@ func TestLocalProtectionFlow(t *testing.T) {
 		must(nat.Update(ctx, c))
 		await(c.Spec.Protocol+" Released", func() bool { return receipt(c, "Released") })
 		if i == 0 {
+			// A fresh manager must rediscover the outstanding UDP hold,
+			// including the blocked replacement with the same Service name.
+			stopSecond, elected := start(2)
+			defer stopSecond()
+			stopFirst()
+			must(admin.Get(ctx, client.ObjectKeyFromObject(b), b))
+			b.Status.Conditions = nil
+			must(admin.Status().Update(ctx, b))
+			select {
+			case <-elected:
+			case <-time.After(20 * time.Second):
+				t.Fatal("standby did not acquire Lease")
+			}
+			await("new leader reconciled B while UDP is protected", func() bool {
+				must(admin.Get(ctx, client.ObjectKeyFromObject(b), b))
+				return len(b.Status.Conditions) > 0 && len(b.Status.LoadBalancer.Ingress) == 0
+			})
 			if x := snapshot(); len(x.Claims) != 2 || x.Index(string(reservation.UID)) < 0 || x.Index(string(protections[1].UID)) < 0 || x.Owner.UID != "" || !incus.EqualRules(x.Rules, incus.Rules{}) {
 				t.Fatal("premature takeover")
 			}
