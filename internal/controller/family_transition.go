@@ -50,7 +50,6 @@ func (fb *familyBinding) retired(addr, want netip.Addr, s *corev1.Service) {
 		return
 	}
 	fb.Candidate = netip.Addr{}
-	fb.CandidateSource = ""
 	fb.PreexistingIngress = false
 	if !fb.Current.IsValid() {
 		fb.reserve(s, want)

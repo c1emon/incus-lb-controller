@@ -106,7 +106,7 @@ func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result,
 
 	ok := p.requestErr == nil && len(p.request) == len(s.Spec.IPFamilies) && len(p.request) > 0
 	for f, want := range p.request {
-		ok = ok && p.published[f] == want && (!p.frozen[f] || hasIngress(s, want))
+		ok = ok && p.published[f] == want && !p.maintainCurrent[f] && (!p.frozen[f] || hasIngress(s, want))
 	}
 	records := make(map[corev1.IPFamily]netip.Addr)
 	for _, f := range order {
@@ -116,7 +116,18 @@ func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result,
 			records[f] = p.acknowledged[f]
 		}
 	}
-	setRequestCondition(s, order, records, ok)
+	old, sources := readPublications(s)
+	if sources == nil {
+		sources = make(map[netip.Addr]string)
+	}
+	for f, ip := range records {
+		if ip.IsValid() && ip != old[f] && p.published[f] == ip && p.request[f] == ip && !p.frozen[f] {
+			if c := p.claims[s.Annotations[directKey(f)+"-claim"]]; c != nil {
+				sources[ip] = string(c.UID)
+			}
+		}
+	}
+	writePublications(s, order, records, sources, ok)
 	statusChanged := !apiequality.Semantic.DeepEqual(before, &s.Status)
 	if statusChanged {
 		if e := p.verifyCandidates(ctx, s, records); e != nil {

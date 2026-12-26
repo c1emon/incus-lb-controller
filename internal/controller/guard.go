@@ -281,17 +281,27 @@ func (r *Reconciler) verifyRecovered(ctx context.Context, s *core.Service, ip ne
 		return nil
 	}
 	snap, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
-	if e == nil && (!snap.Exists || snap.Owner != r.serviceOwner(s)) {
+	if r.unresolved(ip) {
+		return incus.ErrUncertain
+	}
+	// A definitive loss belongs to the normal withdrawal path. Never
+	// close a foreign listener or keep advertising it as ours.
+	if errors.Is(e, incus.ErrConflict) || e == nil && (!snap.Exists || snap.Owner.UID != "" && snap.Owner != r.serviceOwner(s)) {
+		return nil
+	}
+	if e == nil && snap.Owner != r.serviceOwner(s) {
 		return incus.ErrConflict
 	}
 	if e != nil {
 		return e
 	}
 	if e = r.checkRecovered(ctx, s, snap); e != nil {
-		return errors.Join(e, r.closeVIP(ctx, r.serviceOwner(s), ip))
+		return errors.Join(errDisputedPublication, e, r.closeVIP(ctx, r.serviceOwner(s), ip))
 	}
 	return nil
 }
+
+var errDisputedPublication = errors.New("published candidate authorization disputed")
 
 func (r *Reconciler) checkRecovered(ctx context.Context, s *core.Service, snap incus.Snapshot) error {
 	cs, err := r.listClaims(ctx)
@@ -299,28 +309,10 @@ func (r *Reconciler) checkRecovered(ctx context.Context, s *core.Service, snap i
 		return err
 	}
 	ip := snap.VIP
-	f := addressFamily(ip)
-	source := ""
-	if b, _ := r.loadBinding(s); b != nil {
-		if fb := b.Families[f]; fb != nil && fb.Candidate == ip {
-			source = fb.CandidateSource
-		}
-	}
-	// A committed direct publication survives a later edit. A Claim
-	// source must still be present under its original identity.
-	if source == "" {
-		req, _ := cs.forScope(r).resolve(s, r.Allowed)
-		if req[f] != ip {
-			return incus.ErrConflict
-		}
-		if c := cs[s.Annotations[directKey(f)+"-claim"]]; c != nil {
-			source = "claim:" + string(c.UID)
-		}
-	}
-	if source != "" && source != "direct" {
-		uid, ok := strings.CutPrefix(source, "claim:")
+	_, sources := readPublications(s)
+	if uid := sources[ip]; uid != "" {
 		c := cs.uid(uid)
-		if !ok || c == nil || snap.Index(uid) < 0 || !matches(c.Spec.ServiceRef, s) {
+		if c == nil || snap.Index(uid) < 0 || !matches(c.Spec.ServiceRef, s) {
 			return incus.ErrConflict
 		}
 	}

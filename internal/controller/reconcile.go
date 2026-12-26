@@ -225,6 +225,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 	}
 	run := newReconcilePass(r, store, s, b)
 	run.serviceInput = input
+	run.maintainCurrent = recovery.maintainCurrent
 	for _, addr := range recovery.lostPublications {
 		run.tracked[addr] = true
 		run.forgetPublication(addressFamily(addr), addr)
@@ -249,7 +250,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (c
 					familyErr = errors.Join(familyErr, run.cleanupRemovedFamily(ctx, f, inventoryErr == nil))
 					continue
 				}
-				if !recovery.frozen[f] && (requested[f].IsValid() || b.Families[f] != nil) {
+				if recovery.maintainCurrent[f] || !recovery.frozen[f] && (requested[f].IsValid() || b.Families[f] != nil) {
 					advanceHealthy = true
 				}
 			}
@@ -343,6 +344,7 @@ type reconcilePass struct {
 	lostPublications          []netip.Addr
 	inputReason, inputMessage string
 	frozen                    map[corev1.IPFamily]bool
+	maintainCurrent           map[corev1.IPFamily]bool
 	blockCandidate            map[corev1.IPFamily]bool
 }
 

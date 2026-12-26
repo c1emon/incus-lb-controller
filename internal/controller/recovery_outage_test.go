@@ -179,35 +179,58 @@ func TestExitCountDuringClaimOutage(t *testing.T) {
 }
 
 func TestRecreatedClaimCannotAcknowledgeOldPublication(t *testing.T) {
-	f, m := claimFixture(t)
-	f.steps(5)
-	c := proposal("source", f.get())
-	c.Spec.VIP = vipB.String()
-	c = makeClaim(t, f, c)
-	f.edit(func(s *core.Service) {
-		delete(s.Annotations, VIP4Annotation)
-		s.Annotations[VIP4ClaimAnnotation] = c.Name
-	})
-	f.steps(2)
-	if !confirmedPublication(f.get(), vipB) {
-		t.Fatal("publication fixture")
-	}
-	if err := f.k.Delete(f.ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.r.Reconcile(f.ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: c.Name}}); err != nil {
-		t.Fatal(err)
-	}
-	c = proposal("source", f.get())
-	c.UID = "recreated"
-	c.Spec.VIP = vipB.String()
-	c = makeClaim(t, f, c)
-	if c.Status.Result != "Reserved" {
-		t.Fatal(c.Status)
-	}
-	f.restart()
-	if f.step() == nil || len(m.lbs[vipB].rules.Ports) > 0 || len(m.lbs[vipA].rules.Ports) == 0 {
-		t.Fatal("promoted with a different claim UID")
+	for _, rollback := range []string{"intact", "previous", "lost"} {
+		t.Run(rollback, func(t *testing.T) {
+			f, m := claimFixture(t)
+			f.steps(5)
+			checkpoint := f.get().Annotations[bindingKey]
+			c := proposal("source", f.get())
+			c.Spec.VIP = vipB.String()
+			c = makeClaim(t, f, c)
+			f.edit(func(s *core.Service) {
+				delete(s.Annotations, VIP4Annotation)
+				s.Annotations[VIP4ClaimAnnotation] = c.Name
+			})
+			f.steps(2)
+			if !confirmedPublication(f.get(), vipB) {
+				t.Fatal("publication fixture")
+			}
+			if err := f.k.Delete(f.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.r.Reconcile(f.ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: c.Name}}); err != nil {
+				t.Fatal(err)
+			}
+			c = proposal("source", f.get())
+			c.UID = "recreated"
+			c.Spec.VIP = vipB.String()
+			c = makeClaim(t, f, c)
+			if c.Status.Result != "Reserved" {
+				t.Fatal(c.Status)
+			}
+			f.edit(func(s *core.Service) {
+				switch rollback {
+				case "previous":
+					s.Annotations[bindingKey] = checkpoint
+				case "lost":
+					delete(s.Annotations, bindingKey)
+					s.Finalizers = nil
+				}
+			})
+			f.restart()
+			if f.step() == nil || len(m.lbs[vipB].rules.Ports) > 0 || len(m.lbs[vipA].rules.Ports) == 0 {
+				t.Fatal("promoted with a different claim UID")
+			}
+			if rollback != "lost" {
+				f.edit(func(s *core.Service) { s.Spec.Ports[0].NodePort++ })
+				for range 3 {
+					_ = f.step()
+				}
+				if rules := m.lbs[vipA].rules; len(rules.Backends) != 1 || rules.Backends[0].TargetPort != "31081" || len(m.lbs[vipB].rules.Ports) > 0 {
+					t.Fatal("dispute blocked maintenance of current", rules)
+				}
+			}
+		})
 	}
 }
 
@@ -248,6 +271,78 @@ func TestOwnerlessExitMustStopBeforeFinalizing(t *testing.T) {
 		c = attemptClaim(t, f, c)
 		if c.Status.Result != result {
 			t.Fatal(c.Status)
+		}
+	}
+}
+
+func TestRepeatedClaimMoveAfterPublication(t *testing.T) {
+	for _, claimFirst := range []bool{true, false} {
+		f, m := claimFixture(t)
+		c := makeClaim(t, f, proposal("move", f.get()))
+		f.edit(func(s *core.Service) {
+			delete(s.Annotations, VIP4Annotation)
+			s.Annotations[VIP4ClaimAnnotation] = c.Name
+		})
+		f.steps(5)
+		c.Spec.VIP = vipB.String()
+		c.Generation++
+		if err := f.k.Update(f.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		c = runClaim(t, f, c, 1)
+		f.steps(2)
+		f.status(true, vipB)
+		c.Spec.VIP = vipC.String()
+		c.Generation++
+		if err := f.k.Update(f.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		f.restart()
+		if claimFirst {
+			c = attemptClaim(t, f, c)
+		}
+		if len(m.lbs[vipB].rules.Ports) == 0 {
+			t.Fatal("Claim closed committed B")
+		}
+		f.steps(1)
+		if len(m.lbs[vipB].rules.Ports) == 0 {
+			t.Fatal("Service closed committed B")
+		}
+		for range 12 {
+			c = attemptClaim(t, f, c)
+			_ = f.step()
+		}
+		f.status(true, vipC)
+		if c.Status.CurrentVIP != vipC.String() || len(m.lbs) != 1 {
+			t.Fatal("stalled switch", c.Status)
+		}
+	}
+}
+
+func TestLostCandidateWithSnapshotRecovery(t *testing.T) {
+	for _, mode := range []string{"absent", "foreign", "different-user"} {
+		f, m := claimFixture(t)
+		f.steps(5)
+		f.request(vipB)
+		f.steps(2)
+		f.status(true, vipB)
+		f.request(vipC)
+		o := m.lbs[vipB]
+		o.uid = "another"
+		if mode == "foreign" {
+			o.deploymentUID = "other"
+		}
+		m.lbs[vipB] = o
+		if mode == "absent" {
+			delete(m.lbs, vipB)
+		}
+		f.restart()
+		for range 10 {
+			_ = f.step()
+		}
+		f.status(true, vipC)
+		if mode != "absent" && (m.lbs[vipB].uid != "another" || len(m.lbs[vipB].rules.Ports) == 0) {
+			t.Fatal("changed new owner")
 		}
 	}
 }

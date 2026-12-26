@@ -242,7 +242,7 @@ func (r *Reconciler) priorDestination(ctx context.Context, ip netip.Addr) (bool,
 			return true, nil
 		}
 		if confirmedPublication(&svc, ip) {
-			return false, errors.Join(errors.New("unresolved publication"), r.reduce(ctx, snap, nil))
+			return false, errors.Join(errors.New("awaiting Service publication checkpoint"), r.verifyRecovered(ctx, &svc, ip))
 		}
 	}
 	return false, r.detach(ctx, snap.Reservation)

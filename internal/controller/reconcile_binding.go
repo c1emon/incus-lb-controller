@@ -34,10 +34,7 @@ type binding struct {
 type familyBinding struct {
 	Current   netip.Addr `json:"current"`
 	Candidate netip.Addr `json:"candidate,omitzero"`
-	// Remember the source checked before publication. An annotation can
-	// change again before the next leader rotates this slot.
-	CandidateSource string     `json:"candidateSource,omitempty"`
-	Retiring        netip.Addr `json:"retiring,omitzero"`
+	Retiring  netip.Addr `json:"retiring,omitzero"`
 	// A status entry already present at reservation time cannot acknowledge
 	// this candidate until an owned listener has been successfully reconciled.
 	PreexistingIngress bool `json:"preexistingIngress,omitempty"`
@@ -46,13 +43,11 @@ type familyBinding struct {
 
 func (fb *familyBinding) reserve(s *corev1.Service, addr netip.Addr) {
 	fb.Candidate = addr
-	fb.CandidateSource = ""
 	fb.PreexistingIngress = hasIngress(s, addr)
 }
 
 func (fb *familyBinding) promoteCandidate() {
 	fb.Retiring, fb.Current, fb.Candidate = fb.Current, fb.Candidate, netip.Addr{}
-	fb.CandidateSource = ""
 	fb.PreexistingIngress = false
 }
 

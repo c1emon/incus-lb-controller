@@ -28,6 +28,8 @@
 
 ## 释放、切主与排障
 
+通过 Claim 发布地址时，Service 的 `IPRequestSatisfied` 对应地址行包含 `via Claim UID` 和当时的 Claim UID，与 ingress 同次提交。绑定丢失或回退后，同名新 Claim 不能证明原授权。若候选发布有争议，检查该 UID、Incus 保留条目和实际 Service 使用者。控制器暂停交接并继续维护仍能单独核实的旧入口。
+
 外部账号按 Claim UID、完整目标、intent、requestID 和当前 generation 核验状态。删除中的 Reserve 停止新增使用。即使删除改变代次，保护标记仍是原生效代次。Release 使用新 ID，确认前不撤销、不换 ID。Pending / ReleaseInProgress 表示已持久化本轮进度。Unknown 可能仍保留该进度。只有匹配的 Released 允许消费者用 UID 和 resourceVersion 前置条件移除自身 Finalizer，再按最新版本删除原 UID。中断后也要扫描已无标记的待删对象。
 
 - Claim API 不可用时先恢复 CRD、权限和 ListWatch。用 Service、绑定和 Incus 单址回读确认已移除的端口不再转发。等待全局读取恢复再确认解绑。不要靠移除 Finalizer 消除告警。

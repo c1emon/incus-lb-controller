@@ -55,12 +55,6 @@ func (p *reconcilePass) prepareFamilies() {
 			p.b.Families[f] = fb
 		}
 		*fb = fb.checkpoint(p.s, records[f], want)
-		if p.snapshots != nil && want.IsValid() && fb.Candidate == want {
-			fb.CandidateSource = "direct"
-			if c := p.claims[p.s.Annotations[directKey(f)+"-claim"]]; c != nil {
-				fb.CandidateSource = "claim:" + string(c.UID)
-			}
-		}
 	}
 }
 
@@ -112,6 +106,16 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 		want := p.candidateTarget(f)
 		action := p.action(f)
 		removed := action == releaseFamily
+		// Freeze the handoff only. Never create or publish a replacement
+		// here, but keep an independently authorized Current up to date.
+		if p.maintainCurrent[f] && (action == reconcileFamily || action == maintainCurrent) {
+			if readErr != nil {
+				result = errors.Join(result, readErr)
+			} else {
+				result = errors.Join(result, p.ensure(ctx, f, fb.Current, rulesByFamily[f], false))
+			}
+			continue
+		}
 		// Recovery has already stopped removed families using every available hint.
 		if p.frozen[f] || publishedOnly && removed || action == parkFamily {
 			continue

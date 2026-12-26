@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"maps"
 	"net/netip"
 	"slices"
 
@@ -11,7 +12,7 @@ import (
 
 // Invalid VIP declarations can leave an existing listener serving traffic.
 func listenerFamilies(s *corev1.Service, requested map[corev1.IPFamily]netip.Addr, b *binding) map[corev1.IPFamily]netip.Addr {
-	if requested != nil {
+	if requested != nil && b == nil {
 		return requested
 	}
 	if b == nil {
@@ -24,8 +25,9 @@ func listenerFamilies(s *corev1.Service, requested map[corev1.IPFamily]netip.Add
 		return records
 	}
 	families := make(map[corev1.IPFamily]netip.Addr)
+	maps.Copy(families, requested)
 	for f, fb := range b.Families {
-		if removedFromSpec(s, f) {
+		if removedFromSpec(s, f) || families[f].IsValid() {
 			continue
 		}
 		if fb.Current.IsValid() {

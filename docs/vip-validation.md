@@ -1,6 +1,6 @@
 # VIP 保留验收与跨仓交接
 
-本地验收日期为 2026-12-26。使用本仓实现、隔离的 Kubernetes 1.37 API Server 和 etcd。Incus HTTP 及内存替身不提供真实 OVN 转发。下列两项现场验收均未执行。
+本地验收日期为 2026-12-26 至 2026-12-27。使用本仓实现、隔离的 Kubernetes 1.37 API Server 和 etcd。Incus HTTP 及内存替身不提供真实 OVN 转发。下列两项现场验收均未执行。
 
 ## 本地结果与证据
 
@@ -32,7 +32,9 @@
 | 失效后换请求、原使用者丢失、同址多份释放 | 先保留原互斥，再核实新申请。各份释放互不吞掉失效证据。TestRenewalKeepsExclusionUntilRelease、TestOwnerLossWithMarkerBlocksTransfer、TestMismatchedOwnerInvalidatesEvenWhenIdle、TestReleasePendingSiblings |
 | 普通 Claim 换址或槽位外删除时补写失败 | 按最初的地址与操作补写。TestClaimCheckpointSurvivesAddressChange、TestExtraClaimDeleteRetriesCheckpoint |
 | 缺标与 Service 列表故障叠加、单栈复用双栈旧端口 | 不丢失停转发证据，按族归因。TestStopWithoutMarkerAndServiceList、TestNodePortReuseRequiresSameFamily |
-| 候选发布与再次改址、同名 Claim 重建或 API 中断交错 | 在绑定中保存候选来源，恢复时核实原 Claim UID 与同址责任。TestNewRequestAfterDirectPublication、TestRecreatedClaimCannotAcknowledgeOldPublication、TestCandidateDuringClaimOutage |
+| 候选发布与再次改址、同名 Claim 重建或 API 中断交错 | 在发布记录中保存原 Claim UID，绑定回退后核实原授权与同址责任。TestNewRequestAfterDirectPublication、TestRecreatedClaimCannotAcknowledgeOldPublication、TestCandidateDuringClaimOutage |
+| 发布后连续改址或丢失归属 | 已确认的中间地址可继续切换，外部占用不再发布。TestRepeatedClaimMoveAfterPublication、TestLostCandidateWithSnapshotRecovery |
+| 重建占址请求超时、解绑前丢失使用者 | 保留失效回执与未决写入，先核实停转发再结束清理。TestRenewalRestoreDisputeSurvivesFailover、TestOwnerlessExitMustStopBeforeFinalizing |
 | Claim API 中断时退出 | 已核实归属的清理责任计入指标，解绑后清零。TestExitCountDuringClaimOutage |
 
 这些用例分别在控制器替身与 Incus HTTP 替身上验证状态机和请求行为。切主替身重新构造调谐器与客户端，只继承部署配置与服务端数据。进程内未决写入、故障开关、回调和指标不继承，持续故障需在新副本显式注入。TestRestartOnlySharesServerState 检查该边界。未执行真实网关切换。

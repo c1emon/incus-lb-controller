@@ -13,6 +13,7 @@ import (
 type bindingRecovery struct {
 	changed          bool
 	frozen           map[corev1.IPFamily]bool
+	maintainCurrent  map[corev1.IPFamily]bool
 	lostPublications []netip.Addr
 	err              error
 }
@@ -23,6 +24,7 @@ func (r *Reconciler) recoverBinding(ctx context.Context, store serviceStore, s *
 		return result
 	}
 	result.frozen = make(map[corev1.IPFamily]bool)
+	result.maintainCurrent = make(map[corev1.IPFamily]bool)
 	for _, f := range []corev1.IPFamily{corev1.IPv4Protocol, corev1.IPv6Protocol} {
 		// Recover into a copy so a failed family cannot checkpoint partial evidence.
 		original := b.Families[f]
@@ -41,6 +43,9 @@ func (r *Reconciler) recoverBinding(ctx context.Context, store serviceStore, s *
 				b.Families[f] = original
 			}
 			result.frozen[f] = true
+			if errors.Is(familyErr, errDisputedPublication) && original != nil && original.Current.IsValid() {
+				result.maintainCurrent[f] = true
+			}
 			result.err = errors.Join(result.err, familyErr)
 		} else {
 			result.changed = result.changed || familyResult.changed

@@ -15,11 +15,12 @@ import (
 // Its status, reason, header and canonical per-family lines form a single
 // compatibility contract. Reject the entire message on any malformed line.
 const (
-	requestCondition = "incus-lb.clemon.icu/IPRequestSatisfied"
-	pendingMessage   = "Requested VIPs are not all published"
-	satisfiedMessage = "All requested VIPs are published"
-	pendingReason    = "RequestPending"
-	satisfiedReason  = "Satisfied"
+	requestCondition     = "incus-lb.clemon.icu/IPRequestSatisfied"
+	pendingMessage       = "Requested VIPs are not all published"
+	satisfiedMessage     = "All requested VIPs are published"
+	pendingReason        = "RequestPending"
+	satisfiedReason      = "Satisfied"
+	claimSourceSeparator = " via Claim UID "
 )
 
 func publicationLine(addr netip.Addr) string {
@@ -33,29 +34,44 @@ func confirmedPublication(s *corev1.Service, addr netip.Addr) bool {
 }
 
 func publicationRecords(s *corev1.Service) map[corev1.IPFamily]netip.Addr {
+	records, _ := readPublications(s)
+	return records
+}
+
+// Bind the Claim UID to the status commit itself. The binding annotation
+// may be restored from an earlier checkpoint independently of status.
+func readPublications(s *corev1.Service) (map[corev1.IPFamily]netip.Addr, map[netip.Addr]string) {
 	condition := meta.FindStatusCondition(s.Status.Conditions, requestCondition)
 	if condition == nil {
-		return nil
+		return nil, nil
 	}
 	header, records, found := strings.Cut(condition.Message, "\n")
 	if !found || !((condition.Status == metav1.ConditionTrue && condition.Reason == satisfiedReason && header == satisfiedMessage) ||
 		(condition.Status == metav1.ConditionFalse && condition.Reason == pendingReason && header == pendingMessage)) {
-		return nil
+		return nil, nil
 	}
 	result := make(map[corev1.IPFamily]netip.Addr)
+	sources := make(map[netip.Addr]string)
 	for line := range strings.SplitSeq(records, "\n") {
+		line, uid, viaClaim := strings.Cut(line, claimSourceSeparator)
+		if viaClaim && (uid == "" || strings.ContainsAny(uid, " \r\t")) {
+			return nil, nil
+		}
 		_, raw, ok := strings.Cut(line, ": ")
 		ip, err := netip.ParseAddr(raw)
 		if !ok || err != nil || ip.Is4In6() || ip.Zone() != "" || line != publicationLine(ip) {
-			return nil
+			return nil, nil
 		}
 		family := addressFamily(ip)
 		if result[family].IsValid() {
-			return nil
+			return nil, nil
 		}
 		result[family] = ip
+		if viaClaim {
+			sources[ip] = uid
+		}
 	}
-	return result
+	return result, sources
 }
 
 func publicationOrder(s *corev1.Service) []corev1.IPFamily {
@@ -69,6 +85,11 @@ func publicationOrder(s *corev1.Service) []corev1.IPFamily {
 }
 
 func setRequestCondition(s *corev1.Service, order []corev1.IPFamily, records map[corev1.IPFamily]netip.Addr, ok bool) {
+	_, sources := readPublications(s)
+	writePublications(s, order, records, sources, ok)
+}
+
+func writePublications(s *corev1.Service, order []corev1.IPFamily, records map[corev1.IPFamily]netip.Addr, sources map[netip.Addr]string, ok bool) {
 	condition := metav1.Condition{Type: requestCondition, ObservedGeneration: s.Generation, Status: metav1.ConditionFalse, Reason: pendingReason, Message: pendingMessage}
 	if ok {
 		condition.Status = metav1.ConditionTrue
@@ -78,6 +99,9 @@ func setRequestCondition(s *corev1.Service, order []corev1.IPFamily, records map
 	for _, f := range order {
 		if addr := records[f]; addr.IsValid() {
 			condition.Message += "\n" + publicationLine(addr)
+			if uid := sources[addr]; uid != "" {
+				condition.Message += claimSourceSeparator + uid
+			}
 		}
 	}
 	meta.SetStatusCondition(&s.Status.Conditions, condition)

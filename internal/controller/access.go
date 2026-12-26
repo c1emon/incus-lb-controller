@@ -108,10 +108,18 @@ func (r *Reconciler) access(ctx context.Context, snap incus.Snapshot, cs claimSe
 	}
 	for _, m := range snap.Claims {
 		c := cs.uid(m.UID)
-		if c == nil || !r.scope(c) || m.InvalidationPending != "" || c.Spec.Intent == "Release" || c.DeletionTimestamp != nil || address(c.Spec.VIP) != ip || c.Status.Result == "Unknown" || c.Status.Result == "Invalidated" {
+		if c == nil || !r.scope(c) || m.InvalidationPending != "" || c.Spec.Intent == "Release" || c.DeletionTimestamp != nil || c.Status.Result == "Unknown" || c.Status.Result == "Invalidated" {
 			return incus.ErrConflict
 		}
-		if c.Generation != m.Generation && !(svc != nil && c.Spec.Intent == "Reserve" && m.Generation+1 == c.Generation &&
+		// A second edit may supersede a committed destination before
+		// either side rotates its slots. Only its actual user can finish it.
+		committed := svc != nil && snap.Owner == r.serviceOwner(svc) && c.Spec.ReleasePolicy == "OnDelete" &&
+			c.Status.Result == "Reserved" && c.Status.ObservedGeneration == m.Generation && m.Generation < c.Generation &&
+			refers(c, ip) && matches(c.Spec.ServiceRef, svc) && confirmedPublication(svc, ip)
+		if !committed && address(c.Spec.VIP) != ip {
+			return incus.ErrConflict
+		}
+		if !committed && c.Generation != m.Generation && !(svc != nil && c.Spec.Intent == "Reserve" && m.Generation+1 == c.Generation &&
 			sameRound(c) && history(c) == first && refers(c, ip) && matches(c.Spec.ServiceRef, svc)) {
 			return incus.ErrConflict
 		}
