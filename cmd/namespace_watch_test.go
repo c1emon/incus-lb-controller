@@ -30,7 +30,7 @@ func TestManagerNamespaceWatch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	env := &envtest.Environment{UseExistingCluster: new(false)}
+	env := &envtest.Environment{UseExistingCluster: new(false), CRDDirectoryPaths: []string{"../config/claims/crd"}, ErrorIfCRDPathMissing: true}
 	kube, err := env.Start()
 	must(err)
 	t.Cleanup(func() {
@@ -46,6 +46,7 @@ func TestManagerNamespaceWatch(t *testing.T) {
 		must(api.Create(ctx, &core.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}))
 	}
 	installRBAC(t, api, "../config/rbac/common/access.yaml", "")
+	installRBAC(t, api, "../config/claims/rbac.yaml", "")
 	installRBAC(t, api, "../config/rbac/restricted/binding.yaml", "")
 	installRBAC(t, api, "../config/rbac/restricted/binding.yaml", second)
 	for name, ip := range map[string]string{"node-a": "10.42.0.10", "node-b": "10.42.0.11"} {

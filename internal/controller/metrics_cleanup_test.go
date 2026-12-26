@@ -115,8 +115,8 @@ type ambiguousRetirementStore struct {
 	reassign bool
 }
 
-func (s ambiguousRetirementStore) DeleteReservation(ctx context.Context, res incus.Reservation) error {
-	if res.VIP == vipA {
+func (s ambiguousRetirementStore) Commit(ctx context.Context, old, n incus.Snapshot, uid string) error {
+	if !n.Exists && old.VIP == vipA {
 		if s.reassign {
 			obj := s.lbs[vipA]
 			obj.uid = "replacement"
@@ -126,7 +126,7 @@ func (s ambiguousRetirementStore) DeleteReservation(ctx context.Context, res inc
 		}
 		return context.DeadlineExceeded
 	}
-	return s.testLBStore.DeleteReservation(ctx, res)
+	return s.testLBStore.Commit(ctx, old, n, uid)
 }
 
 // Simulate an outage after Incus confirmed the previous owner's release.
@@ -136,17 +136,11 @@ type unavailableRetirement struct {
 	vip netip.Addr
 }
 
-func (s unavailableRetirement) DeleteReservation(ctx context.Context, res incus.Reservation) error {
-	if res.VIP == s.vip {
-		return context.DeadlineExceeded
+func (s unavailableRetirement) ReadVIP(ctx context.Context, dep string, ip netip.Addr) (incus.Snapshot, error) {
+	if ip == s.vip {
+		return incus.Snapshot{}, context.DeadlineExceeded
 	}
-	return s.testLBStore.DeleteReservation(ctx, res)
-}
-func (s unavailableRetirement) DisableReservation(ctx context.Context, res incus.Reservation) error {
-	if res.VIP == s.vip {
-		return context.DeadlineExceeded
-	}
-	return s.testLBStore.DisableReservation(ctx, res)
+	return s.testLBStore.ReadVIP(ctx, dep, ip)
 }
 
 func TestCleanupGaugeWhenLastInitialCandidateIsResolved(t *testing.T) {
@@ -324,7 +318,7 @@ func TestRecoveryConfirmsRetiringVIPReassignedBeforeCleanup(t *testing.T) {
 	if err := f.k.Status().Update(f.ctx, s); err != nil {
 		t.Fatal(err)
 	}
-	f.store.lbs[vipA] = storedLB{uid: "new-owner"}
+	f.store.lbs[vipA] = foreignLB("new-owner")
 	f.r.Store = unavailableRetirement{f.store, vipA}
 	if err := f.step(); !errors.Is(err, context.DeadlineExceeded) || m.count() != 0 {
 		t.Fatalf("recovery confirmed reassignment before retirement timed out: pending=%d err=%v", m.count(), err)

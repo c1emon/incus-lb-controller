@@ -22,7 +22,7 @@ type claimWrite struct {
 }
 
 func (r *reconcileView) unresolved(a netip.Addr) bool {
-	return r.disputed[a] || r.snapshots.Unresolved(a)
+	return r.disputed[a] || r.Store.Unresolved(a)
 }
 
 // The worker rechecks durable evidence before relying on a newly empty
@@ -66,7 +66,7 @@ func (r *reconcileView) commit(ctx context.Context, old, next incus.Snapshot, ui
 	if r.unresolved(a) && (!next.Exists || !old.Exists || old.Owner != next.Owner || !incus.EqualRules(next.Rules, incus.Rules{}) || len(old.Claims) != len(next.Claims)) {
 		return incus.ErrUncertain
 	}
-	e := r.snapshots.Commit(ctx, old, next, uid)
+	e := r.Store.Commit(ctx, old, next, uid)
 	if !errors.Is(e, incus.ErrUncertain) {
 		return e
 	}
@@ -133,7 +133,7 @@ func (r *reconcileView) recordInvalidatedWrite(ctx context.Context, c *claim, ip
 func (r *reconcileView) retryClaimCheckpoint(ctx context.Context, c *claim) error {
 	if c.Spec.ReleasePolicy == "Explicit" && !strings.HasPrefix(c.Status.Message, unresolvedPrefix) {
 		ip := address(c.Spec.VIP)
-		if op := r.snapshots.UnresolvedOperation(ip); op != "" {
+		if op := r.Store.UnresolvedOperation(ip); op != "" {
 			if c.Status.Result == "Invalidated" {
 				return errors.Join(incus.ErrUncertain, r.recordInvalidatedWrite(ctx, c, ip, op))
 			}
@@ -161,7 +161,7 @@ func (r *reconcileView) retryClaimCheckpoint(ctx context.Context, c *claim) erro
 		if !r.allowedAddress(ip) {
 			continue
 		}
-		if op := r.snapshots.UnresolvedOperation(ip); op != "" {
+		if op := r.Store.UnresolvedOperation(ip); op != "" {
 			msg := fmt.Sprintf("%s%s %s", unresolvedPrefix, ip, op)
 			return errors.Join(incus.ErrUncertain, r.report(ctx, c, c.Status, "Unknown", "WriteUnresolved", msg))
 		}

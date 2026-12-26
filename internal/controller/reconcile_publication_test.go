@@ -129,15 +129,12 @@ func TestUncommittedOwnedCandidateRequiresReadyBackends(t *testing.T) {
 			old := f.get().Annotations[bindingKey]
 			f.request(vipB)
 			f.steps(1)
-			f.store.afterEnsure = func(ip netip.Addr) {
-				if ip == vipB {
-					f.edit(func(s *corev1.Service) { s.Spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyLocal })
-				}
-			}
+			f.beforePublication(vipB, func() {
+				f.edit(func(s *corev1.Service) { s.Spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyLocal })
+			})
 			if err := f.step(); !apierrors.IsConflict(err) {
 				t.Fatalf("expected candidate publication conflict, got %v", err)
 			}
-			f.store.afterEnsure = nil
 			s := f.get()
 			s.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{IP: vipB.String()}}
 			if tc.keepA {
@@ -164,7 +161,7 @@ func TestUncommittedOwnedCandidateRequiresReadyBackends(t *testing.T) {
 func TestPartialPublicationSurvivesMetadataConflict(t *testing.T) {
 	f := newReconcileFixture(t)
 	f.steps(3)
-	foreign := storedLB{uid: "another-service"}
+	foreign := foreignLB("another-service")
 	f.store.lbs[vip6] = foreign
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
@@ -226,7 +223,7 @@ func TestClearedIngressRetainsPublicationDuringDiscoveryFailure(t *testing.T) {
 			}
 			// The next authoritative read proves the address belongs elsewhere.
 			f.store.subnetErr = nil
-			f.store.lbs[tc.committed] = storedLB{uid: "another-service"}
+			f.store.lbs[tc.committed] = foreignLB("another-service")
 			if err := f.step(); err == nil {
 				t.Fatal("expected ownership conflict")
 			}
@@ -256,7 +253,7 @@ func TestCommittedCandidateSurvivesClearedIngress(t *testing.T) {
 				t.Fatal(err)
 			}
 			if reassigned {
-				f.store.lbs[vipB] = storedLB{uid: "another-service"}
+				f.store.lbs[vipB] = foreignLB("another-service")
 			}
 			f.request(vipC)
 			f.restart()
@@ -325,7 +322,7 @@ func TestCommittedCandidateSurvivesRestoredOldIngress(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.reassignA {
-				f.store.lbs[vipA] = storedLB{uid: "another-service"}
+				f.store.lbs[vipA] = foreignLB("another-service")
 			}
 			if tc.restoreBinding {
 				f.edit(func(s *corev1.Service) { s.Annotations[bindingKey] = oldBinding })

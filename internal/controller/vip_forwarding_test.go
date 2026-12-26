@@ -124,7 +124,7 @@ func TestClaimDetectsMisrouteWithoutWaitingForResync(t *testing.T) {
 }
 
 type conflictOnce struct {
-	*claimStore
+	*testLBStore
 	failed bool
 }
 
@@ -133,7 +133,7 @@ func (m *conflictOnce) Commit(ctx context.Context, a, b incus.Snapshot, uid stri
 		m.failed = true
 		return incus.ErrConflict
 	}
-	return m.claimStore.Commit(ctx, a, b, uid)
+	return m.testLBStore.Commit(ctx, a, b, uid)
 }
 
 func TestMisdirectionAtConfirmationAndRepair(t *testing.T) {
@@ -156,7 +156,7 @@ func TestMisdirectionAtConfirmationAndRepair(t *testing.T) {
 			c = makeClaim(t, f, c)
 			misroute(t, f, m)
 			if mode == "conflict" {
-				f.r.Store = &conflictOnce{claimStore: m}
+				f.r.Store = &conflictOnce{testLBStore: m}
 			} else {
 				if e := f.k.Delete(f.ctx, c); e != nil {
 					t.Fatal(e)
@@ -195,7 +195,7 @@ func TestUnrelatedEndpointSurvivesStopConflict(t *testing.T) {
 	o := m.lbs[vipA]
 	o.rules = old.rules
 	m.lbs[vipA] = o
-	f.r.Store = &conflictOnce{claimStore: m}
+	f.r.Store = &conflictOnce{testLBStore: m}
 	c = attemptClaim(t, f, c)
 	if c.Status.Result == "Invalidated" {
 		t.Fatal("412 misclassified as foreign ownership")

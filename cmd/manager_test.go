@@ -108,53 +108,43 @@ func (r replicaLB) OwnsReservation(_ context.Context, res incus.Reservation) (bo
 	obj, ok := r.state.objects[res.VIP]
 	return ok && obj.identity == res.Owner, nil
 }
-func (r replicaLB) DisableReservation(ctx context.Context, res incus.Reservation) error {
-	return r.UpdateReservation(ctx, res, incus.Rules{})
-}
-func (r replicaLB) EnsureReservation(_ context.Context, res incus.Reservation, rules incus.Rules) error {
-	owner, a := res.Owner, res.VIP
-	uid := owner.UID
-	s := r.state
-	s.Lock()
-	defer s.Unlock()
-	s.calls[r.replica]++
-	if obj, ok := s.objects[a]; ok && (obj.owner != uid || obj.identity != owner) {
-		return incus.ErrConflict
-	} else if !ok {
-		s.creates[a]++
-	}
-	s.objects[a] = replicaObject{owner: uid, rules: rules, identity: owner}
-	return nil
-}
 
-func (r replicaLB) UpdateReservation(_ context.Context, res incus.Reservation, rules incus.Rules) error {
-	a := res.VIP
+func (r replicaLB) Unresolved(netip.Addr) bool            { return false }
+func (r replicaLB) UnresolvedOperation(netip.Addr) string { return "" }
+func (r replicaLB) ReadVIP(_ context.Context, dep string, ip netip.Addr) (incus.Snapshot, error) {
 	r.state.Lock()
 	defer r.state.Unlock()
-	r.state.calls[r.replica]++
-	obj, exists := r.state.objects[a]
-	if !exists || obj.identity != res.Owner {
-		return incus.ErrConflict
+	obj, ok := r.state.objects[ip]
+	if !ok {
+		obj.identity.DeploymentUID = dep
 	}
-	obj.rules = rules
-	r.state.objects[a] = obj
-	return nil
+	if obj.identity.DeploymentUID != dep {
+		return incus.Snapshot{}, incus.ErrConflict
+	}
+	return incus.Snapshot{Reservation: incus.Reservation{VIP: ip, Owner: obj.identity}, Exists: ok, RulesKnown: ok, Rules: obj.rules}, nil
 }
-
-func (r replicaLB) DeleteReservation(_ context.Context, res incus.Reservation) error {
-	a := res.VIP
+func (r replicaLB) Commit(_ context.Context, old, next incus.Snapshot, _ string) error {
+	a := old.VIP
 	s := r.state
 	s.Lock()
 	defer s.Unlock()
 	s.calls[r.replica]++
-	if obj, ok := s.objects[a]; !ok || obj.identity != res.Owner {
+	obj, ok := s.objects[a]
+	if ok != old.Exists || ok && (obj.identity != old.Owner || !incus.EqualRules(obj.rules, old.Rules)) || len(next.Claims) > 0 {
+		return incus.ErrConflict
+	}
+	if !next.Exists {
+		if r.replica == 0 || s.holdTakeoverDelete {
+			s.blocked = true
+			return errors.New("injected cleanup failure")
+		}
+		delete(s.objects, a)
 		return nil
 	}
-	if r.replica == 0 || s.holdTakeoverDelete {
-		s.blocked = true
-		return errors.New("injected cleanup failure")
+	if !ok {
+		s.creates[a]++
 	}
-	delete(s.objects, a)
+	s.objects[a] = replicaObject{identity: next.Owner, owner: next.Owner.UID, rules: next.Rules}
 	return nil
 }
 
@@ -231,7 +221,7 @@ func TestManagersTransferPublishedVIP(t *testing.T) {
 }
 
 func testManagerTransfer(t *testing.T, reassigned bool) {
-	env := &envtest.Environment{UseExistingCluster: new(false)}
+	env := &envtest.Environment{UseExistingCluster: new(false), CRDDirectoryPaths: []string{"../config/claims/crd"}, ErrorIfCRDPathMissing: true}
 	kube, err := env.Start()
 	if err != nil {
 		t.Fatal(err)
@@ -269,6 +259,7 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 	}
 	// Exercise the deployment roles with the same namespace split as the example.
 	installRBAC(t, api, "../config/rbac/common/access.yaml", "")
+	installRBAC(t, api, "../config/claims/rbac.yaml", "")
 	installRBAC(t, api, "../config/rbac/restricted/binding.yaml", "")
 	replicaConfig := controllerCredentials(kube)
 	for name, address := range map[string]string{"worker-a": "10.42.0.10", "worker-b": "10.42.0.11"} {

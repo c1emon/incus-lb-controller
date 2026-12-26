@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"testing"
 
 	"github.com/c1emon/incus-lb-controller/internal/incus"
@@ -10,6 +11,13 @@ import (
 )
 
 type oneUncertainReservation struct{ *unboundReservationStore }
+
+func (m oneUncertainReservation) ReadVIP(ctx context.Context, dep string, ip netip.Addr) (incus.Snapshot, error) {
+	if ip == vip6 {
+		return incus.Snapshot{}, context.DeadlineExceeded
+	}
+	return m.unboundReservationStore.ReadVIP(ctx, dep, ip)
+}
 
 func (m oneUncertainReservation) OwnsReservation(ctx context.Context, res incus.Reservation) (bool, error) {
 	if res.VIP == vip6 {

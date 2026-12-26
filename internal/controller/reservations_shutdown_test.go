@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/c1emon/incus-lb-controller/internal/incus"
+	"github.com/lxc/incus/v7/shared/api"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -28,9 +29,13 @@ func (p *shutdownProbe) OwnsReservation(ctx context.Context, res incus.Reservati
 	return p.testLBStore.OwnsReservation(ctx, res)
 }
 
-func (p *shutdownProbe) DisableReservation(_ context.Context, res incus.Reservation) error {
-	p.attempts = append(p.attempts, res)
-	return p.disableErr
+func (p *shutdownProbe) ReadVIP(ctx context.Context, dep string, ip netip.Addr) (incus.Snapshot, error) {
+	s, e := p.testLBStore.ReadVIP(ctx, dep, ip)
+	p.attempts = append(p.attempts, s.Reservation)
+	if p.disableErr != nil {
+		return incus.Snapshot{}, p.disableErr
+	}
+	return s, e
 }
 
 func TestUnboundShutdownGuardedDisable(t *testing.T) {
@@ -52,12 +57,17 @@ func TestUnboundShutdownGuardedDisable(t *testing.T) {
 			s := f.get()
 			if tc.hint {
 				s.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{IP: vipA.String()}}
+				owner := f.r.serviceOwner(s)
+				f.store.lbs[vipA] = storedLB{uid: owner.UID, namespace: owner.Namespace, name: owner.Name, deploymentUID: owner.DeploymentUID, rules: incus.Rules{Ports: []api.NetworkLoadBalancerPort{{}}}}
 			}
 			store := &shutdownProbe{testLBStore: f.store, disableErr: tc.disableErr}
 			f.r.Store = store
 			found, err := f.view().disableUnboundReservations(f.ctx, s)
 			if found != tc.wantFound || !errors.Is(err, tc.wantErr) {
 				t.Fatalf("got found=%v err=%v", found, err)
+			}
+			if tc.hint && (len(f.store.lbs[vipA].rules.Ports) == 0) != tc.wantFound {
+				t.Fatal("unexpected listener change")
 			}
 			if store.ownsCalls != 0 {
 				t.Fatalf("performed %d redundant ownership checks", store.ownsCalls)
@@ -107,7 +117,7 @@ func TestShutdownKnownVIPsIndependentOfInventory(t *testing.T) {
 				s.Spec.LoadBalancerSourceRanges = []string{"198.51.100.0/24"}
 			})
 			err := f.step()
-			if !errors.Is(err, errOwnership) || listErr != nil && !errors.Is(err, listErr) {
+			if listErr == nil && !errors.Is(err, errOwnership) || listErr != nil && !errors.Is(err, listErr) {
 				t.Fatalf("missing unresolved ownership or inventory error: %v", err)
 			}
 			for _, addr := range []netip.Addr{vipA, vipB} {

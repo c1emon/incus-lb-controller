@@ -319,18 +319,15 @@ func TestRestoreWithUnpublishedCandidate(t *testing.T) {
 	unpublished := netip.MustParseAddr("2001:db8::41")
 	f.edit(func(s *corev1.Service) { s.Annotations[VIP6Annotation] = unpublished.String() })
 	f.steps(1)
-	f.store.afterEnsure = func(ip netip.Addr) {
-		if ip == unpublished {
-			f.edit(func(s *corev1.Service) {
-				s.Annotations[bindingKey] = old
-				s.Spec.LoadBalancerSourceRanges = []string{"198.51.100.0/24"}
-			})
-		}
-	}
+	f.beforePublication(unpublished, func() {
+		f.edit(func(s *corev1.Service) {
+			s.Annotations[bindingKey] = old
+			s.Spec.LoadBalancerSourceRanges = []string{"198.51.100.0/24"}
+		})
+	})
 	if !apierrors.IsConflict(f.step()) {
 		t.Fatal("expected conflict publishing replacement")
 	}
-	f.store.afterEnsure = nil
 	f.restart()
 	f.steps(3)
 	if obj := f.store.lbs[unpublished]; obj.uid == "" || len(obj.rules.Ports)+len(obj.rules.Backends) != 0 {
@@ -356,20 +353,17 @@ func TestDriftDiscoversCandidateAfterBindingAndRequestRestore(t *testing.T) {
 	binding := f.get().Annotations[bindingKey]
 	f.request(vipB)
 	f.steps(1)
-	f.store.afterEnsure = func(addr netip.Addr) {
-		if addr == vipB {
-			f.edit(func(s *corev1.Service) {
-				s.Annotations[bindingKey] = binding
-				s.Annotations[VIP4Annotation] = vipA.String()
-				delete(s.Annotations, VIP6Annotation)
-				s.Spec.Ports[0].NodePort = 31222
-			})
-		}
-	}
+	f.beforePublication(vipB, func() {
+		f.edit(func(s *corev1.Service) {
+			s.Annotations[bindingKey] = binding
+			s.Annotations[VIP4Annotation] = vipA.String()
+			delete(s.Annotations, VIP6Annotation)
+			s.Spec.Ports[0].NodePort = 31222
+		})
+	})
 	if !apierrors.IsConflict(f.step()) {
 		t.Fatal("expected conflict publishing the newly created candidate")
 	}
-	f.store.afterEnsure = nil
 	f.restart()
 	f.steps(4)
 	f.status(true, vipA)
@@ -396,19 +390,16 @@ func fixtureWithUnrecordedCandidate(t *testing.T) (*reconcileFixture, string) {
 	checkpoint := f.get().Annotations[bindingKey]
 	f.request(vipB)
 	f.steps(1)
-	f.store.afterEnsure = func(addr netip.Addr) {
-		if addr == vipB {
-			f.edit(func(s *corev1.Service) {
-				s.Annotations[bindingKey] = checkpoint
-				s.Annotations[VIP4Annotation] = vipC.String()
-				s.Spec.Ports[0].NodePort = 31123
-			})
-		}
-	}
+	f.beforePublication(vipB, func() {
+		f.edit(func(s *corev1.Service) {
+			s.Annotations[bindingKey] = checkpoint
+			s.Annotations[VIP4Annotation] = vipC.String()
+			s.Spec.Ports[0].NodePort = 31123
+		})
+	})
 	if err := f.step(); !apierrors.IsConflict(err) {
 		t.Fatalf("expected conflict publishing B, got %v", err)
 	}
-	f.store.afterEnsure = nil
 	return f, checkpoint
 }
 
@@ -476,13 +467,13 @@ func TestStaleObservationCannotSkipPreviousCandidateCleanup(t *testing.T) {
 	if _, exists := f.store.lbs[vipB]; exists || !confirmedPublication(f.get(), vipC) {
 		t.Fatal("did not retire B and publish C")
 	}
-	// When observation catches up, stable backend updates need no fresh list.
+	// When observation catches up, stable backend updates need only the dispute and pruning scans.
 	store.observed = vipC
 	reads := store.freshReads
 	f.edit(func(s *corev1.Service) { s.Spec.Ports[0].NodePort = 31222 })
 	f.steps(1)
 	backends := f.store.lbs[vipC].rules.Backends
-	if store.freshReads != reads || len(backends) != 1 || backends[0].TargetPort != "31222" {
+	if store.freshReads != reads+2 || len(backends) != 1 || backends[0].TargetPort != "31222" {
 		t.Fatal("steady backend update required an authoritative list or failed to update C")
 	}
 }
@@ -515,19 +506,16 @@ func TestUnpublishedFamilyRequiresFreshInventory(t *testing.T) {
 			}
 			f.edit(func(s *corev1.Service) { request(s, vipB) })
 			f.steps(1)
-			f.store.afterEnsure = func(addr netip.Addr) {
-				if addr == vipB {
-					f.edit(func(s *corev1.Service) {
-						s.Annotations[bindingKey] = checkpoint
-						request(s, vipC)
-						s.Spec.Ports[0].NodePort = 31123
-					})
-				}
-			}
+			f.beforePublication(vipB, func() {
+				f.edit(func(s *corev1.Service) {
+					s.Annotations[bindingKey] = checkpoint
+					request(s, vipC)
+					s.Spec.Ports[0].NodePort = 31123
+				})
+			})
 			if err := f.step(); !apierrors.IsConflict(err) {
 				t.Fatalf("expected conflict publishing B, got %v", err)
 			}
-			f.store.afterEnsure = nil
 			store := &previousObservation{testLBStore: f.store}
 			if missing {
 				store.observed = vip6
@@ -561,7 +549,12 @@ func (inventoryReadFailure) OwnedVIPs(context.Context, string) ([]netip.Addr, er
 	return nil, context.DeadlineExceeded
 }
 
-func (inventoryReadFailure) Reservations(context.Context, string) ([]incus.Reservation, error) {
+// Let the dispute scan finish, then fail the Service inventory.
+func (m inventoryReadFailure) Reservations(ctx context.Context, dep string) ([]incus.Reservation, error) {
+	m.inventoryReads++
+	if m.inventoryReads == 1 {
+		return m.testLBStore.Reservations(ctx, dep)
+	}
 	return nil, context.DeadlineExceeded
 }
 
@@ -569,10 +562,21 @@ func (inventoryReadFailure) ObservedReservations(context.Context, incus.ServiceO
 	return nil, context.DeadlineExceeded
 }
 
+// Fail discovery after the two mandatory safety scans have finished.
+type discoveryFailure struct{ inventoryReadFailure }
+
+func (m discoveryFailure) Reservations(ctx context.Context, dep string) ([]incus.Reservation, error) {
+	m.inventoryReads++
+	if m.inventoryReads <= 2 {
+		return m.testLBStore.Reservations(ctx, dep)
+	}
+	return nil, context.DeadlineExceeded
+}
+
 func TestFinalInventoryWithoutVisibleBindingMismatch(t *testing.T) {
 	f := newReconcileFixture(t)
 	f.steps(3)
-	f.r.Store = inventoryReadFailure{f.store}
+	f.r.Store = discoveryFailure{inventoryReadFailure{f.store}}
 	f.edit(func(s *corev1.Service) { s.Spec.Ports[0].NodePort = 31222 })
 	f.steps(1)
 	if f.store.lbs[vipA].rules.Backends[0].TargetPort != "31222" {
@@ -610,7 +614,7 @@ func TestLegacyOverlappingCandidate(t *testing.T) {
 	f.steps(3)
 	f.request(vipB)
 	f.steps(1) // Old binding predates the unrelated status entry.
-	f.store.lbs[vipB] = storedLB{uid: "other"}
+	f.store.lbs[vipB] = foreignLB("other")
 	appendIngress(t, f, vipB)
 	f.steps(1)
 	b, err := f.r.loadBinding(f.get())
@@ -642,6 +646,6 @@ func TestIncompleteInventoryResumesAfterRestrictionsLift(t *testing.T) {
 	if len(f.store.lbs) != 1 {
 		t.Fatal("unrecorded VIP survived release of restrictions")
 	}
-	f.r.Store = inventoryReadFailure{f.store}
+	f.r.Store = discoveryFailure{inventoryReadFailure{f.store}}
 	f.steps(1) // Successful recovery clears the full-inventory requirement.
 }

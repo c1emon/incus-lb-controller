@@ -33,41 +33,25 @@ func (m *unboundReservationStore) ObservedReservations(_ context.Context, owner 
 	return addresses, nil
 }
 
-func (m *unboundReservationStore) DisableReservation(ctx context.Context, res incus.Reservation) error {
-	if !slices.Contains(m.listed, res) {
-		return incus.ErrConflict
+func (m *unboundReservationStore) ReadVIP(ctx context.Context, dep string, ip netip.Addr) (incus.Snapshot, error) {
+	s, e := m.testLBStore.ReadVIP(ctx, dep, ip)
+	if e == nil && s.Exists && !slices.Contains(m.listed, s.Reservation) {
+		return incus.Snapshot{}, incus.ErrConflict
 	}
-	return m.Disable(ctx, res.Owner.UID, res.VIP)
+	return s, e
 }
 
-func (m *unboundReservationStore) EnsureReservation(ctx context.Context, res incus.Reservation, rules incus.Rules) error {
-	if _, exists := m.lbs[res.VIP]; exists && !slices.Contains(m.listed, res) {
+func (m *unboundReservationStore) Commit(ctx context.Context, old, n incus.Snapshot, uid string) error {
+	if old.Exists && !slices.Contains(m.listed, old.Reservation) {
 		return incus.ErrConflict
 	}
-	if err := m.Ensure(ctx, res.Owner, res.VIP, rules); err != nil {
+	if err := m.testLBStore.Commit(ctx, old, n, uid); err != nil {
 		return err
 	}
-	if !slices.Contains(m.listed, res) {
-		m.listed = append(m.listed, res)
+	m.listed = slices.DeleteFunc(m.listed, func(r incus.Reservation) bool { return r == old.Reservation })
+	if n.Exists {
+		m.listed = append(m.listed, n.Reservation)
 	}
-	return nil
-}
-
-func (m *unboundReservationStore) UpdateReservation(ctx context.Context, res incus.Reservation, rules incus.Rules) error {
-	if !slices.Contains(m.listed, res) {
-		return incus.ErrConflict
-	}
-	return m.UpdateOwned(ctx, res.Owner.UID, res.VIP, rules)
-}
-
-func (m *unboundReservationStore) DeleteReservation(ctx context.Context, res incus.Reservation) error {
-	if !slices.Contains(m.listed, res) {
-		return nil
-	}
-	if err := m.Delete(ctx, res.Owner.UID, res.VIP); err != nil {
-		return err
-	}
-	m.listed = slices.DeleteFunc(m.listed, func(r incus.Reservation) bool { return r == res })
 	return nil
 }
 
@@ -343,7 +327,9 @@ func TestLegacyBindingScopeAcrossRotationAndExit(t *testing.T) {
 		s.Annotations[VIP4Annotation] = vipB.String()
 		s.Spec.Ports[0].NodePort = 31234
 	})
-	f.steps(1)
+	if err := f.step(); err == nil {
+		t.Fatal("expected unverified candidate during pruning")
+	}
 	f.restart()
 	if err := f.step(); err == nil || f.store.lbs[vipB].rules.Backends[0].TargetPort != "31080" {
 		t.Fatal("new candidate accepted an unmarked object")
@@ -357,7 +343,9 @@ func TestLegacyBindingScopeAcrossRotationAndExit(t *testing.T) {
 	}
 	f.store.lbs[vipA] = markerless
 	f.request(vipA)
-	f.steps(1)
+	if err := f.step(); err == nil {
+		t.Fatal("expected unverified old address during pruning")
+	}
 	if err := f.step(); err == nil || f.store.lbs[vipA].rules.Backends[0].TargetPort != "31080" {
 		t.Fatal("retired VIP retained markerless compatibility")
 	}

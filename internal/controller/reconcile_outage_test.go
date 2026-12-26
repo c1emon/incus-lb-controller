@@ -184,7 +184,7 @@ func testCandidateDuringOutage(t *testing.T, services bool) {
 	}
 }
 
-type failedStop struct{ *claimStore }
+type failedStop struct{ *testLBStore }
 
 func (m failedStop) Commit(context.Context, incus.Snapshot, incus.Snapshot, string) error {
 	return context.DeadlineExceeded
@@ -227,7 +227,7 @@ func TestInventoryFailureWithdrawsSuccess(t *testing.T) {
 		t.Fatal(c.Status)
 	}
 	for range 2 {
-		f.r.Store = offlineInventory{failedVIPRead{f.r.Store.(*claimStore)}}
+		f.r.Store = offlineInventory{failedVIPRead{f.r.Store.(*testLBStore)}}
 		c = attemptClaim(t, f, c)
 		if c.Status.Result != "Unknown" || c.Status.Reason != previous {
 			t.Fatal("stale receipt", c.Status)
@@ -299,11 +299,11 @@ func TestClaimTimeoutDoesNotCancelShutdown(t *testing.T) {
 	}
 }
 
-type slowScan struct{ *claimStore }
+type slowScan struct{ *testLBStore }
 
 func (m slowScan) Reservations(ctx context.Context, dep string) ([]incus.Reservation, error) {
 	time.Sleep(1100 * time.Millisecond)
-	return m.claimStore.Reservations(ctx, dep)
+	return m.testLBStore.Reservations(ctx, dep)
 }
 
 type respectDeadline struct{ failedAPIList }

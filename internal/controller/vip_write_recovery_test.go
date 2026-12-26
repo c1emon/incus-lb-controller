@@ -11,13 +11,13 @@ import (
 )
 
 type uncertainDelete struct {
-	*claimStore
+	*testLBStore
 	ip   netip.Addr
 	sent bool
 }
 
 func (m *uncertainDelete) Commit(ctx context.Context, a, b incus.Snapshot, uid string) error {
-	if e := m.claimStore.Commit(ctx, a, b, uid); e != nil {
+	if e := m.testLBStore.Commit(ctx, a, b, uid); e != nil {
 		return e
 	}
 	if a.VIP == m.ip && !b.Exists {
@@ -40,7 +40,7 @@ func TestExitDisputeOutsideSlots(t *testing.T) {
 	f, m := claimFixture(t)
 	f.steps(5)
 	m.lbs[vipB] = m.lbs[vipA]
-	f.r.Store = &uncertainDelete{claimStore: m, ip: vipB}
+	f.r.Store = &uncertainDelete{testLBStore: m, ip: vipB}
 	if e := f.k.Delete(f.ctx, f.get()); e != nil {
 		t.Fatal(e)
 	}
@@ -100,7 +100,7 @@ func TestRetryDisputeReceiptBeforeFailover(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			f, m := claimFixture(t)
 			c := emptyProtection(t, f, "Explicit")
-			f.r.Store = &uncertainDelete{claimStore: m, ip: vipA}
+			f.r.Store = &uncertainDelete{testLBStore: m, ip: vipA}
 			if mode == "first-write" {
 				f.r.Client = &failFirstStatus{Client: f.k}
 			} else {
@@ -140,7 +140,7 @@ func TestDisputeCheckpointAfterAPIRecovery(t *testing.T) {
 		t.Run(policy, func(t *testing.T) {
 			f, m := claimFixture(t)
 			c := emptyProtection(t, f, policy)
-			store := &uncertainDelete{claimStore: m, ip: vipA}
+			store := &uncertainDelete{testLBStore: m, ip: vipA}
 			f.r.Store = store
 			f.r.Client = cleanupStatusConflict{f.k}
 			c = attemptClaim(t, f, c)
@@ -167,7 +167,7 @@ func TestServiceCheckpointAfterPatchFailure(t *testing.T) {
 	f.steps(5)
 	old := m.lbs[vipA]
 	m.lbs[vipB] = old
-	store := &uncertainDelete{claimStore: m, ip: vipB}
+	store := &uncertainDelete{testLBStore: m, ip: vipB}
 	f.r.Store = store
 	f.r.Client = failingBindingPatch{f.k}
 	if e := f.k.Delete(f.ctx, f.get()); e != nil {
@@ -190,7 +190,7 @@ func TestServiceCheckpointAfterPatchFailure(t *testing.T) {
 	}
 	f.restart()
 	m.lbs[vipB] = old
-	f.r.Store = failedList{&uncertainDelete{claimStore: f.r.Store.(*claimStore)}}
+	f.r.Store = failedList{&uncertainDelete{testLBStore: f.r.Store.(*testLBStore)}}
 	_ = f.step()
 	if len(m.lbs[vipB].rules.Ports) != 0 || m.lbs[vipB].uid == "" {
 		t.Fatal("missed rollback during inventory failure")
@@ -208,7 +208,7 @@ func TestNewDisputeCannotOverwriteOldAddress(t *testing.T) {
 	if e := f.k.Create(f.ctx, c); e != nil {
 		t.Fatal(e)
 	}
-	f.r.Store = &uncertainDelete{claimStore: m, ip: vipB, sent: true}
+	f.r.Store = &uncertainDelete{testLBStore: m, ip: vipB, sent: true}
 	c = attemptClaim(t, f, c)
 	if c.Status.Message != original {
 		t.Fatal("destroyed older evidence", c.Status)
@@ -222,7 +222,7 @@ func TestNewDisputeCannotOverwriteOldAddress(t *testing.T) {
 }
 
 type lostCreation struct {
-	*claimStore
+	*testLBStore
 	sent bool
 }
 
@@ -231,7 +231,7 @@ func (m *lostCreation) Commit(ctx context.Context, old, next incus.Snapshot, uid
 		m.sent = true
 		return incus.ErrUncertain
 	}
-	return m.claimStore.Commit(ctx, old, next, uid)
+	return m.testLBStore.Commit(ctx, old, next, uid)
 }
 
 func (m lostCreation) UnresolvedOperation(ip netip.Addr) string {
@@ -242,7 +242,7 @@ func (m lostCreation) UnresolvedOperation(ip netip.Addr) string {
 }
 
 func (m lostCreation) Unresolved(ip netip.Addr) bool {
-	return m.UnresolvedOperation(ip) != "" || m.claimStore.Unresolved(ip)
+	return m.UnresolvedOperation(ip) != "" || m.testLBStore.Unresolved(ip)
 }
 
 func TestClaimCheckpointSurvivesAddressChange(t *testing.T) {
@@ -254,7 +254,7 @@ func TestClaimCheckpointSurvivesAddressChange(t *testing.T) {
 		t.Fatal(e)
 	}
 	f.r.Client = cleanupStatusConflict{f.k}
-	store := &lostCreation{claimStore: m}
+	store := &lostCreation{testLBStore: m}
 	f.r.Store = store
 	c = attemptClaim(t, f, c)
 	if !store.sent || c.Status.Result != "" {
@@ -285,7 +285,7 @@ func TestExtraClaimDeleteRetriesCheckpoint(t *testing.T) {
 	if e := f.k.Delete(f.ctx, c); e != nil {
 		t.Fatal(e)
 	}
-	f.r.Store = &uncertainDelete{claimStore: m, ip: vipB}
+	f.r.Store = &uncertainDelete{testLBStore: m, ip: vipB}
 	f.r.Client = cleanupStatusConflict{f.k}
 	_ = attemptClaim(t, f, c)
 	f.r.Client = f.k
@@ -316,7 +316,7 @@ func TestRenewalRestoreDisputeSurvivesFailover(t *testing.T) {
 		if err := f.k.Update(f.ctx, c); err != nil {
 			t.Fatal(err)
 		}
-		store := &lostCreation{claimStore: m}
+		store := &lostCreation{testLBStore: m}
 		f.r.Store = store
 		if statusUnavailable {
 			f.r.Client = cleanupStatusConflict{f.k}

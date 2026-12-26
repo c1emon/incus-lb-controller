@@ -93,7 +93,7 @@ func TestTransferUnpublishedCandidate(t *testing.T) {
 					s.Spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyCluster
 					s.Annotations[VIP4Annotation] = vipC.String()
 				})
-				peer := f.r.Store.(*claimStore)
+				peer := f.r.Store.(*testLBStore)
 				f.r.Store = blockedDetach{peer}
 				for range 4 {
 					_ = f.step()
@@ -171,13 +171,13 @@ func TestRolledBackCurrentCannotReopenTransferredCandidate(t *testing.T) {
 	}
 }
 
-type blockedDetach struct{ *claimStore }
+type blockedDetach struct{ *testLBStore }
 
 func (s blockedDetach) Commit(ctx context.Context, old, n incus.Snapshot, uid string) error {
 	if n.VIP == vipB {
 		return context.DeadlineExceeded
 	}
-	return s.claimStore.Commit(ctx, old, n, uid)
+	return s.testLBStore.Commit(ctx, old, n, uid)
 }
 
 func TestTransferWhileSwitchAwaitingCheckpoint(t *testing.T) {

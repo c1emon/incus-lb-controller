@@ -23,7 +23,7 @@ func TestOwnerlessExitMustStopBeforeFinalizing(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.restart()
-		f.r.Store = failedStop{f.r.Store.(*claimStore)}
+		f.r.Store = failedStop{f.r.Store.(*testLBStore)}
 		if f.step() == nil || f.get().DeletionTimestamp == nil {
 			t.Fatal("finalized without verifying stop")
 		}

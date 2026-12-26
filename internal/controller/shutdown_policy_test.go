@@ -19,9 +19,11 @@ type failedListProbe struct {
 	calls map[netip.Addr]int
 }
 
-func (p failedListProbe) DisableReservation(ctx context.Context, res incus.Reservation) error {
-	p.calls[res.VIP]++
-	return p.testLBStore.DisableReservation(ctx, res)
+func (p failedListProbe) Commit(ctx context.Context, old, n incus.Snapshot, uid string) error {
+	if n.Exists && len(n.Rules.Ports) == 0 {
+		p.calls[n.VIP]++
+	}
+	return p.testLBStore.Commit(ctx, old, n, uid)
 }
 
 func TestShutdownAfterBindingRollback(t *testing.T) {
@@ -32,23 +34,20 @@ func TestShutdownAfterBindingRollback(t *testing.T) {
 			old := f.get().Annotations[bindingKey]
 			f.request(vipB)
 			f.steps(1)
-			f.store.afterEnsure = func(a netip.Addr) {
-				if a == vipB {
-					f.edit(func(s *corev1.Service) {
-						s.Annotations[bindingKey] = old
-						s.Annotations[VIP4Annotation] = request
-						if request == "conflict" {
-							s.Annotations[VIP4Annotation] = vipB.String()
-							s.Annotations[VIP4Annotation+"-claim"] = "missing"
-						}
-						s.Spec.LoadBalancerSourceRanges = []string{"198.51.100.0/24"}
-					})
-				}
-			}
+			f.beforePublication(vipB, func() {
+				f.edit(func(s *corev1.Service) {
+					s.Annotations[bindingKey] = old
+					s.Annotations[VIP4Annotation] = request
+					if request == "conflict" {
+						s.Annotations[VIP4Annotation] = vipB.String()
+						s.Annotations[VIP4Annotation+"-claim"] = "missing"
+					}
+					s.Spec.LoadBalancerSourceRanges = []string{"198.51.100.0/24"}
+				})
+			})
 			if !apierrors.IsConflict(f.step()) {
 				t.Fatal("expected status conflict")
 			}
-			f.store.afterEnsure = nil
 			f.restart()
 			p := failedListProbe{inventoryReadFailure{f.store}, map[netip.Addr]int{}}
 			f.r.Store = p
@@ -225,9 +224,9 @@ type onDisableStore struct {
 	after func()
 }
 
-func (m *onDisableStore) DisableReservation(ctx context.Context, res incus.Reservation) error {
-	err := m.testLBStore.DisableReservation(ctx, res)
-	if m.after != nil {
+func (m *onDisableStore) Commit(ctx context.Context, old, n incus.Snapshot, uid string) error {
+	err := m.testLBStore.Commit(ctx, old, n, uid)
+	if n.Exists && len(n.Rules.Ports) == 0 && m.after != nil {
 		m.after()
 		m.after = nil
 	}
@@ -361,6 +360,8 @@ func TestCollectorClosesRequestedButUncommittedCandidate(t *testing.T) {
 		delete(s.Annotations, bindingKey)
 		s.Finalizers = nil
 		s.Annotations[VIP4Annotation] = vipB.String()
+		// Keep the committed endpoint valid through the pre-collection prune.
+		s.Spec.Ports[0].NodePort = 31080
 	})
 	f.r.Store = ownershipReadFailure{f.store, vipA}
 	if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
@@ -376,6 +377,7 @@ func TestCollectorClosesRequestedButUncommittedCandidate(t *testing.T) {
 		t.Fatal("collector disturbed the committed address")
 	}
 	f.r.Store = f.store
+	f.edit(func(s *corev1.Service) { s.Spec.Ports[0].NodePort = 31123 })
 	f.steps(6)
 	f.status(true, vipB)
 	if f.store.lbs[vipB].rules.Backends[0].TargetPort != "31123" {
@@ -400,7 +402,7 @@ func TestParkUsesOneFreshInventoryAcrossFamilies(t *testing.T) {
 	}
 	store.observed = vip6
 	f.steps(1)
-	if store.freshReads != 2 {
-		t.Fatalf("expected one fresh inventory per pass, got %d for two passes", store.freshReads)
+	if store.freshReads != 6 {
+		t.Fatalf("expected two safety scans and one fresh inventory per pass, got %d for two passes", store.freshReads)
 	}
 }

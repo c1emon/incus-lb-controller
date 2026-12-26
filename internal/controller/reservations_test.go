@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/c1emon/incus-lb-controller/internal/incus"
@@ -20,9 +21,12 @@ type delayedReservationStore struct {
 	listed  []incus.Reservation
 }
 
-func (m *delayedReservationStore) EnsureReservation(_ context.Context, res incus.Reservation, _ incus.Rules) error {
-	m.pending = res
-	return context.DeadlineExceeded
+func (m *delayedReservationStore) Commit(ctx context.Context, old, n incus.Snapshot, uid string) error {
+	if !old.Exists && n.Exists {
+		m.pending = n.Reservation
+		return context.DeadlineExceeded
+	}
+	return m.testLBStore.Commit(ctx, old, n, uid)
 }
 func (m *delayedReservationStore) commit() {
 	o := m.pending.Owner
@@ -122,15 +126,17 @@ func TestReservationScopeAndUncertainRead(t *testing.T) {
 		res := incus.Reservation{Owner: owner, VIP: netip.AddrFrom4([4]byte{192, 0, 2, byte(i + 1)})}
 		modify(&res)
 		store.listed = append(store.listed, res)
-		store.lbs[res.VIP] = storedLB{uid: owner.UID}
+		o := res.Owner
+		store.lbs[res.VIP] = storedLB{uid: o.UID, deploymentUID: o.DeploymentUID, namespace: o.Namespace, name: o.Name}
 	}
 	c := f.view()
-	if err := c.collectReservations(f.ctx); err != nil || len(store.lbs) != len(store.listed) {
+	// The UID-less entry still has Service fields and cannot be treated as an empty reservation.
+	if err := c.collectReservations(f.ctx); err == nil || !strings.Contains(err.Error(), "incomplete reservation identity") || len(store.lbs) != len(store.listed) {
 		t.Fatalf("out-of-scope cleanup: %v", err)
 	}
 	res := incus.Reservation{Owner: owner, VIP: vipA}
 	store.listed = append(store.listed, res)
-	store.lbs[vipA] = storedLB{uid: owner.UID}
+	store.lbs[vipA] = storedLB{uid: owner.UID, deploymentUID: owner.DeploymentUID, namespace: owner.Namespace, name: owner.Name}
 	f.r.Reader = failedOwnerReader{f.k}
 	if err := c.collectReservations(f.ctx); !errors.Is(err, context.DeadlineExceeded) || store.lbs[vipA].uid != owner.UID {
 		t.Fatalf("uncertain owner read: %v", err)

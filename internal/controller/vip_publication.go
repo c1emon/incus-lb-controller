@@ -10,9 +10,6 @@ import (
 )
 
 func (r *reconcileView) checkPublication(ctx context.Context, s *corev1.Service, records map[corev1.IPFamily]netip.Addr, expected map[corev1.IPFamily]incus.Rules) error {
-	if r.snapshots == nil {
-		return nil
-	}
 	b, e := r.loadBinding(s)
 	if e != nil || b == nil {
 		return e
@@ -36,10 +33,7 @@ func (r *reconcileView) checkPublication(ctx context.Context, s *corev1.Service,
 // A committed status alone cannot promote a candidate across authorization
 // changes. The same test applies when part or all of the binding was lost.
 func (r *reconcileView) verifyRecovered(ctx context.Context, s *corev1.Service, ip netip.Addr) error {
-	if r.snapshots == nil {
-		return nil
-	}
-	snap, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
+	snap, e := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
 	if r.unresolved(ip) {
 		return incus.ErrUncertain
 	}
@@ -99,9 +93,6 @@ func (r *reconcileView) checkRecovered(ctx context.Context, s *corev1.Service, s
 }
 
 func (p *reconcilePass) verifyCandidates(ctx context.Context, s *corev1.Service, records map[corev1.IPFamily]netip.Addr) error {
-	if p.snapshots == nil {
-		return nil
-	}
 	candidates := map[corev1.IPFamily]netip.Addr{}
 	for f, ip := range records {
 		if !p.frozen[f] {

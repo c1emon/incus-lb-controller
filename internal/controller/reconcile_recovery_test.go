@@ -16,16 +16,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func (m *testLBStore) OwnedVIPs(_ context.Context, uid string) ([]netip.Addr, error) {
-	var addresses []netip.Addr
-	for addr, obj := range m.lbs {
-		if obj.uid == uid {
-			addresses = append(addresses, addr)
-		}
-	}
-	return addresses, nil
-}
-
 type ownershipReadFailure struct {
 	*testLBStore
 	address netip.Addr
@@ -153,15 +143,12 @@ func TestSupersededCandidateShutdownDuringDeleteFailure(t *testing.T) {
 	f.steps(3)
 	f.request(vipB)
 	f.steps(1)
-	f.store.afterEnsure = func(addr netip.Addr) {
-		if addr == vipB {
-			f.request(vipC)
-		}
-	}
+	f.beforePublication(vipB, func() {
+		f.request(vipC)
+	})
 	if !apierrors.IsConflict(f.step()) {
 		t.Fatal("expected B publication conflict")
 	}
-	f.store.afterEnsure = nil
 	f.store.deleteFailure = vipB
 	if f.step() == nil {
 		t.Fatal("expected obsolete candidate delete failure")
@@ -276,9 +263,18 @@ func TestRecoveryCheckpointConflictStopsListeners(t *testing.T) {
 	}
 }
 
+type pointReadFailure struct{ ownershipReadFailure }
+
+func (s pointReadFailure) ReadVIP(ctx context.Context, dep string, ip netip.Addr) (incus.Snapshot, error) {
+	if ip == s.address {
+		return incus.Snapshot{}, context.DeadlineExceeded
+	}
+	return s.testLBStore.ReadVIP(ctx, dep, ip)
+}
+
 func TestHealthyFamilyTracksBackendsDuringOwnershipRecovery(t *testing.T) {
 	f := staleSingleStackBinding(t)
-	f.r.Store = ownershipReadFailure{f.store, vip6}
+	f.r.Store = pointReadFailure{ownershipReadFailure{f.store, vip6}}
 	before := f.get()
 	f.edit(func(s *corev1.Service) { s.Spec.Ports[0].NodePort = 31222 })
 	for range 2 {
@@ -307,6 +303,8 @@ func TestHealthyFamilyTracksBackendsDuringOwnershipRecovery(t *testing.T) {
 	if err := f.step(); err == nil || len(f.store.lbs[vipA].rules.Ports) != 0 || len(f.store.lbs[vip6].rules.Ports) == 0 {
 		t.Fatal("healthy IPv4 listener did not follow Local endpoint selection independently")
 	}
+	// The snapshot is readable again, but identity recovery still fails.
+	f.r.Store = ownershipReadFailure{f.store, vip6}
 	f.edit(func(s *corev1.Service) { s.Spec.LoadBalancerSourceRanges = []string{"198.51.100.0/24"} })
 	if err := f.step(); err == nil {
 		t.Fatal("expected recovery error during restricted shutdown")

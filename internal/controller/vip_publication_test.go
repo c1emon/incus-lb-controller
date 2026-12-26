@@ -81,7 +81,7 @@ func TestRecreatedClaimCannotAcknowledgeOldPublication(t *testing.T) {
 				case "same-address":
 					s.Annotations[bindingKey] = historic
 				case "foreign", "lost-foreign":
-					m.lbs[vipB] = storedLB{deploymentUID: "foreign", uid: "other"}
+					m.lbs[vipB] = foreignLB("other")
 				case "absent", "lost-absent":
 					delete(m.lbs, vipB)
 					delete(m.marks, vipB)
@@ -197,7 +197,7 @@ func TestRollbackRetiringIsPublishedAgain(t *testing.T) {
 }
 
 type changedRules struct {
-	*claimStore
+	*testLBStore
 	conflict bool
 	injected bool
 }
@@ -207,7 +207,7 @@ func (m *changedRules) Commit(ctx context.Context, old, n incus.Snapshot, uid st
 		m.injected = true
 		return incus.ErrConflict
 	}
-	if err := m.claimStore.Commit(ctx, old, n, uid); err != nil {
+	if err := m.testLBStore.Commit(ctx, old, n, uid); err != nil {
 		return err
 	}
 	if !m.injected && !m.conflict && n.VIP == vipB && len(n.Rules.Ports) > 0 {
@@ -224,7 +224,7 @@ func TestCandidateRulesLostBeforePublication(t *testing.T) {
 	f.steps(5)
 	f.request(vipB)
 	f.steps(1)
-	store := &changedRules{claimStore: m}
+	store := &changedRules{testLBStore: m}
 	f.r.Store = store
 	_ = f.step()
 	if !store.injected || confirmedPublication(f.get(), vipB) || !hasIngress(f.get(), vipA) || len(m.lbs[vipA].rules.Ports) == 0 {
@@ -239,7 +239,7 @@ func TestCurrentConditionalWriteConflictPreservesPublication(t *testing.T) {
 	f, m := claimFixture(t)
 	f.steps(5)
 	f.r.Selector = map[string]string{"offline": "yes"}
-	store := &changedRules{claimStore: m, conflict: true}
+	store := &changedRules{testLBStore: m, conflict: true}
 	f.r.Store = store
 	_ = f.step()
 	if !store.injected || !confirmedPublication(f.get(), vipA) || !hasIngress(f.get(), vipA) {

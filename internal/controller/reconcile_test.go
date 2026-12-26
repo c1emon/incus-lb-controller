@@ -16,7 +16,7 @@ func TestLifecycleFirstBindAndPartialConflict(t *testing.T) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
 		s.Annotations[VIP6Annotation] = vip6.String()
 	})
-	f.store.lbs[vip6] = storedLB{uid: "someone-else"}
+	f.store.lbs[vip6] = foreignLB("someone-else")
 	f.steps(1)
 	if len(f.store.lbs) != 1 || !slices.Contains(f.get().Finalizers, Finalizer) || f.get().Annotations[bindingKey] == "" {
 		t.Fatal("missing durable reservation before first external write")
@@ -38,7 +38,7 @@ func TestLifecycleFirstBindAndPartialConflict(t *testing.T) {
 	}
 	f.status(true, vipA, vip6)
 	f.store.subnetErr = nil
-	f.store.lbs[vipA] = storedLB{uid: "unrelated"}
+	f.store.lbs[vipA] = foreignLB("unrelated")
 	if f.step() == nil {
 		t.Fatal("ownership loss was not reported")
 	}
@@ -51,7 +51,7 @@ func TestLifecycleConsecutiveChangesAcrossRestart(t *testing.T) {
 	f.status(true, vipA)
 	f.request(vipB)
 	f.steps(1)
-	f.store.lbs[vipB] = storedLB{uid: "another"}
+	f.store.lbs[vipB] = foreignLB("another")
 	if f.step() == nil {
 		t.Fatal("expected candidate conflict")
 	}
@@ -108,15 +108,12 @@ func TestLifecycleSourceRangeShutdownAndRecovery(t *testing.T) {
 	f.steps(1)
 	// Make status publication race a Service change *after* both objects have
 	// listeners. Optimistic concurrency must reject publication of B.
-	f.store.afterEnsure = func(addr netip.Addr) {
-		if addr == vipB {
-			f.edit(func(s *corev1.Service) { restrict(s); s.Annotations[VIP4Annotation] = "invalid" })
-		}
-	}
+	f.beforePublication(vipB, func() {
+		f.edit(func(s *corev1.Service) { restrict(s); s.Annotations[VIP4Annotation] = "invalid" })
+	})
 	if err := f.step(); !apierrors.IsConflict(err) {
 		t.Fatalf("expected status conflict, got %v", err)
 	}
-	f.store.afterEnsure = nil
 	if len(f.store.lbs[vipB].rules.Ports) != 1 {
 		t.Fatal("test requires a live candidate")
 	}
@@ -183,7 +180,7 @@ func TestLifecycleShrinkFamilyAndDelete(t *testing.T) {
 	if f.step() == nil || !slices.Contains(f.get().Finalizers, Finalizer) {
 		t.Fatal("lost finalizer despite timeout")
 	}
-	f.store.lbs[vipA] = storedLB{uid: "new-uid"}
+	f.store.lbs[vipA] = foreignLB("new-uid")
 	f.store.deleteFailure = netip.Addr{}
 	f.restart()
 	f.steps(1)
@@ -220,7 +217,7 @@ func TestLifecycleSupersededInitialReservation(t *testing.T) {
 	f := newReconcileFixture(t)
 	f.steps(1)
 	f.request(vipB)
-	f.store.lbs[vipB] = storedLB{uid: "someone-else"}
+	f.store.lbs[vipB] = foreignLB("someone-else")
 	f.steps(1)
 	if f.step() == nil {
 		t.Fatal("expected requested address conflict")
@@ -241,7 +238,7 @@ func TestLifecycleLostPublishedOwnershipDuringRetirement(t *testing.T) {
 	f.steps(2)
 	f.status(true, vipB)
 	f.request(vipC)
-	f.store.lbs[vipB] = storedLB{uid: "foreign"}
+	f.store.lbs[vipB] = foreignLB("foreign")
 	f.restart()
 	f.steps(1)
 	if f.step() == nil {
@@ -282,18 +279,15 @@ func TestInvalidRequestClosesUnpublishedCandidate(t *testing.T) {
 	f.steps(4)
 	f.request(vipB)
 	f.steps(1)
-	f.store.afterEnsure = func(address netip.Addr) {
-		if address == vipB {
-			f.edit(func(s *corev1.Service) {
-				delete(s.Annotations, VIP4Annotation)
-				s.Spec.Ports[0].NodePort = 31111
-			})
-		}
-	}
+	f.beforePublication(vipB, func() {
+		f.edit(func(s *corev1.Service) {
+			delete(s.Annotations, VIP4Annotation)
+			s.Spec.Ports[0].NodePort = 31111
+		})
+	})
 	if err := f.step(); !apierrors.IsConflict(err) {
 		t.Fatalf("expected publication conflict, got %v", err)
 	}
-	f.store.afterEnsure = nil
 	f.restart()
 	f.store.disableFailure = vipB
 	if f.step() == nil {

@@ -17,17 +17,12 @@ type reconcileView struct {
 	claims         claimSet
 	incompleteView bool
 	stopHints      func(netip.Addr) claimSet
-	snapshots      SnapshotStore
 	disputed       map[netip.Addr]bool
 }
 
 // A single pass owns a fresh view. Event indexes never authorize mutations.
 func (r *Reconciler) view(ctx context.Context) (*reconcileView, error) {
 	pass := &reconcileView{Reconciler: r}
-	store, ok := r.Store.(SnapshotStore)
-	if !ok {
-		return pass, nil
-	}
 	if r.pendingBindings == nil {
 		r.pendingBindings = make(map[incus.Reservation]string)
 	}
@@ -35,7 +30,6 @@ func (r *Reconciler) view(ctx context.Context) (*reconcileView, error) {
 		r.pendingClaims = make(map[types.UID]claimWrite)
 	}
 
-	pass.snapshots = store
 	pass.disputed = map[netip.Addr]bool{}
 	for res := range r.pendingBindings {
 		pass.disputed[res.VIP] = true

@@ -45,7 +45,7 @@ func TestOneFamilyAndStaleMapping(t *testing.T) {
 	})
 	f.steps(5)
 	f.restart()
-	m = f.r.Store.(*claimStore)
+	m = f.r.Store.(*testLBStore)
 	f.steps(2)
 	f.status(false, vipA)
 	if len(m.lbs[vipA].rules.Ports) == 0 {

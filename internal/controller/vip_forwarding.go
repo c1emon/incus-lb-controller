@@ -76,7 +76,7 @@ func (r *reconcileView) applyService(ctx context.Context, s *corev1.Service, ip 
 }
 
 func (r *reconcileView) closeVIP(ctx context.Context, owner incus.ServiceOwner, ip netip.Addr) error {
-	snap, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
+	snap, e := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
 	if e != nil || snap.Owner != owner || !snap.Exists {
 		return e
 	}
@@ -149,18 +149,15 @@ func (r *reconcileView) reduce(ctx context.Context, snap incus.Snapshot, s *core
 }
 
 func (r *reconcileView) prune(ctx context.Context, s *corev1.Service) error {
-	if r.snapshots == nil {
-		return nil
-	}
 	b, _ := r.loadBinding(s)
-	p := newReconcilePass(r, r.storeFor(s, b), s, b)
+	p := newReconcilePass(r, r.storeFor(s), s, b)
 	var err error
 	p.unrecorded, err = p.store.inventory(ctx)
 	for ip := range p.shutdownTargets(err != nil) {
 		if !r.allowedAddress(ip) {
 			continue
 		}
-		snap, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
+		snap, e := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
 		if errors.Is(e, incus.ErrConflict) {
 			continue
 		}
@@ -229,7 +226,7 @@ func (r *reconcileView) shrink(ctx context.Context) error {
 		if !r.allowedAddress(o.VIP) || o.Owner.UID != "" && !r.WatchNamespaces.Contains(o.Owner.Namespace) {
 			continue
 		}
-		snap, err := r.snapshots.ReadVIP(ctx, r.DeploymentUID, o.VIP)
+		snap, err := r.Store.ReadVIP(ctx, r.DeploymentUID, o.VIP)
 		if err != nil || snap.Owner != o.Owner {
 			e = errors.Join(e, err)
 			continue

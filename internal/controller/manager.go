@@ -46,10 +46,8 @@ func (r *Reconciler) SetupWithManager(m ctrl.Manager) error {
 			if err := m.GetFieldIndexer().IndexField(ctx, &core.Service{}, waitingVIPIndex, r.waitingVIPs); err != nil {
 				return err
 			}
-			if _, ok := r.Store.(SnapshotStore); ok {
-				if e := r.startClaimWatch(ctx, m, queue.Add); e != nil {
-					return e
-				}
+			if err := r.startClaimWatch(ctx, m, queue.Add); err != nil {
+				return err
 			}
 			r.vipReleased = func(ctx context.Context, owner client.ObjectKey, vip netip.Addr) {
 				r.enqueueVIPWaiters(ctx, owner, vip, queue.Add)

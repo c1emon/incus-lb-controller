@@ -38,7 +38,7 @@ func (r *reconcileView) reconcileService(ctx context.Context, s *corev1.Service)
 	} else if err == nil {
 		r.metrics.pruneListeners(s, listenerFamilies(s, requested, b))
 	}
-	store := r.storeFor(s, b)
+	store := r.storeFor(s)
 	var parkErr, listErr error
 	var owned []netip.Addr
 	parking := !shutdown && input.hasParkedFamily()

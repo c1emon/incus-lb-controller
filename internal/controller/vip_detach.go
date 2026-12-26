@@ -42,13 +42,10 @@ func (r *reconcileView) checkOthers(ctx context.Context, s incus.Snapshot, excep
 }
 
 func (r *reconcileView) detach(ctx context.Context, res incus.Reservation) error {
-	if r.snapshots == nil {
-		return r.Store.DeleteReservation(ctx, res)
-	}
 	if r.unresolved(res.VIP) {
 		return incus.ErrUncertain
 	}
-	old, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, res.VIP)
+	old, e := r.Store.ReadVIP(ctx, r.DeploymentUID, res.VIP)
 	if errors.Is(e, incus.ErrConflict) {
 		return nil
 	}
@@ -82,10 +79,7 @@ func (r *reconcileView) detach(ctx context.Context, res incus.Reservation) error
 }
 
 func (r *reconcileView) stop(ctx context.Context, res incus.Reservation) error {
-	if r.snapshots == nil {
-		return r.Store.DisableReservation(ctx, res)
-	}
-	s, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, res.VIP)
+	s, e := r.Store.ReadVIP(ctx, r.DeploymentUID, res.VIP)
 	if e == nil {
 		switch {
 		case !s.Exists:
@@ -108,7 +102,7 @@ func (r *reconcileView) stop(ctx context.Context, res incus.Reservation) error {
 // An unbound VIP is never a legitimate forwarding source. Stop first so
 // that binding, repairing or confirming it cannot erase interruption evidence.
 func (r *reconcileView) safeSnapshot(ctx context.Context, ip netip.Addr) (incus.Snapshot, error) {
-	s, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
+	s, e := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
 	if e != nil || !s.Exists || s.Owner.UID != "" {
 		return s, e
 	}

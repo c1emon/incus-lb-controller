@@ -121,7 +121,7 @@ func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result,
 		sources = make(map[netip.Addr]publicationSource)
 	}
 	for f, ip := range records {
-		if p.snapshots != nil && ip.IsValid() && ip != old[f] && p.published[f] == ip && !p.frozen[f] {
+		if ip.IsValid() && ip != old[f] && p.published[f] == ip && !p.frozen[f] {
 			source := publicationSource{version: s.ResourceVersion}
 			// Only a verified candidate proves the Claim that authorized
 			// this publication. Restoring Current cannot infer its original

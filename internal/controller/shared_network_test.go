@@ -13,12 +13,22 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// Start with same-name Services in two namespaces on the same store and network.
+// Establish a holder before introducing a same-name Service in another namespace.
 func sharedNetworkServices(t *testing.T, secondVIP netip.Addr) (*reconcileFixture, *reconcileFixture) {
 	t.Helper()
 	first := newReconcileFixture(t)
 	first.r.WatchNamespaces = []string{"apps", "team-b"}
+	first.steps(4)
+	first.status(true, vipA)
+	return first, secondNamespace(t, first, secondVIP)
+}
+
+func secondNamespace(t *testing.T, first *reconcileFixture, secondVIP netip.Addr) *reconcileFixture {
+	t.Helper()
 	s := first.get()
+	s.Status = corev1.ServiceStatus{}
+	s.Finalizers = nil
+	delete(s.Annotations, bindingKey)
 	s.Namespace, s.UID, s.ResourceVersion = "team-b", "second-uid", ""
 	s.Annotations[VIP4Annotation] = secondVIP.String()
 	s.Spec.Ports[0].NodePort = 32080
@@ -27,9 +37,7 @@ func sharedNetworkServices(t *testing.T, secondVIP netip.Addr) (*reconcileFixtur
 	}
 	second := *first
 	second.req.NamespacedName = client.ObjectKeyFromObject(s)
-	first.steps(4)
-	first.status(true, vipA)
-	return first, &second
+	return &second
 }
 
 func deleteSharedService(t *testing.T, f *reconcileFixture) {
@@ -56,6 +64,26 @@ func TestSameNameServicesKeepIndependentListeners(t *testing.T) {
 	if len(first.store.lbs) != 1 || !reflect.DeepEqual(second.store.lbs[vipB], before) {
 		t.Fatal("deletion changed the other namespace's listener")
 	}
+}
+
+func TestCrossNamespaceSimultaneousRequestsWait(t *testing.T) {
+	first := newReconcileFixture(t)
+	first.r.WatchNamespaces = []string{"apps", "team-b"}
+	second := secondNamespace(t, first, vipA)
+	first.steps(1)
+	second.steps(1)
+	for _, f := range []*reconcileFixture{second, first, first, second} {
+		if err := f.step(); !errors.Is(err, incus.ErrConflict) {
+			t.Fatalf("expected symmetric conflict for %s: %v", f.req, err)
+		}
+		f.status(false)
+		if len(f.store.lbs) != 0 || f.store.created[vipA] != 0 {
+			t.Fatal("new request won by queue order")
+		}
+	}
+	deleteSharedService(t, second)
+	first.steps(4)
+	first.status(true, vipA)
 }
 
 func TestCrossNamespaceVIPConflictDeletion(t *testing.T) {

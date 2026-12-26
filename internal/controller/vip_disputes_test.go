@@ -78,10 +78,10 @@ func TestStopDuringDisputeWithMissingMarker(t *testing.T) {
 	}
 }
 
-type uncertainCommit struct{ *claimStore }
+type uncertainCommit struct{ *testLBStore }
 
 func (u uncertainCommit) Commit(ctx context.Context, a, b incus.Snapshot, uid string) error {
-	if e := u.claimStore.Commit(ctx, a, b, uid); e != nil {
+	if e := u.testLBStore.Commit(ctx, a, b, uid); e != nil {
 		return e
 	}
 	return incus.ErrUncertain

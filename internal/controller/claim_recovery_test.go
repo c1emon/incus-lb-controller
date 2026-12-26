@@ -49,7 +49,7 @@ func TestProtectionHistoryOnFailover(t *testing.T) {
 				t.Errorf("outage: %v", c.Status)
 			}
 			f.restart()
-			m = f.r.Store.(*claimStore)
+			m = f.r.Store.(*testLBStore)
 			if mode == "PreviouslyReserved" {
 				if e := f.k.Delete(f.ctx, f.get()); e != nil {
 					t.Fatal(e)
@@ -96,12 +96,12 @@ func TestOrdinaryRepairDoesNotMaskInterruption(t *testing.T) {
 }
 
 type disappearingLB struct {
-	*claimStore
+	*testLBStore
 	seen bool
 }
 
 func (m *disappearingLB) ReadVIP(ctx context.Context, dep string, ip netip.Addr) (incus.Snapshot, error) {
-	snap, e := m.claimStore.ReadVIP(ctx, dep, ip)
+	snap, e := m.testLBStore.ReadVIP(ctx, dep, ip)
 	if !m.seen && ip == vipA {
 		m.seen = true
 		delete(m.marks, ip)
@@ -115,7 +115,7 @@ func TestOrdinaryRepairChecksActualCreateSnapshot(t *testing.T) {
 	f.steps(5)
 	o := makeClaim(t, f, proposal("admin", f.get()))
 	ext := makeClaim(t, f, explicit("endpoint", f.get()))
-	f.r.Store = &disappearingLB{claimStore: m}
+	f.r.Store = &disappearingLB{testLBStore: m}
 	o = attemptClaim(t, f, o)
 	if _, ok := m.lbs[vipA]; ok && runClaim(t, f, ext, 0).Status.Result != "Invalidated" {
 		t.Fatal("recreated before invalidation")

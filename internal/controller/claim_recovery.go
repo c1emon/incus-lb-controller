@@ -228,7 +228,7 @@ func (r *reconcileView) beforeRepair(ctx context.Context, c *claim, ip netip.Add
 
 func (r *reconcileView) locations(ctx context.Context, c *claim) (map[netip.Addr]int64, error) {
 	uid := string(c.UID)
-	if index, ok := r.snapshots.(interface {
+	if index, ok := r.Store.(interface {
 		ClaimVIPs(context.Context, string, string) (map[netip.Addr]int64, error)
 	}); ok {
 		return index.ClaimVIPs(ctx, r.DeploymentUID, uid)
@@ -239,7 +239,7 @@ func (r *reconcileView) locations(ctx context.Context, c *claim) (map[netip.Addr
 	}
 	out := map[netip.Addr]int64{}
 	for _, entry := range entries {
-		s, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, entry.VIP)
+		s, e := r.Store.ReadVIP(ctx, r.DeploymentUID, entry.VIP)
 		if e != nil {
 			return nil, e
 		}
@@ -294,7 +294,7 @@ func (r *reconcileView) restoreLocations(ctx context.Context, c *claim) (bool, e
 // Before giving up a superseded destination, distinguish a completed move
 // from an abandoned unpublished listener and a disputed status commit.
 func (r *reconcileView) priorDestination(ctx context.Context, c *claim, ip netip.Addr) (int64, error) {
-	snap, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
+	snap, e := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
 	if errors.Is(e, incus.ErrConflict) && r.verifiedSuccessor(snap, c, ip) {
 		return 0, nil
 	}

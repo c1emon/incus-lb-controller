@@ -13,74 +13,12 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-type claimStore struct {
-	*testLBStore
-	marks   map[netip.Addr][]incus.Mark
-	blocked netip.Addr
-	after   func()
-}
-
-func (m *claimStore) Unresolved(a netip.Addr) bool { return a == m.blocked }
-
-func (m *claimStore) UnresolvedOperation(netip.Addr) string { return "" }
-
-func (m *claimStore) ReadVIP(ctx context.Context, d string, a netip.Addr) (incus.Snapshot, error) {
-	o, ok := m.lbs[a]
-	if !ok {
-		o.deploymentUID = d
-	}
-	if o.deploymentUID != d {
-		return incus.Snapshot{Reservation: incus.Reservation{VIP: a, Owner: o.owner()}, Exists: ok, Claims: m.marks[a]}, incus.ErrConflict
-	}
-	return incus.Snapshot{Reservation: incus.Reservation{VIP: a, Owner: o.owner()}, Exists: ok, RulesKnown: ok, Rules: o.rules, Claims: m.marks[a]}, nil
-}
-
-func (m *claimStore) Reservations(ctx context.Context, d string) ([]incus.Reservation, error) {
-	var out []incus.Reservation
-	for a, o := range m.lbs {
-		if o.deploymentUID == d {
-			out = append(out, incus.Reservation{Owner: o.owner(), VIP: a})
-		}
-	}
-	return out, nil
-}
-
-func (m *claimStore) Commit(ctx context.Context, old, n incus.Snapshot, uid string) error {
-	if !n.Exists {
-		delete(m.lbs, n.VIP)
-		delete(m.marks, n.VIP)
-	} else {
-		o := n.Owner
-		m.lbs[n.VIP] = storedLB{o.UID, o.DeploymentUID, o.Namespace, o.Name, n.Rules}
-		m.marks[n.VIP] = n.Claims
-	}
-	if m.after != nil {
-		fn := m.after
-		m.after = nil
-		fn()
-	}
-	return nil
-}
-
-func claimFixture(t *testing.T) (*reconcileFixture, *claimStore) {
+func claimFixture(t *testing.T) (*reconcileFixture, *testLBStore) {
+	t.Helper()
 	f := newReconcileFixture(t)
-	var nodes corev1.NodeList
-	if e := f.k.List(f.ctx, &nodes); e != nil {
-		t.Fatal(e)
-	}
-	if e := v.AddToScheme(f.k.Scheme()); e != nil {
-		t.Fatal(e)
-	}
-	f.k = fake.NewClientBuilder().WithScheme(f.k.Scheme()).WithStatusSubresource(&claim{}, &corev1.Service{}).WithObjects(f.get(), &nodes.Items[0]).Build()
-	m := &claimStore{testLBStore: f.store, marks: map[netip.Addr][]incus.Mark{}}
-	f.marks = m.marks
-	f.r.Client = f.k
-	f.r.Reader = f.k
-	f.r.Store = m
-	return f, m
+	return f, f.store
 }
 
 func proposal(name string, s *corev1.Service) *claim {
@@ -128,7 +66,7 @@ func explicit(name string, s *corev1.Service) *claim {
 	return c
 }
 
-func (m *claimStore) ClaimVIPs(_ context.Context, dep, uid string) (map[netip.Addr]int64, error) {
+func (m *testLBStore) ClaimVIPs(_ context.Context, dep, uid string) (map[netip.Addr]int64, error) {
 	out := map[netip.Addr]int64{}
 	for ip, marks := range m.marks {
 		if m.lbs[ip].deploymentUID != dep {
@@ -143,7 +81,7 @@ func (m *claimStore) ClaimVIPs(_ context.Context, dep, uid string) (map[netip.Ad
 	return out, nil
 }
 
-type failedVIPRead struct{ *claimStore }
+type failedVIPRead struct{ *testLBStore }
 
 func (m failedVIPRead) ReadVIP(context.Context, string, netip.Addr) (incus.Snapshot, error) {
 	return incus.Snapshot{}, context.DeadlineExceeded
@@ -155,7 +93,7 @@ func attemptClaim(t *testing.T, f *reconcileFixture, c *claim) *claim {
 	return runClaim(t, f, c, 0)
 }
 
-func misroute(t *testing.T, f *reconcileFixture, m *claimStore) {
+func misroute(t *testing.T, f *reconcileFixture, m *testLBStore) {
 	t.Helper()
 	other := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "apps", UID: "other"}}
 	other.Spec.IPFamilies = []corev1.IPFamily{corev1.IPv4Protocol}
@@ -220,7 +158,7 @@ func TestRestartOnlySharesServerState(t *testing.T) {
 	if !confirmedPublication(f.get(), vipA) || len(r.claims) != 1 {
 		t.Fatal("lost Kubernetes state")
 	}
-	snap, e := r.snapshots.ReadVIP(f.ctx, r.DeploymentUID, vipA)
+	snap, e := r.Store.ReadVIP(f.ctx, r.DeploymentUID, vipA)
 	if e != nil || snap.Index(string(c.UID)) < 0 || snap.Owner != r.serviceOwner(f.get()) {
 		t.Fatal("lost Incus state", e)
 	}

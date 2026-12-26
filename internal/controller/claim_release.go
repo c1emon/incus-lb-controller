@@ -82,7 +82,7 @@ func (r *reconcileView) drop(ctx context.Context, c *claim, ip netip.Addr) error
 	if !r.allowedAddress(ip) || r.unresolved(ip) {
 		return errors.New("cleanup address unverified")
 	}
-	s, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
+	s, e := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
 	cleaning := c.Spec.ReleasePolicy == "OnDelete" || c.Spec.Intent == "Release" && sameRound(c) && c.Status.Reason == releasing
 	if errors.Is(e, incus.ErrConflict) && (!refers(c, ip) || cleaning && r.verifiedSuccessor(s, c, ip)) {
 		return nil

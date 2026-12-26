@@ -29,9 +29,9 @@ func (r *reconcileView) report(ctx context.Context, c *claim, st receipt, result
 	// The initial checkpoint may have failed while Kubernetes was
 	// unreachable. Do not replace a known operation with a generic error
 	// once status writes recover.
-	if result == "Unknown" && r.snapshots != nil && !strings.HasPrefix(msg, unresolvedPrefix) {
+	if result == "Unknown" && !strings.HasPrefix(msg, unresolvedPrefix) {
 		ip := address(c.Spec.VIP)
-		if op := r.snapshots.UnresolvedOperation(ip); op != "" {
+		if op := r.Store.UnresolvedOperation(ip); op != "" {
 			msg = fmt.Sprintf("%s%s %s", unresolvedPrefix, ip, op)
 		}
 	}

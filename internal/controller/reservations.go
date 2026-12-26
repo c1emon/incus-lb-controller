@@ -19,7 +19,7 @@ func (c *reconcileView) disableUnboundReservations(ctx context.Context, s *corev
 	if owner.DeploymentUID == "" || owner.Namespace == "" || owner.Name == "" || owner.UID == "" {
 		return false, errors.New("missing reservation scope")
 	}
-	store := c.storeFor(s, nil)
+	store := c.storeFor(s)
 	p := newReconcilePass(c, store, s, nil)
 	owned, err := store.inventory(ctx)
 	if err != nil {
@@ -65,7 +65,7 @@ func (c *reconcileView) collectReservations(ctx context.Context) error {
 	remaining := c.metrics.pendingClaims()
 	for _, res := range reservations {
 		o := res.Owner
-		if c.snapshots != nil && o.UID == "" && o.DeploymentUID == c.DeploymentUID && c.allowedAddress(res.VIP) {
+		if o.UID == "" && o.DeploymentUID == c.DeploymentUID && c.allowedAddress(res.VIP) {
 			_, e := c.safeSnapshot(ctx, res.VIP)
 			result = errors.Join(result, e)
 			continue
@@ -86,7 +86,7 @@ func (c *reconcileView) collectReservations(ctx context.Context) error {
 	// A filtered reservation inventory can omit incomplete or legacy markers.
 	// Confirm ambiguous deletions and reassignments before withdrawing a claim.
 	for res, claims := range remaining {
-		if c.snapshots != nil && c.unresolved(res.VIP) {
+		if c.unresolved(res.VIP) {
 			known = false
 			result = errors.Join(result, incus.ErrUncertain)
 			continue
@@ -140,7 +140,7 @@ func (c *reconcileView) recoverReservation(ctx context.Context, res incus.Reserv
 		case reconcileFamily, maintainCurrent:
 			// Neither a lost binding nor a disputed status commit proves
 			// that an older owned listener has finished its handoff.
-			if published := publicationRecords(&s)[f]; c.snapshots != nil && published.IsValid() {
+			if published := publicationRecords(&s)[f]; published.IsValid() {
 				if !c.allowedAddress(published) {
 					return false, errOwnership
 				}

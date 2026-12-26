@@ -92,7 +92,7 @@ func TestReleaseCheckpointsAndLostResponses(t *testing.T) {
 		t.Fatal("progress", c.Status)
 	}
 	f.restart()
-	m = f.r.Store.(*claimStore)
+	m = f.r.Store.(*testLBStore)
 	m.blocked = vipA
 	c = attemptClaim(t, f, c)
 	if c.Status.Result != "Unknown" || c.Status.Reason != "ReleaseInProgress" || len(m.marks[vipA]) != 2 {
@@ -105,7 +105,7 @@ func TestReleaseCheckpointsAndLostResponses(t *testing.T) {
 		t.Fatal("partial cleanup", c.Status)
 	}
 	f.restart()
-	m = f.r.Store.(*claimStore)
+	m = f.r.Store.(*testLBStore)
 	f.r.Client = lostClaimResponse{f.k}
 	m.after = func() { t.Fatal("repeated cleanup after durable removal") }
 	c = runClaim(t, f, c, 3)
@@ -163,7 +163,7 @@ func TestReleaseCannotEraseUnreportedPost(t *testing.T) {
 		t.Fatal(c.Status)
 	}
 	f.request(vipC)
-	store := &lostCreation{claimStore: m}
+	store := &lostCreation{testLBStore: m}
 	f.r.Store = store
 	f.r.Client = cleanupStatusConflict{f.k}
 	c = attemptClaim(t, f, c)

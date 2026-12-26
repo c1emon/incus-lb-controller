@@ -10,16 +10,15 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-// serviceStore captures the identity and legacy addresses authorized by this binding.
+// serviceStore captures the Service identity for inventory and ownership probes.
 type serviceStore struct {
 	raw     LBStore
 	owner   incus.ServiceOwner
 	metrics *controllerMetrics
 }
 
-func (r *Reconciler) storeFor(s *corev1.Service, b *binding) serviceStore {
-	store := serviceStore{raw: r.Store, owner: r.serviceOwner(s), metrics: r.metrics}
-	return store
+func (r *Reconciler) storeFor(s *corev1.Service) serviceStore {
+	return serviceStore{raw: r.Store, owner: r.serviceOwner(s), metrics: r.metrics}
 }
 
 func (s serviceStore) reservation(vip netip.Addr) incus.Reservation {
@@ -78,20 +77,4 @@ func (s serviceStore) exitInventory(ctx context.Context) ([]netip.Addr, error) {
 
 func (s serviceStore) observed(ctx context.Context) ([]netip.Addr, error) {
 	return s.raw.ObservedReservations(ctx, s.owner)
-}
-
-func (s serviceStore) ensure(ctx context.Context, vip netip.Addr, rules incus.Rules) error {
-	return s.raw.EnsureReservation(ctx, s.reservation(vip), rules)
-}
-
-func (s serviceStore) update(ctx context.Context, vip netip.Addr, rules incus.Rules) error {
-	return s.raw.UpdateReservation(ctx, s.reservation(vip), rules)
-}
-
-func (s serviceStore) delete(ctx context.Context, vip netip.Addr) error {
-	return s.raw.DeleteReservation(ctx, s.reservation(vip))
-}
-
-func (s serviceStore) disable(ctx context.Context, vip netip.Addr) error {
-	return s.raw.DisableReservation(ctx, s.reservation(vip))
 }

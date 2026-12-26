@@ -158,7 +158,7 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 		}
 		// A discovery failure must not keep obsolete forwarding active.
 		decision := fb.decideSlot(want, p.blockCandidate[f])
-		if decision.disable.IsValid() && p.snapshots != nil && !publishedOnly &&
+		if decision.disable.IsValid() && !publishedOnly &&
 			(p.s.Annotations[directKey(f)+"-claim"] != "" || p.transferred(fb.Candidate)) {
 			if err := p.verifyUnpublished(ctx, fb.Candidate); err != nil {
 				result = errors.Join(result, err)
@@ -240,21 +240,12 @@ func nodeAddressAction(vip netip.Addr, subnet netip.Prefix, count int) string {
 }
 
 func (p *reconcilePass) ensure(ctx context.Context, f corev1.IPFamily, addr netip.Addr, rules incus.Rules, allowCreate bool) error {
-	var err error
-	if p.snapshots != nil {
-		err = p.applyService(ctx, p.s, addr, rules, allowCreate && p.request[f] == addr)
-	} else if allowCreate && p.request[f] == addr {
-		err = p.store.ensure(ctx, addr, rules)
-	} else {
-		err = p.store.update(ctx, addr, rules)
-	}
+	err := p.applyService(ctx, p.s, addr, rules, allowCreate && p.request[f] == addr)
 	if err != nil {
 		if errors.Is(err, incus.ErrConflict) || errors.Is(err, incus.ErrNotFound) {
 			// ETag and authorization conflicts alone do not prove loss.
-			if p.snapshots != nil {
-				if owned, probeErr := p.store.owns(ctx, addr); probeErr != nil || owned {
-					return p.failure(f, addr, errors.Join(err, probeErr))
-				}
+			if owned, probeErr := p.store.owns(ctx, addr); probeErr != nil || owned {
+				return p.failure(f, addr, errors.Join(err, probeErr))
 			}
 			p.metrics.released(p.store.reservation(addr))
 			p.forgetPublication(f, addr)
