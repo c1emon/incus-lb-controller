@@ -167,6 +167,7 @@ func (f *apiDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				send(412, nil)
 				return
 			}
+			f.object.NetworkLoadBalancerPut = api.NetworkLoadBalancerPut{} // PUT replaces the map, unlike JSON decoding into an existing map.
 			if err := json.NewDecoder(r.Body).Decode(&f.object.NetworkLoadBalancerPut); err != nil {
 				send(400, nil)
 				return

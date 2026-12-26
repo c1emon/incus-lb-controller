@@ -26,11 +26,11 @@ import (
 )
 
 const (
-	uidKey        = "user.incus-lb-controller.uid"
-	familyKey     = "user.incus-lb-controller.family"
-	deploymentKey = "user.incus-lb-controller.deployment-namespace-uid"
-	namespaceKey  = "user.incus-lb-controller.service-namespace"
-	nameKey       = "user.incus-lb-controller.service-name"
+	uidKey        = "user.incus-lb.clemon.icu.uid"
+	familyKey     = "user.incus-lb.clemon.icu.family"
+	deploymentKey = "user.incus-lb.clemon.icu.deployment-namespace-uid"
+	namespaceKey  = "user.incus-lb.clemon.icu.service-namespace"
+	nameKey       = "user.incus-lb.clemon.icu.service-name"
 )
 
 var apiErrors = prometheus.NewCounter(prometheus.CounterOpts{
@@ -62,6 +62,7 @@ type Rules struct {
 }
 
 type Client struct {
+	unresolved        sync.Map // VIP -> operation, never cleared by an observation
 	server            *sdk.ProtocolIncus
 	project, network  string
 	inventoryMu       sync.Mutex
@@ -267,6 +268,26 @@ func (c *Client) readReservation(server sdk.InstanceServer, res Reservation, mod
 	if uid == "" || !vip.IsValid() || vip.Is4In6() || vip.Zone() != "" {
 		return nil, "", errors.New("invalid VIP or Service UID")
 	}
+	lb, tag, err := c.readVIP(server, vip, mode)
+	if err != nil {
+		return nil, "", err
+	}
+	if lb.Config[uidKey] != uid {
+		return nil, "", ErrConflict
+	}
+	current := reservationOwner(lb.Config)
+	if current.DeploymentUID == "" || current.Namespace == "" || current.Name == "" || lb.Config[familyKey] != family(vip) {
+		return nil, "", errors.New("incomplete Service reservation identity")
+	}
+	if current != res.Owner {
+		return nil, "", ErrConflict
+	}
+	if _, err := decodeMarks(lb.Config); err != nil {
+		return nil, "", err
+	}
+	return lb, tag, nil
+}
+func (c *Client) readVIP(server sdk.InstanceServer, vip netip.Addr, mode reservationReadMode) (*reservationSnapshot, string, error) {
 	path := api.NewURL().Path("1.0", "networks", c.network, "load-balancers", vip.String()).WithQuery("project", c.project)
 	resp, tag, err := server.RawQuery(http.MethodGet, path.String(), nil, "")
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
@@ -295,27 +316,6 @@ func (c *Client) readReservation(server sdk.InstanceServer, res Reservation, mod
 	}
 	if lb.Config == nil {
 		return nil, "", errors.New("missing Incus load balancer config")
-	}
-	if lb.Config[uidKey] != uid {
-		return nil, "", ErrConflict
-	}
-	if lb.Config[familyKey] != family(vip) {
-		return nil, "", errors.New("inconsistent address family on owned load balancer")
-	}
-	current := reservationOwner(lb.Config)
-	if res.AllowUnmarked {
-		_, deployment := lb.Config[deploymentKey]
-		_, namespace := lb.Config[namespaceKey]
-		_, name := lb.Config[nameKey]
-		if !deployment && !namespace && !name {
-			return lb, tag, nil
-		}
-	}
-	if current.DeploymentUID == "" || current.Namespace == "" || current.Name == "" {
-		return nil, "", errors.New("incomplete Service reservation identity")
-	}
-	if current != res.Owner {
-		return nil, "", ErrConflict
 	}
 	return lb, tag, nil
 }
@@ -544,7 +544,7 @@ func reservationOwner(config api.ConfigMap) ServiceOwner {
 	return ServiceOwner{DeploymentUID: config[deploymentKey], Namespace: config[namespaceKey], Name: config[nameKey], UID: config[uidKey]}
 }
 
-// Reservations returns only objects carrying the deployment's durable Service identity.
+// Reservations returns deployment hints, including broken markers. Only ReadVIP authorizes writes.
 func (c *Client) Reservations(ctx context.Context, deploymentUID string) ([]Reservation, error) {
 	if deploymentUID == "" {
 		return nil, errors.New("missing reservation scope")
@@ -556,13 +556,10 @@ func (c *Client) Reservations(ctx context.Context, deploymentUID string) ([]Rese
 	var result []Reservation
 	for _, lb := range objects {
 		owner := reservationOwner(lb.Config)
-		if owner.DeploymentUID != deploymentUID || owner.Namespace == "" || owner.UID == "" || owner.Name == "" {
+		if owner.DeploymentUID != deploymentUID {
 			continue
 		}
 		addr := netip.MustParseAddr(lb.ListenAddress)
-		if lb.Config[familyKey] != family(addr) {
-			continue
-		}
 		result = append(result, Reservation{Owner: owner, VIP: addr})
 	}
 	return result, nil
@@ -576,7 +573,10 @@ func (c *Client) DeleteReservation(ctx context.Context, res Reservation) error {
 	if _, err := c.target(server); err != nil {
 		return err
 	}
-	_, _, err := c.readReservation(server, res, probeReservation)
+	before, _, err := c.readReservation(server, res, probeReservation)
+	if err == nil && before.Config[claimsKey] != "" {
+		return ErrConflict
+	}
 	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
 		return nil
 	}

@@ -1,0 +1,142 @@
+package incus
+
+import (
+	"encoding/json"
+	"errors"
+	"github.com/lxc/incus/v7/shared/api"
+	"testing"
+)
+
+func TestConditionalProtection(t *testing.T) {
+	c, f, vip, _ := activeLBForRetry(t)
+	ctx := t.Context()
+	f.object.Description = "custom"
+	f.object.Config["user.extra"] = "keep"
+	read := func() Snapshot {
+		s, e := c.ReadVIP(ctx, "deployment", vip)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return s
+	}
+	check := func(err error) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	inventory := func() {
+		b, e := json.Marshal([]*api.NetworkLoadBalancer{f.object})
+		check(e)
+		f.listResponse = `{"type":"sync","status_code":200,"metadata":` + string(b) + "}"
+		list, e := c.Reservations(ctx, "deployment")
+		check(e)
+		if len(list) != 1 {
+			t.Fatal(list)
+		}
+	}
+	inventory()
+	s := read()
+	n := s.Clone()
+	n.Claims = []Mark{{UID: "z", Generation: 2}, {UID: "a", Generation: 1}}
+	f.staleTag = true
+	if !errors.Is(c.Commit(ctx, s, n, ""), ErrConflict) {
+		t.Fatal("accepted stale ETag")
+	}
+	check(c.Commit(ctx, read(), n, ""))
+	inventory()
+	s = read()
+	if s.Claims[0].UID != "a" || f.object.Description != "custom" || f.object.Config["user.extra"] != "keep" {
+		t.Fatal("metadata")
+	}
+	n = s.Clone()
+	n.Rules = Rules{}
+	n.Owner = ServiceOwner{DeploymentUID: "deployment"}
+	n.Claims[0].InvalidationPending = "Confirmed"
+	n.Claims[1].InvalidationPending = "Unverified"
+	check(c.Commit(ctx, s, n, ""))
+	inventory()
+	s = read()
+	n = s.Clone()
+	n.Claims[0].InvalidationPending = "Unverified"
+	if c.Commit(ctx, s, n, "") == nil {
+		t.Fatal("downgrade")
+	}
+	n.Claims[0].InvalidationPending = ""
+	check(c.Commit(ctx, s, n, "a"))
+	s = read()
+	n = s.Clone()
+	n.Claims = nil
+	if c.Commit(ctx, s, n, "z") == nil {
+		t.Fatal("dropped multiple claims")
+	}
+	n.Claims = []Mark{s.Claims[0]}
+	check(c.Commit(ctx, s, n, "z"))
+	s = read()
+	n = s.Clone()
+	n.Claims = nil
+	n.Owner = testOwner("new")
+	check(c.Commit(ctx, s, n, "a"))
+	if f.deletes != 0 || read().Owner.UID != "new" {
+		t.Fatal("not in place")
+	}
+	for _, raw := range []string{`[{"uid":"a","generation":1},{"uid":"a","generation":2}]`, `[{"uid":"a","generation":0}]`, "null"} {
+		f.object.Config[claimsKey] = raw
+		inventory()
+		if _, err := c.ReadVIP(ctx, "deployment", vip); err == nil {
+			t.Fatal("accepted broken protection")
+		}
+	}
+}
+func TestUnknownOperationBlocksHandoff(t *testing.T) {
+	for _, method := range []string{"POST", "PUT", "DELETE"} {
+		t.Run(method, func(t *testing.T) {
+			c, f, vip, _ := activeLBForRetry(t)
+			ctx := t.Context()
+			if method == "POST" {
+				f.object = nil
+			}
+			s, e := c.ReadVIP(ctx, "deployment", vip)
+			if e != nil {
+				t.Fatal(e)
+			}
+			n := s.Clone()
+			n.Exists = method != "DELETE"
+			n.Rules = Rules{}
+			if method != "PUT" {
+				n.Owner = ServiceOwner{DeploymentUID: "deployment"}
+			}
+			if method == "POST" {
+				n.Claims = []Mark{{UID: "a", Generation: 1}}
+			}
+			f.loseResponseFor = method
+			if !errors.Is(c.Commit(ctx, s, n, ""), ErrUncertain) || !c.Unresolved(vip) || c.Unresolved(vip.Next()) {
+				t.Fatal("missing ambiguity")
+			}
+			f.loseResponseFor = ""
+			cur, e := c.ReadVIP(ctx, "deployment", vip)
+			if e != nil {
+				t.Fatal(e)
+			}
+			next := cur.Clone()
+			next.Exists = true
+			next.Owner = testOwner("replacement")
+			if !errors.Is(c.Commit(ctx, cur, next, ""), ErrUncertain) {
+				t.Fatal("handoff despite ambiguity")
+			}
+			if method == "PUT" {
+				f.object.Ports = s.Rules.Ports
+				f.object.Backends = s.Rules.Backends
+				f.tag++
+				cur, e = c.ReadVIP(ctx, "deployment", vip)
+				if e != nil {
+					t.Fatal(e)
+				}
+				next = cur.Clone()
+				next.Rules = Rules{}
+				if e = c.Commit(ctx, cur, next, ""); e != nil || !c.Unresolved(vip) {
+					t.Fatal("unsafe rollback handling", e)
+				}
+			}
+		})
+	}
+}

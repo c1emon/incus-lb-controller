@@ -79,14 +79,11 @@ func TestLegacyReservationRequiresAbsentOrMatchingScope(t *testing.T) {
 	for _, key := range []string{deploymentKey, namespaceKey, nameKey} {
 		delete(server.object.Config, key)
 	}
-	if owned, err := c.OwnsReservation(t.Context(), res); err != nil || !owned {
-		t.Fatalf("recorded markerless owner: owned=%v err=%v", owned, err)
+	if owned, err := c.OwnsReservation(t.Context(), res); err == nil || owned {
+		t.Fatal("accepted missing deployment")
 	}
-	if err := c.DisableReservation(t.Context(), res); err != nil || len(server.object.Ports) != 0 {
-		t.Fatalf("close markerless listener: %v", err)
-	}
-	if err := c.UpdateReservation(t.Context(), res, rules); err != nil || len(server.object.Ports) == 0 {
-		t.Fatalf("maintain markerless listener: %v", err)
+	if err := c.UpdateReservation(t.Context(), res, rules); err == nil {
+		t.Fatal("updated missing deployment")
 	}
 	for _, value := range []string{"", res.Owner.Name} {
 		server.object.Config[nameKey] = value
@@ -109,7 +106,7 @@ func TestLegacyReservationRequiresAbsentOrMatchingScope(t *testing.T) {
 	for _, key := range []string{deploymentKey, namespaceKey, nameKey} {
 		delete(server.object.Config, key)
 	}
-	if err := c.DeleteReservation(t.Context(), res); err != nil || server.deletes != 1 {
+	if err := c.DeleteReservation(t.Context(), res); err == nil || server.deletes != 0 {
 		t.Fatalf("release markerless listener: %v", err)
 	}
 }

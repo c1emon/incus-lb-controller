@@ -11,3 +11,9 @@
 3. 消费者在创建前从已知部署配置筛选类名相等、CIDR 包含规范化 VIP、业务 Namespace 在范围内的负责方。仅当恰好匹配一个时创建。无匹配或多匹配都报配置错误，不自动降级。身份、前缀、类名或字段错误先检查 API 拒绝信息。更换 Reserve ID 必须有同代次原请求的 Invalidated 回执，显式释放必须换 ID，之后不可撤销。收到本轮 Released 后才能移除保护标记。
 
 参考 [Go 接入示例](../config/examples/preflight.go)。删除使用默认或 Background 策略，避免引入其他级联删除标记。
+
+## 核实 Incus 归属
+
+在目标项目和网络按规范化 VIP 回读，检查 `user.incus-lb.clemon.icu.` 下的 deployment-namespace-uid 和 family。仅使用时 service-namespace、service-name、uid 三项齐全。使用且保留时另有 claims，例如 `[{"uid":"a","generation":1}]`。仅保留时移除三项使用者字段，claims 非空，ports 和 backends 均显式为空数组或 null。description 和其他 user 属性不授予权限。
+
+遇到残缺身份、重复 UID、未知代次或字段缺失时保留现场，核对 Kubernetes UID 和原部署。ETag 冲突后按新快照重新计算。已知 POST、PUT、DELETE 结果不明时，核实服务端原操作、回滚和最终规则，不能凭一次 GET、重试成功或等待固定时长解除争议。其他地址可独立继续。Confirmed 表示须补报失效，Unverified 需要额外证据才能归因。不要手工覆盖清单或删除再建空 LB。
