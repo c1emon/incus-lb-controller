@@ -59,6 +59,13 @@ func (fb *familyBinding) externalCandidate(s *corev1.Service) bool {
 	return hasIngress(s, fb.Candidate) && !confirmedPublication(s, fb.Candidate)
 }
 
+// A binding can be rolled back to the same IP from an earlier allocation.
+// Only a matching publication can acknowledge the current one.
+func (fb *familyBinding) confirms(s *corev1.Service, ip netip.Addr) bool {
+	records, sources := readPublications(s)
+	return fb != nil && fb.Current == ip && records[addressFamily(ip)] == ip && fb.CurrentVersion == sources[ip].version
+}
+
 func (b familyBinding) addresses() []netip.Addr {
 	var addresses []netip.Addr
 	if b.Current.IsValid() {

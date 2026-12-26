@@ -143,7 +143,7 @@ func (r *Reconciler) allocated(ctx context.Context, c *claim, snap incus.Snapsho
 		// allocation still has to be restored and republished.
 		return errCandidate
 	}
-	if !confirmedPublication(&s, snap.VIP) || !snap.Exists || snap.Owner != r.serviceOwner(&s) {
+	if !fb.confirms(&s, snap.VIP) || !snap.Exists || snap.Owner != r.serviceOwner(&s) {
 		return errors.New("allocation evidence incomplete")
 	}
 	return nil
@@ -168,7 +168,7 @@ func (r *Reconciler) verifyFirst(ctx context.Context, c *claim, snap incus.Snaps
 			return err
 		}
 		if forwardingIssue(c, snap, services) != "" {
-			return errors.Join(errors.New("unexpected allocation backend"), r.reduce(ctx, snap, nil))
+			return errors.Join(errors.New("unexpected allocation backend"), r.stopAffected(ctx, c, snap, services))
 		}
 	}
 	return nil
@@ -358,5 +358,5 @@ func (r *Reconciler) waitForSwitch(ctx context.Context, c *claim, ip netip.Addr)
 	if e != nil {
 		return false, e
 	}
-	return b == nil || b.Families[f] == nil || b.Families[f].Current != ip || !confirmedPublication(&s, ip), nil
+	return b == nil || !b.Families[f].confirms(&s, ip), nil
 }

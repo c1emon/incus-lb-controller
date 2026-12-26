@@ -138,6 +138,16 @@ func (c *Reconciler) recoverReservation(ctx context.Context, res incus.Reservati
 			c.metrics.setCleanup(res, slotCleanup, false)
 			return true, c.stop(ctx, res)
 		case reconcileFamily, maintainCurrent:
+			// Neither a lost binding nor a disputed status commit proves
+			// that an older owned listener has finished its handoff.
+			if published := publicationRecords(&s)[f]; c.snapshots != nil && published.IsValid() {
+				if !c.allowedAddress(published) {
+					return false, errOwnership
+				}
+				if err := c.verifyRecovered(ctx, &s, published); err != nil {
+					return false, err
+				}
+			}
 			if confirmedPublication(&s, res.VIP) {
 				// The Service pass can reconstruct this lost metadata checkpoint.
 				c.metrics.setCleanup(res, slotCleanup, false)

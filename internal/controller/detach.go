@@ -248,11 +248,14 @@ func (r *Reconciler) priorDestination(ctx context.Context, ip netip.Addr) (bool,
 			return false, e
 		}
 		f := addressFamily(ip)
-		if b != nil && b.Families[f] != nil && b.Families[f].Current == ip {
+		if b != nil && b.Families[f].confirms(&svc, ip) {
 			return true, nil
 		}
 		if confirmedPublication(&svc, ip) {
 			return false, errors.Join(errors.New("awaiting Service publication checkpoint"), r.verifyRecovered(ctx, &svc, ip))
+		}
+		if b != nil && b.Families[f] != nil && b.Families[f].Current == ip {
+			return false, errors.New("waiting for Current publication evidence")
 		}
 	}
 	return false, r.detach(ctx, snap.Reservation)

@@ -26,20 +26,29 @@ func (r *Reconciler) restoreUnboundPublications(ctx context.Context, s *corev1.S
 	run.frozen = make(map[corev1.IPFamily]bool)
 	for family, addr := range records {
 		owned, err := store.owns(ctx, addr)
-		if owned && err == nil {
+		if err == nil {
 			err = r.verifyRecovered(ctx, s, addr)
 		}
 		if err != nil {
+			if errors.Is(err, errLostPublication) && hasIngress(s, addr) {
+				run.lostPublications = append(run.lostPublications, addr)
+			}
 			recoveryErr = errors.Join(recoveryErr, fmt.Errorf("%w: check published VIP %s: %w", errOwnership, addr, err))
 			run.frozen[family] = true
 			continue
 		}
 		if owned {
-			b.Families[family] = &familyBinding{Current: addr}
+			_, sources := readPublications(s)
+			b.Families[family] = &familyBinding{Current: addr, CurrentVersion: sources[addr].version}
 			run.frozen[family] = true
 		} else {
 			run.tracked[addr] = true
 		}
+	}
+	if len(run.lostPublications) > 0 {
+		run.b = b
+		run.serviceInput = r.classify(s)
+		return ctrl.Result{}, errors.Join(recoveryErr, run.withdrawLostPublications(ctx, false, run.frozen))
 	}
 	if len(run.tracked) > 0 {
 		// Withdraw only lost publications before restoring metadata. A retry

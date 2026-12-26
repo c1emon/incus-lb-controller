@@ -179,7 +179,7 @@ func TestExitCountDuringClaimOutage(t *testing.T) {
 }
 
 func TestRecreatedClaimCannotAcknowledgeOldPublication(t *testing.T) {
-	for _, rollback := range []string{"intact", "previous", "lost", "same-address", "foreign", "absent", "ownerless"} {
+	for _, rollback := range []string{"intact", "previous", "lost", "lost-absent", "lost-foreign", "same-address", "foreign", "absent", "ownerless"} {
 		t.Run(rollback, func(t *testing.T) {
 			f, m := claimFixture(t)
 			var historic string
@@ -216,18 +216,20 @@ func TestRecreatedClaimCannotAcknowledgeOldPublication(t *testing.T) {
 			if c.Status.Result != "Reserved" {
 				t.Fatal(c.Status)
 			}
+			lost := rollback == "lost" || rollback == "lost-absent" || rollback == "lost-foreign"
 			f.edit(func(s *core.Service) {
+				if lost {
+					delete(s.Annotations, bindingKey)
+					s.Finalizers = nil
+				}
 				switch rollback {
 				case "previous":
 					s.Annotations[bindingKey] = checkpoint
-				case "lost":
-					delete(s.Annotations, bindingKey)
-					s.Finalizers = nil
 				case "same-address":
 					s.Annotations[bindingKey] = historic
-				case "foreign":
+				case "foreign", "lost-foreign":
 					m.lbs[vipB] = storedLB{deploymentUID: "foreign", uid: "other"}
-				case "absent":
+				case "absent", "lost-absent":
 					delete(m.lbs, vipB)
 					delete(m.marks, vipB)
 				case "ownerless":
@@ -238,7 +240,30 @@ func TestRecreatedClaimCannotAcknowledgeOldPublication(t *testing.T) {
 			if f.step() == nil || len(m.lbs[vipB].rules.Ports) > 0 || len(m.lbs[vipA].rules.Ports) == 0 {
 				t.Fatal("promoted with a different claim UID")
 			}
-			if rollback != "lost" && rollback != "same-address" {
+			for range 2 {
+				_, _ = f.r.Reconcile(f.ctx, ctrl.Request{})
+				_ = f.step()
+			}
+			if len(m.lbs[vipA].rules.Ports) == 0 {
+				t.Fatal("collector retired the last legitimate user")
+			}
+			if rollback == "same-address" {
+				ext := explicit("check", f.get())
+				ext.Spec.VIP = vipB.String()
+				if err := f.k.Create(f.ctx, ext); err != nil {
+					t.Fatal(err)
+				}
+				for range 3 {
+					ext = attemptClaim(t, f, ext)
+				}
+				if ext.Status.Result == "Reserved" {
+					t.Fatal("confirmed a disputed allocation")
+				}
+			}
+			if lost && rollback != "lost" && hasIngress(f.get(), vipB) {
+				t.Fatal("lost publication still advertised")
+			}
+			if !lost && rollback != "same-address" {
 				f.edit(func(s *core.Service) { s.Spec.Ports[0].NodePort++ })
 				for range 3 {
 					_ = f.step()
@@ -400,30 +425,35 @@ func TestLastClaimCannotDeleteVIPWithMissingOwner(t *testing.T) {
 }
 
 func TestScopedRemovedListenerMayHaveBeenReused(t *testing.T) {
-	f, m := claimFixture(t)
-	f.edit(func(s *core.Service) {
-		s.Spec.Ports = append(s.Spec.Ports, core.ServicePort{Name: "udp", Protocol: "UDP", Port: 80, NodePort: 31081})
-	})
-	f.steps(5)
-	tcp := makeClaim(t, f, explicit("tcp", f.get()))
-	udp := explicit("udp", f.get())
-	udp.Spec.Protocol = "UDP"
-	udp = makeClaim(t, f, udp)
-	f.edit(func(s *core.Service) { s.Spec.Ports = s.Spec.Ports[1:] })
-	other := &core.Service{ObjectMeta: meta.ObjectMeta{Namespace: "outside", Name: "other", UID: "other"}}
-	other.Spec.IPFamilies = []core.IPFamily{core.IPv4Protocol}
-	other.Spec.Ports = []core.ServicePort{{Protocol: "TCP", Port: 443, NodePort: 31080}}
-	if err := f.k.Create(f.ctx, other); err != nil {
-		t.Fatal(err)
-	}
-	_ = f.step()
-	if len(m.lbs[vipA].rules.Ports) != 1 || m.lbs[vipA].rules.Ports[0].Protocol != "udp" {
-		t.Fatal("did not isolate TCP")
-	}
-	f.restart()
-	tcp = attemptClaim(t, f, tcp)
-	udp = attemptClaim(t, f, udp)
-	if tcp.Status.Result != "Unknown" || udp.Status.Result != "Reserved" {
-		t.Fatal(tcp.Status, udp.Status)
+	for _, claimFirst := range []bool{false, true} {
+		f, m := claimFixture(t)
+		f.edit(func(s *core.Service) {
+			s.Spec.Ports = append(s.Spec.Ports, core.ServicePort{Name: "udp", Protocol: "UDP", Port: 80, NodePort: 31081})
+		})
+		f.steps(5)
+		tcp := makeClaim(t, f, explicit("tcp", f.get()))
+		udp := explicit("udp", f.get())
+		udp.Spec.Protocol = "UDP"
+		udp = makeClaim(t, f, udp)
+		f.edit(func(s *core.Service) { s.Spec.Ports = s.Spec.Ports[1:] })
+		other := &core.Service{ObjectMeta: meta.ObjectMeta{Namespace: "outside", Name: "other", UID: "other"}}
+		other.Spec.IPFamilies = []core.IPFamily{core.IPv4Protocol}
+		other.Spec.Ports = []core.ServicePort{{Protocol: "TCP", Port: 443, NodePort: 31080}}
+		if err := f.k.Create(f.ctx, other); err != nil {
+			t.Fatal(err)
+		}
+		if claimFirst {
+			tcp = attemptClaim(t, f, tcp)
+		}
+		_ = f.step()
+		if len(m.lbs[vipA].rules.Ports) != 1 || m.lbs[vipA].rules.Ports[0].Protocol != "udp" {
+			t.Fatal("did not isolate TCP")
+		}
+		f.restart()
+		tcp = attemptClaim(t, f, tcp)
+		udp = attemptClaim(t, f, udp)
+		if tcp.Status.Result != "Unknown" || udp.Status.Result != "Reserved" {
+			t.Fatal(tcp.Status, udp.Status)
+		}
 	}
 }

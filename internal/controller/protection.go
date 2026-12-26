@@ -202,6 +202,22 @@ func (r *Reconciler) stopEvidence(c *claim, s incus.Snapshot, services []core.Se
 	return issue
 }
 
+// A Claim can run before the Service key. Apply the same NodePort pruning
+// so that a removed TCP listener cannot take down an unrelated UDP port.
+func (r *Reconciler) stopAffected(ctx context.Context, c *claim, snap incus.Snapshot, services []core.Service) error {
+	for i := range services {
+		s := &services[i]
+		if r.serviceOwner(s) != snap.Owner || !ownerMatches(c, snap.Owner) {
+			continue
+		}
+		b, _ := r.loadBinding(s)
+		if r.forwardingService(ctx, s, b, snap) != nil && !incus.EqualRules(snap.Rules, retainedRules(s, snap.Rules)) {
+			return r.reduce(ctx, snap, s)
+		}
+	}
+	return r.reduce(ctx, snap, nil)
+}
+
 // Capture evidence in the same conditional update that stops forwarding.
 func (r *Reconciler) recordStop(ctx context.Context, s incus.Snapshot, n *incus.Snapshot) (direct []*claim) {
 	if len(s.Rules.Ports) == 0 {
@@ -278,7 +294,7 @@ func (r *Reconciler) recoverExplicit(ctx context.Context, c *claim) (bool, error
 	if len(s.Rules.Ports) > 0 && (r.unresolved(ip) || i >= 0 && s.Claims[i].InvalidationPending != "") {
 		services, err := r.services(ctx)
 		if err != nil || forwardingIssue(c, s, services) != "" {
-			if err := r.reduce(ctx, s, nil); err != nil {
+			if err := r.stopAffected(ctx, c, s, services); err != nil {
 				return true, err
 			}
 			return true, nil
@@ -324,7 +340,7 @@ func (r *Reconciler) recoverExplicit(ctx context.Context, c *claim) (bool, error
 	if s.Exists && len(s.Rules.Ports) > 0 {
 		services, err := r.services(ctx)
 		if issue := forwardingIssue(c, s, services); issue != "" {
-			if e = r.reduce(ctx, s, nil); e != nil {
+			if e = r.stopAffected(ctx, c, s, services); e != nil {
 				return true, r.unknown(ctx, c, e)
 			}
 			if i < 0 && !restoreHold && issue == "Confirmed" {
