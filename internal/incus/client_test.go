@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/lxc/incus/v7/shared/api"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 // A synchronous API double exercises SDK routing, response parsing and If-Match.
@@ -241,9 +242,13 @@ func TestAPILifecycle(t *testing.T) {
 		t.Fatal("create was not idempotent or ownership markers missing")
 	}
 	f.object.Config["user.other"] = "test"
+	beforeConflict := testutil.ToFloat64(apiErrors)
 	f.staleTag = true
 	if err = c.stopRules(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}); err == nil || strings.Contains(err.Error(), "private") || !errors.Is(err, ErrConflict) || c.Unresolved(vip) {
 		t.Fatalf("stale ETag classification: %v", err)
+	}
+	if delta := testutil.ToFloat64(apiErrors) - beforeConflict; delta != 1 {
+		t.Fatalf("PUT 412 counted %v failures, want 1", delta)
 	}
 	if len(f.object.Ports) != 1 {
 		t.Fatal("conflicting update overwrote ports")
@@ -286,6 +291,7 @@ func TestAPICreateRaceAndForeignOwnership(t *testing.T) {
 	if err = c.stopRules(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("absent: %v", err)
 	}
+	before := testutil.ToFloat64(apiErrors)
 	f.afterCreate = func(obj *api.NetworkLoadBalancer) int {
 		obj.Config[uidKey] = "foreign"
 		return http.StatusConflict
@@ -300,6 +306,9 @@ func TestAPICreateRaceAndForeignOwnership(t *testing.T) {
 	}
 	if err = c.deleteOwned(ctx, Reservation{Owner: testOwner("owner"), VIP: vip}); err != nil {
 		t.Fatal(err)
+	}
+	if delta := testutil.ToFloat64(apiErrors) - before; delta != 1 {
+		t.Fatalf("only the POST 409 should count, got %v", delta)
 	}
 	if f.posts != 1 || f.puts != 0 || f.deletes != 0 || f.object.Config[uidKey] != "foreign" {
 		t.Fatal("modified foreign object")
@@ -409,6 +418,7 @@ func TestAPICreateFailureOwnership(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			before := testutil.ToFloat64(apiErrors)
 			vip := netip.MustParseAddr("192.0.2.17")
 			err = c.ensureRules(t.Context(), Reservation{Owner: testOwner("owner"), VIP: vip}, Rules{})
 			if err == nil || strings.Contains(err.Error(), "private") || errors.Is(err, ErrNotFound) {
@@ -419,6 +429,13 @@ func TestAPICreateFailureOwnership(t *testing.T) {
 			}
 			if errors.Is(err, ErrConflict) != tc.conflict || errors.Is(err, ErrUncertain) != tc.uncertain || c.Unresolved(vip) != tc.uncertain {
 				t.Fatalf("unexpected POST classification: %v", err)
+			}
+			want := float64(1) // The rejected or ambiguous POST.
+			if tc.readAfter == http.StatusForbidden {
+				want++
+			} // The independent verification GET.
+			if got := testutil.ToFloat64(apiErrors) - before; got != want {
+				t.Fatalf("counted %v failed requests, want %v", got, want)
 			}
 			if f.posts != 1 || f.gets != tc.gets || f.puts != 0 || f.deletes != 0 {
 				t.Fatal("unexpected follow-up requests")

@@ -221,6 +221,8 @@ func (c *Client) Commit(ctx context.Context, old, next Snapshot, resolvedUID str
 	}
 	if err != nil {
 		if api.StatusErrorCheck(err, 409, 412) {
+			// The failed write and its diagnostic read are separate requests.
+			recordRequestFailure(err)
 			_, readErr := c.ReadVIP(ctx, dep, vip)
 			return errors.Join(ErrConflict, readErr)
 		}
