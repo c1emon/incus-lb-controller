@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/netip"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	core "k8s.io/api/core/v1"
 	discovery "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -21,7 +22,7 @@ import (
 )
 
 const LeaseName = "incus-lb-controller"
-const waitingVIPIndex = "incus-lb.clemon.icu/waiting-vip"
+const waitingVIPIndex = lbapi.Group + "/waiting-vip"
 
 func (r *Reconciler) SetupWithManager(m ctrl.Manager) error {
 	ready := make(chan struct{})

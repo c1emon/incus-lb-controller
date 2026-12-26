@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -20,13 +21,13 @@ func (r *reconcileView) reconcileService(ctx context.Context, s *corev1.Service)
 	leaving, shutdown := input.leaving, input.shutdown()
 	portErr, restriction := input.portErr, input.restriction
 	restricted := restriction != ""
-	const sourceRangesReason = "UnsupportedLoadBalancerSourceRanges"
+	const sourceRangesReason = lbapi.ReasonUnsupportedLoadBalancerSourceRanges
 	sourceRangesMessage := "Unsupported source restriction in " + restriction
 	if restricted && !leaving {
 		r.warn(s, sourceRangesReason, sourceRangesMessage)
 	}
 	if portErr != nil && !leaving {
-		r.warn(s, "InvalidPorts", portErr.Error())
+		r.warn(s, lbapi.ReasonInvalidPorts, portErr.Error())
 	}
 	b, err := r.loadBinding(s)
 	if err == nil {
@@ -100,8 +101,8 @@ func (r *reconcileView) reconcileService(ctx context.Context, s *corev1.Service)
 		r.metrics.observedCleanup(s)
 	}
 	if leaving && b == nil {
-		removed := meta.RemoveStatusCondition(&s.Status.Conditions, requestCondition)
-		if meta.RemoveStatusCondition(&s.Status.Conditions, syncCondition) || removed {
+		removed := meta.RemoveStatusCondition(&s.Status.Conditions, lbapi.ConditionIPRequestSatisfied)
+		if meta.RemoveStatusCondition(&s.Status.Conditions, lbapi.ConditionReconciled) || removed {
 			return ctrl.Result{}, r.Client.Status().Update(ctx, s)
 		}
 		return ctrl.Result{}, nil
@@ -190,18 +191,18 @@ func (r *reconcileView) reconcileService(ctx context.Context, s *corev1.Service)
 			return ctrl.Result{RequeueAfter: time.Millisecond}, errors.Join(parkErr, recoveryErr)
 		}
 	}
-	if recovery.err == nil && run.inputReason != "OwnershipUnknown" {
+	if recovery.err == nil && run.inputReason != lbapi.ReasonOwnershipUnknown {
 		defer r.metrics.observedCleanup(s)
 	}
 	if requestErr != nil {
-		run.inputReason, run.inputMessage = "InvalidVIPRequest", requestErr.Error()
-		r.warn(s, "InvalidVIPRequest", requestErr.Error())
+		run.inputReason, run.inputMessage = lbapi.ReasonInvalidVIPRequest, requestErr.Error()
+		r.warn(s, lbapi.ReasonInvalidVIPRequest, requestErr.Error())
 	}
 	if restricted {
 		run.inputReason, run.inputMessage = sourceRangesReason, sourceRangesMessage
 	}
 	if portErr != nil && !restricted {
-		run.inputReason, run.inputMessage = "InvalidPorts", portErr.Error()
+		run.inputReason, run.inputMessage = lbapi.ReasonInvalidPorts, portErr.Error()
 	}
 	if b == nil && (run.request == nil || shutdown) {
 		return run.finish(ctx, nil)

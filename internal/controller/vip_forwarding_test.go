@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -15,7 +16,7 @@ func TestNodePortReuseRequiresSameFamily(t *testing.T) {
 	f.r.WatchNamespaces = nil
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIP6Annotation] = vip6.String()
+		s.Annotations[lbapi.VIP6Annotation] = vip6.String()
 	})
 	f.steps(5)
 	a := makeClaim(t, f, explicit("v4", f.get()))
@@ -48,17 +49,17 @@ func TestScopedRemovedListenerMayHaveBeenReused(t *testing.T) {
 	for _, claimFirst := range []bool{false, true} {
 		f, m := claimFixture(t)
 		f.edit(func(s *corev1.Service) {
-			s.Spec.Ports = append(s.Spec.Ports, corev1.ServicePort{Name: "udp", Protocol: "UDP", Port: 80, NodePort: 31081})
+			s.Spec.Ports = append(s.Spec.Ports, corev1.ServicePort{Name: "udp", Protocol: lbapi.ProtocolUDP, Port: 80, NodePort: 31081})
 		})
 		f.steps(5)
 		tcp := makeClaim(t, f, explicit("tcp", f.get()))
 		udp := explicit("udp", f.get())
-		udp.Spec.Protocol = "UDP"
+		udp.Spec.Protocol = lbapi.ProtocolUDP
 		udp = makeClaim(t, f, udp)
 		f.edit(func(s *corev1.Service) { s.Spec.Ports = s.Spec.Ports[1:] })
 		other := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "outside", Name: "other", UID: "other"}}
 		other.Spec.IPFamilies = []corev1.IPFamily{corev1.IPv4Protocol}
-		other.Spec.Ports = []corev1.ServicePort{{Protocol: "TCP", Port: 443, NodePort: 31080}}
+		other.Spec.Ports = []corev1.ServicePort{{Protocol: lbapi.ProtocolTCP, Port: 443, NodePort: 31080}}
 		if err := f.k.Create(f.ctx, other); err != nil {
 			t.Fatal(err)
 		}
@@ -94,14 +95,14 @@ func TestPendingEndpointDoesNotReportSuccess(t *testing.T) {
 	_ = makeClaim(t, f, explicit("endpoint", f.get()))
 	f.edit(func(s *corev1.Service) {
 		s.Spec.Ports[0].NodePort++
-		s.Spec.Ports = append(s.Spec.Ports, corev1.ServicePort{Name: "udp", Protocol: "UDP", Port: 80, NodePort: 31082})
+		s.Spec.Ports = append(s.Spec.Ports, corev1.ServicePort{Name: "udp", Protocol: lbapi.ProtocolUDP, Port: 80, NodePort: 31082})
 	})
 	_ = f.step()
 	if len(m.lbs[vipA].rules.Ports) != 1 || m.lbs[vipA].rules.Ports[0].Protocol != "udp" || !hasIngress(f.get(), vipA) || m.marks[vipA][0].InvalidationPending != "Unverified" {
 		t.Fatal("missing UDP or pending TCP", m.lbs[vipA], m.marks[vipA])
 	}
 	for _, cond := range f.get().Status.Conditions {
-		if cond.Type == syncCondition && cond.Status == "False" {
+		if cond.Type == lbapi.ConditionReconciled && cond.Status == "False" {
 			return
 		}
 	}

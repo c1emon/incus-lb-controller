@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -50,7 +51,7 @@ func TestExitWithAmbiguousOwnedIngress(t *testing.T) {
 				})
 			}
 			f.store.deleteFailure = vipB
-			if err := f.step(); err == nil || !slices.Contains(f.get().Finalizers, Finalizer) {
+			if err := f.step(); err == nil || !slices.Contains(f.get().Finalizers, lbapi.ServiceFinalizer) {
 				t.Fatal("failed deletion did not retain the finalizer")
 			}
 			if _, exists := f.store.lbs[vipA]; exists || len(f.store.lbs[vipB].rules.Ports) != 0 {
@@ -63,7 +64,7 @@ func TestExitWithAmbiguousOwnedIngress(t *testing.T) {
 			f.restart()
 			f.steps(1)
 			s := f.get()
-			if slices.Contains(s.Finalizers, Finalizer) || s.Annotations[bindingKey] != "" || hasIngress(s, vipB) ||
+			if slices.Contains(s.Finalizers, lbapi.ServiceFinalizer) || s.Annotations[lbapi.BindingAnnotation] != "" || hasIngress(s, vipB) ||
 				!meta.IsStatusConditionTrue(s.Status.Conditions, "OtherReady") {
 				t.Fatal("incomplete cleanup or changed unrelated condition")
 			}
@@ -105,7 +106,7 @@ func TestExitStatusConflictPreservesOwnershipEvidence(t *testing.T) {
 	f.r.Client = f.k
 	f.restart()
 	f.steps(1)
-	if s := f.get(); slices.Contains(s.Finalizers, Finalizer) || hasIngress(s, vipA) || hasIngress(s, vipB) || !hasIngress(s, vipC) {
+	if s := f.get(); slices.Contains(s.Finalizers, lbapi.ServiceFinalizer) || hasIngress(s, vipA) || hasIngress(s, vipB) || !hasIngress(s, vipC) {
 		t.Fatal("did not finish withdrawal after conflict")
 	}
 }
@@ -122,7 +123,7 @@ func TestFinalizerWriteConflictAfterLastDelete(t *testing.T) {
 	if err := f.step(); !apierrors.IsConflict(err) {
 		t.Fatalf("expected finalizer write conflict, got %v", err)
 	}
-	if len(f.store.lbs) != 0 || !slices.Contains(f.get().Finalizers, Finalizer) {
+	if len(f.store.lbs) != 0 || !slices.Contains(f.get().Finalizers, lbapi.ServiceFinalizer) {
 		t.Fatal("expected successful external delete before the finalizer checkpoint")
 	}
 	f.store.lbs[vipA] = replacement
@@ -154,7 +155,7 @@ func TestBlockedFinalizerDoesNotRewriteStableFailure(t *testing.T) {
 		t.Fatalf("expected metadata denial: %v", err)
 	}
 	s := f.get()
-	c := meta.FindStatusCondition(s.Status.Conditions, syncCondition)
+	c := meta.FindStatusCondition(s.Status.Conditions, lbapi.ConditionReconciled)
 	if c == nil || c.Reason != "CleanupPending" || len(f.store.lbs) != 0 {
 		t.Fatalf("unexpected cleanup state: %+v", c)
 	}
@@ -176,7 +177,7 @@ func TestDeletingServiceWithDamagedBindingClosesVerifiedListeners(t *testing.T) 
 	s := f.get()
 	owner := f.r.serviceOwner(s)
 	f.r.Store = &unboundReservationStore{f.store, []incus.Reservation{{Owner: owner, VIP: vipA}}}
-	f.edit(func(s *corev1.Service) { delete(s.Annotations, bindingKey) })
+	f.edit(func(s *corev1.Service) { delete(s.Annotations, lbapi.BindingAnnotation) })
 	if err := f.k.Delete(f.ctx, f.get()); err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +185,7 @@ func TestDeletingServiceWithDamagedBindingClosesVerifiedListeners(t *testing.T) 
 		t.Fatalf("missing checkpoint diagnosis: %v", err)
 	}
 	lb, found := f.store.lbs[vipA]
-	if !found || len(lb.rules.Ports)+len(lb.rules.Backends) != 0 || !slices.Contains(f.get().Finalizers, Finalizer) {
+	if !found || len(lb.rules.Ports)+len(lb.rules.Backends) != 0 || !slices.Contains(f.get().Finalizers, lbapi.ServiceFinalizer) {
 		t.Fatal("deleting Service lost ownership evidence or continued forwarding")
 	}
 }
@@ -192,11 +193,11 @@ func TestDeletingServiceWithDamagedBindingClosesVerifiedListeners(t *testing.T) 
 func TestExitClosesPublishedVIPDespiteStaleBindingAndInventoryFailure(t *testing.T) {
 	f := newReconcileFixture(t)
 	f.steps(4)
-	old := f.get().Annotations[bindingKey]
+	old := f.get().Annotations[lbapi.BindingAnnotation]
 	f.request(vipB)
 	f.steps(5)
 	f.status(true, vipB)
-	f.edit(func(s *corev1.Service) { s.Annotations[bindingKey] = old })
+	f.edit(func(s *corev1.Service) { s.Annotations[lbapi.BindingAnnotation] = old })
 	svc := f.get()
 	svc.Status.LoadBalancer.Ingress = nil
 	if err := f.k.Status().Update(f.ctx, svc); err != nil {
@@ -210,7 +211,7 @@ func TestExitClosesPublishedVIPDespiteStaleBindingAndInventoryFailure(t *testing
 		t.Fatalf("missing inventory error: %v", err)
 	}
 	obj, ok := f.store.lbs[vipB]
-	if !ok || len(obj.rules.Ports)+len(obj.rules.Backends) != 0 || !slices.Contains(f.get().Finalizers, Finalizer) || !confirmedPublication(f.get(), vipB) {
+	if !ok || len(obj.rules.Ports)+len(obj.rules.Backends) != 0 || !slices.Contains(f.get().Finalizers, lbapi.ServiceFinalizer) || !confirmedPublication(f.get(), vipB) {
 		t.Fatal("lost cleanup evidence or left a known VIP forwarding")
 	}
 }

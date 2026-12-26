@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -115,7 +116,7 @@ func (c *reconcileView) recoverReservation(ctx context.Context, res incus.Reserv
 	// A finalizer defers the cleanup decision to the Service pass. Only its
 	// binding classification can supersede a previously confirmed exit claim.
 	var cached corev1.Service
-	if err := c.Client.Get(ctx, key, &cached); err == nil && string(cached.UID) == res.Owner.UID && slices.Contains(cached.Finalizers, Finalizer) {
+	if err := c.Client.Get(ctx, key, &cached); err == nil && string(cached.UID) == res.Owner.UID && slices.Contains(cached.Finalizers, lbapi.ServiceFinalizer) {
 		return true, nil
 	}
 	err := c.Reader.Get(ctx, key, &s)
@@ -126,8 +127,8 @@ func (c *reconcileView) recoverReservation(ctx context.Context, res incus.Reserv
 		return false, errors.New("incomplete Service ownership response")
 	}
 	if err == nil && string(s.UID) == res.Owner.UID {
-		_, marked := s.Annotations[bindingKey]
-		if marked || slices.Contains(s.Finalizers, Finalizer) {
+		_, marked := s.Annotations[lbapi.BindingAnnotation]
+		if marked || slices.Contains(s.Finalizers, lbapi.ServiceFinalizer) {
 			return true, nil
 		}
 		input := c.classify(&s)

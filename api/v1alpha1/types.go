@@ -8,9 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-const Group = "incus-lb.clemon.icu"
-
-var GroupVersion = schema.GroupVersion{Group: Group, Version: "v1alpha1"}
+var GroupVersion = schema.GroupVersion{Group: Group, Version: Version}
 
 func AddToScheme(s *runtime.Scheme) error {
 	s.AddKnownTypes(GroupVersion, &VIPReservationClaim{}, &VIPReservationClaimList{})

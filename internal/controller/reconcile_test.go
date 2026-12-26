@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
@@ -14,11 +15,11 @@ func TestLifecycleFirstBindAndPartialConflict(t *testing.T) {
 	f := newReconcileFixture(t)
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIP6Annotation] = vip6.String()
+		s.Annotations[lbapi.VIP6Annotation] = vip6.String()
 	})
 	f.store.lbs[vip6] = foreignLB("someone-else")
 	f.steps(1)
-	if len(f.store.lbs) != 1 || !slices.Contains(f.get().Finalizers, Finalizer) || f.get().Annotations[bindingKey] == "" {
+	if len(f.store.lbs) != 1 || !slices.Contains(f.get().Finalizers, lbapi.ServiceFinalizer) || f.get().Annotations[lbapi.BindingAnnotation] == "" {
 		t.Fatal("missing durable reservation before first external write")
 	}
 	if f.step() == nil {
@@ -109,7 +110,7 @@ func TestLifecycleSourceRangeShutdownAndRecovery(t *testing.T) {
 	// Make status publication race a Service change *after* both objects have
 	// listeners. Optimistic concurrency must reject publication of B.
 	f.beforePublication(vipB, func() {
-		f.edit(func(s *corev1.Service) { restrict(s); s.Annotations[VIP4Annotation] = "invalid" })
+		f.edit(func(s *corev1.Service) { restrict(s); s.Annotations[lbapi.VIP4Annotation] = "invalid" })
 	})
 	if err := f.step(); !apierrors.IsConflict(err) {
 		t.Fatalf("expected status conflict, got %v", err)
@@ -136,7 +137,7 @@ func TestLifecycleSourceRangeShutdownAndRecovery(t *testing.T) {
 	f.edit(func(s *corev1.Service) {
 		s.Spec.LoadBalancerSourceRanges = nil
 		s.Spec.Ports[0].NodePort = 31222
-		s.Annotations[VIP4Annotation] = vipB.String()
+		s.Annotations[lbapi.VIP4Annotation] = vipB.String()
 	})
 	f.steps(4)
 	f.status(true, vipB)
@@ -155,10 +156,10 @@ func TestLifecycleShrinkFamilyAndDelete(t *testing.T) {
 	f := newReconcileFixture(t)
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIP6Annotation] = vip6.String()
+		s.Annotations[lbapi.VIP6Annotation] = vip6.String()
 	})
 	f.steps(3)
-	f.edit(func(s *corev1.Service) { delete(s.Annotations, VIP6Annotation) })
+	f.edit(func(s *corev1.Service) { delete(s.Annotations, lbapi.VIP6Annotation) })
 	f.steps(1)
 	f.status(false, vipA, vip6)
 	f.edit(func(s *corev1.Service) { s.Spec.IPFamilies = s.Spec.IPFamilies[:1] })
@@ -177,7 +178,7 @@ func TestLifecycleShrinkFamilyAndDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.store.deleteFailure = vipA
-	if f.step() == nil || !slices.Contains(f.get().Finalizers, Finalizer) {
+	if f.step() == nil || !slices.Contains(f.get().Finalizers, lbapi.ServiceFinalizer) {
 		t.Fatal("lost finalizer despite timeout")
 	}
 	f.store.lbs[vipA] = foreignLB("new-uid")
@@ -200,7 +201,7 @@ func TestLifecycleScopeRecovery(t *testing.T) {
 	}
 	original := f.r.Allowed
 	f.r.Allowed = []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")}
-	if f.step() == nil || f.store.lbs[vipA].uid == "" || !slices.Contains(f.get().Finalizers, Finalizer) {
+	if f.step() == nil || f.store.lbs[vipA].uid == "" || !slices.Contains(f.get().Finalizers, lbapi.ServiceFinalizer) {
 		t.Fatal("narrowed scope discarded cleanup information")
 	}
 	f.r.Allowed = original
@@ -281,7 +282,7 @@ func TestInvalidRequestClosesUnpublishedCandidate(t *testing.T) {
 	f.steps(1)
 	f.beforePublication(vipB, func() {
 		f.edit(func(s *corev1.Service) {
-			delete(s.Annotations, VIP4Annotation)
+			delete(s.Annotations, lbapi.VIP4Annotation)
 			s.Spec.Ports[0].NodePort = 31111
 		})
 	})

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	v "github.com/c1emon/incus-lb-controller/api/v1alpha1"
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -208,7 +208,7 @@ type reconcileFixture struct {
 func newReconcileFixture(t *testing.T) *reconcileFixture {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	if err := v.AddToScheme(scheme); err != nil {
+	if err := lbapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	if err := corev1.AddToScheme(scheme); err != nil {
@@ -217,7 +217,7 @@ func newReconcileFixture(t *testing.T) *reconcileFixture {
 	if err := discoveryv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	s := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "apps", UID: "first-uid", Annotations: map[string]string{VIP4Annotation: vipA.String()}}, Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer, LoadBalancerClass: ptr.To(LoadBalancerClass), IPFamilies: []corev1.IPFamily{corev1.IPv4Protocol}, ExternalTrafficPolicy: corev1.ServiceExternalTrafficPolicyCluster, Ports: []corev1.ServicePort{{Name: "http", Protocol: corev1.ProtocolTCP, Port: 80, NodePort: 31080}}}}
+	s := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "apps", UID: "first-uid", Annotations: map[string]string{lbapi.VIP4Annotation: vipA.String()}}, Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer, LoadBalancerClass: ptr.To(lbapi.LoadBalancerClass), IPFamilies: []corev1.IPFamily{corev1.IPv4Protocol}, ExternalTrafficPolicy: corev1.ServiceExternalTrafficPolicyCluster, Ports: []corev1.ServicePort{{Name: "http", Protocol: corev1.ProtocolTCP, Port: 80, NodePort: 31080}}}}
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker", Labels: map[string]string{"ingress": "yes"}}, Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}, Addresses: []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "10.20.0.8"}, {Type: corev1.NodeInternalIP, Address: "fd42::8"}}}}
 	k := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(s, node, &claim{}).WithObjects(s, node).Build()
 	store := &testLBStore{marks: make(map[netip.Addr][]incus.Mark), lbs: make(map[netip.Addr]storedLB), created: make(map[netip.Addr]int)}
@@ -242,7 +242,7 @@ func (f *reconcileFixture) edit(fn func(*corev1.Service)) {
 	}
 }
 func (f *reconcileFixture) request(vip netip.Addr) {
-	f.edit(func(s *corev1.Service) { s.Annotations[VIP4Annotation] = vip.String() })
+	f.edit(func(s *corev1.Service) { s.Annotations[lbapi.VIP4Annotation] = vip.String() })
 }
 func (f *reconcileFixture) view() *reconcileView {
 	f.t.Helper()
@@ -297,7 +297,7 @@ func (f *reconcileFixture) status(satisfied bool, ips ...netip.Addr) {
 	if !slices.Equal(actual, ips) {
 		f.t.Fatalf("published %v want %v", actual, ips)
 	}
-	condition := meta.FindStatusCondition(s.Status.Conditions, requestCondition)
+	condition := meta.FindStatusCondition(s.Status.Conditions, lbapi.ConditionIPRequestSatisfied)
 	want := metav1.ConditionFalse
 	if satisfied {
 		want = metav1.ConditionTrue

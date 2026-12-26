@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -42,19 +43,19 @@ func TestTransferUnpublishedCandidate(t *testing.T) {
 			successor.Name = "successor"
 			successor.ResourceVersion = ""
 			successor.Spec.Ports[0].NodePort++
-			successor.Annotations[VIP4Annotation] = vipB.String()
+			successor.Annotations[lbapi.VIP4Annotation] = vipB.String()
 			f.steps(5)
-			checkpoint := f.get().Annotations[bindingKey]
+			checkpoint := f.get().Annotations[lbapi.BindingAnnotation]
 			c := proposal("reserved", f.get())
 			c.Spec.VIP = vipB.String()
 			c = makeClaim(t, f, c)
 			f.edit(func(s *corev1.Service) {
 				s.Spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyLocal
 				if mode == "reference" || mode == "rolled-reference" || mode == "rolled-deleted" {
-					delete(s.Annotations, VIP4Annotation)
-					s.Annotations[VIP4ClaimAnnotation] = c.Name
+					delete(s.Annotations, lbapi.VIP4Annotation)
+					s.Annotations[lbapi.VIP4ClaimAnnotation] = c.Name
 				} else {
-					s.Annotations[VIP4Annotation] = vipB.String()
+					s.Annotations[lbapi.VIP4Annotation] = vipB.String()
 				}
 			})
 			f.steps(4)
@@ -79,10 +80,10 @@ func TestTransferUnpublishedCandidate(t *testing.T) {
 				c = runClaim(t, f, c, 2)
 			}
 			if mode == "removed" {
-				f.edit(func(s *corev1.Service) { delete(s.Annotations, VIP4Annotation) })
+				f.edit(func(s *corev1.Service) { delete(s.Annotations, lbapi.VIP4Annotation) })
 			}
 			if mode == "rolled-reference" || mode == "rolled-direct" || mode == "rolled-deleted" || mode == "rolled-blocked" {
-				f.edit(func(s *corev1.Service) { s.Annotations[bindingKey] = checkpoint })
+				f.edit(func(s *corev1.Service) { s.Annotations[lbapi.BindingAnnotation] = checkpoint })
 			}
 			if err := f.k.Create(f.ctx, successor); err != nil {
 				t.Fatal(err)
@@ -91,7 +92,7 @@ func TestTransferUnpublishedCandidate(t *testing.T) {
 			if mode == "rolled-blocked" {
 				f.edit(func(s *corev1.Service) {
 					s.Spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyCluster
-					s.Annotations[VIP4Annotation] = vipC.String()
+					s.Annotations[lbapi.VIP4Annotation] = vipC.String()
 				})
 				peer := f.r.Store.(*testLBStore)
 				f.r.Store = blockedDetach{peer}
@@ -125,13 +126,13 @@ func TestTransferUnpublishedCandidate(t *testing.T) {
 func TestRolledBackCurrentCannotReopenTransferredCandidate(t *testing.T) {
 	f, m := claimFixture(t)
 	f.steps(5)
-	old := f.get().Annotations[bindingKey]
+	old := f.get().Annotations[lbapi.BindingAnnotation]
 	x := proposal("source", f.get())
 	x.Spec.VIP = vipB.String()
 	x = makeClaim(t, f, x)
 	f.edit(func(s *corev1.Service) {
-		delete(s.Annotations, VIP4Annotation)
-		s.Annotations[VIP4ClaimAnnotation] = x.Name
+		delete(s.Annotations, lbapi.VIP4Annotation)
+		s.Annotations[lbapi.VIP4ClaimAnnotation] = x.Name
 	})
 	f.steps(6)
 	if err := f.k.Delete(f.ctx, x); err != nil {
@@ -142,7 +143,7 @@ func TestRolledBackCurrentCannotReopenTransferredCandidate(t *testing.T) {
 	}
 	y := makeClaim(t, f, proposal("destination", f.get()))
 	f.edit(func(s *corev1.Service) {
-		s.Annotations[VIP4ClaimAnnotation] = y.Name
+		s.Annotations[lbapi.VIP4ClaimAnnotation] = y.Name
 		s.Spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyLocal
 	})
 	f.steps(4)
@@ -159,7 +160,7 @@ func TestRolledBackCurrentCannotReopenTransferredCandidate(t *testing.T) {
 		t.Fatal(y.Status)
 	}
 	f.edit(func(s *corev1.Service) {
-		s.Annotations[bindingKey] = old
+		s.Annotations[lbapi.BindingAnnotation] = old
 		s.Spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyCluster
 	})
 	f.restart()
@@ -184,8 +185,8 @@ func TestTransferWhileSwitchAwaitingCheckpoint(t *testing.T) {
 	f, m := claimFixture(t)
 	c := makeClaim(t, f, proposal("move", f.get()))
 	f.edit(func(s *corev1.Service) {
-		delete(s.Annotations, VIP4Annotation)
-		s.Annotations[VIP4ClaimAnnotation] = c.Name
+		delete(s.Annotations, lbapi.VIP4Annotation)
+		s.Annotations[lbapi.VIP4ClaimAnnotation] = c.Name
 	})
 	f.steps(5)
 	c.Spec.VIP = vipB.String()
@@ -211,13 +212,13 @@ func TestTransferWhileSwitchAwaitingCheckpoint(t *testing.T) {
 func TestRepeatedMoveCannotReusePreviousClaimPublication(t *testing.T) {
 	f, m := claimFixture(t)
 	f.steps(5)
-	historical := f.get().Annotations[bindingKey]
+	historical := f.get().Annotations[lbapi.BindingAnnotation]
 	x := proposal("source", f.get())
 	x.Spec.VIP = vipB.String()
 	x = makeClaim(t, f, x)
 	f.edit(func(s *corev1.Service) {
-		delete(s.Annotations, VIP4Annotation)
-		s.Annotations[VIP4ClaimAnnotation] = x.Name
+		delete(s.Annotations, lbapi.VIP4Annotation)
+		s.Annotations[lbapi.VIP4ClaimAnnotation] = x.Name
 	})
 	f.steps(6)
 	f.status(true, vipB)
@@ -230,8 +231,8 @@ func TestRepeatedMoveCannotReusePreviousClaimPublication(t *testing.T) {
 		x = runClaim(t, f, x, rounds)
 	}
 	f.edit(func(s *corev1.Service) {
-		delete(s.Annotations, VIP4ClaimAnnotation)
-		s.Annotations[VIP4Annotation] = vipA.String()
+		delete(s.Annotations, lbapi.VIP4ClaimAnnotation)
+		s.Annotations[lbapi.VIP4Annotation] = vipA.String()
 		s.Spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyLocal
 	})
 	move(vipA, 3)
@@ -240,9 +241,9 @@ func TestRepeatedMoveCannotReusePreviousClaimPublication(t *testing.T) {
 		t.Fatal("expected unpublished candidate A", x.Status)
 	}
 	f.edit(func(s *corev1.Service) {
-		s.Annotations[bindingKey] = historical
-		delete(s.Annotations, VIP4Annotation)
-		s.Annotations[VIP4ClaimAnnotation] = x.Name
+		s.Annotations[lbapi.BindingAnnotation] = historical
+		delete(s.Annotations, lbapi.VIP4Annotation)
+		s.Annotations[lbapi.VIP4ClaimAnnotation] = x.Name
 	})
 	move(vipB, 1)
 	if x.Status.CurrentVIP != vipA.String() || x.Status.CandidateVIP != vipB.String() {

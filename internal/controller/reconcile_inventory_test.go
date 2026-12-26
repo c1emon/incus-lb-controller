@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -21,7 +22,7 @@ func TestInventoryFailureMaintainsPublishedListeners(t *testing.T) {
 	f.edit(func(s *corev1.Service) {
 		s.Spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyLocal
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIP6Annotation] = vip6.String()
+		s.Annotations[lbapi.VIP6Annotation] = vip6.String()
 	})
 	ep := desiredTestSlice(discoveryv1.AddressTypeIPv6, "http", "worker")
 	ep.Name = "web-v6"
@@ -34,7 +35,7 @@ func TestInventoryFailureMaintainsPublishedListeners(t *testing.T) {
 	if f.step() == nil {
 		t.Fatal("expected pending IPv4 cleanup")
 	}
-	checkpoint := f.get().Annotations[bindingKey]
+	checkpoint := f.get().Annotations[lbapi.BindingAnnotation]
 	if len(f.store.lbs[vip6].rules.Ports) == 0 {
 		t.Fatal("missing initial IPv6 listener")
 	}
@@ -47,7 +48,7 @@ func TestInventoryFailureMaintainsPublishedListeners(t *testing.T) {
 		if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("expected inventory failure, got %v", err)
 		}
-		if s := f.get(); s.Annotations[bindingKey] != checkpoint || !slices.Contains(s.Finalizers, Finalizer) {
+		if s := f.get(); s.Annotations[lbapi.BindingAnnotation] != checkpoint || !slices.Contains(s.Finalizers, lbapi.ServiceFinalizer) {
 			t.Fatal("lost recovery checkpoint")
 		}
 	}
@@ -64,8 +65,8 @@ func TestInventoryFailureMaintainsPublishedListeners(t *testing.T) {
 	}
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = s.Spec.IPFamilies[:1]
-		s.Annotations[VIP4Annotation] = vipA.String()
-		delete(s.Annotations, VIP6Annotation)
+		s.Annotations[lbapi.VIP4Annotation] = vipA.String()
+		delete(s.Annotations, lbapi.VIP6Annotation)
 	})
 	delete(f.store.lbs, vipA)
 	// An unavailable point read leaves the last publication intact.
@@ -122,11 +123,11 @@ func TestStaleBindingWithdrawsReassignedPublicationWithoutDiscovery(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			f := newReconcileFixture(t)
 			f.steps(4)
-			stale := f.get().Annotations[bindingKey]
+			stale := f.get().Annotations[lbapi.BindingAnnotation]
 			f.request(vipB)
 			f.steps(2)
 			f.status(true, vipB)
-			f.edit(func(s *corev1.Service) { s.Annotations[bindingKey] = stale })
+			f.edit(func(s *corev1.Service) { s.Annotations[lbapi.BindingAnnotation] = stale })
 			foreign := f.store.lbs[vipB]
 			foreign.uid = "new-owner"
 			f.store.lbs[vipB] = foreign
@@ -139,7 +140,7 @@ func TestStaleBindingWithdrawsReassignedPublicationWithoutDiscovery(t *testing.T
 					}
 					f.status(false)
 					s := f.get()
-					if !confirmedPublication(s, vipB) || s.Annotations[bindingKey] != stale {
+					if !confirmedPublication(s, vipB) || s.Annotations[lbapi.BindingAnnotation] != stale {
 						t.Fatal("lost the switch evidence before the old slot could be recovered")
 					}
 					f.restart()
@@ -194,7 +195,7 @@ func TestInventoryFailureWithdrawsReassignedPublication(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s.Annotations[bindingKey] = string(raw)
+			s.Annotations[lbapi.BindingAnnotation] = string(raw)
 			if shutdown {
 				s.Spec.LoadBalancerSourceRanges = []string{"10.0.0.0/8"}
 			}
@@ -219,7 +220,7 @@ func TestInventoryFailureWithdrawsReassignedPublication(t *testing.T) {
 			if got := s.Status.LoadBalancer.Ingress; len(got) != 1 || got[0].IP != vipC.String() || got[0].Hostname != foreignIngress.Hostname {
 				t.Fatalf("did not withdraw only the reassigned VIP: %+v", got)
 			}
-			c := meta.FindStatusCondition(s.Status.Conditions, requestCondition)
+			c := meta.FindStatusCondition(s.Status.Conditions, lbapi.ConditionIPRequestSatisfied)
 			if confirmedPublication(s, vipB) || c == nil || c.Status != metav1.ConditionFalse || meta.FindStatusCondition(s.Status.Conditions, foreignCondition.Type) == nil {
 				t.Fatalf("unexpected conditions: %+v", s.Status.Conditions)
 			}
@@ -261,10 +262,10 @@ func TestInventoryFailureDuringVIPSwitch(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				s.Annotations[bindingKey] = string(raw)
+				s.Annotations[lbapi.BindingAnnotation] = string(raw)
 				s.Spec.Ports[0].NodePort = 31123
 			})
-			checkpoint := f.get().Annotations[bindingKey]
+			checkpoint := f.get().Annotations[lbapi.BindingAnnotation]
 			f.store.lbs[tc.standby] = f.store.lbs[tc.published]
 			f.r.Store = inventoryReadFailure{f.store}
 			if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
@@ -276,7 +277,7 @@ func TestInventoryFailureDuringVIPSwitch(t *testing.T) {
 			if lb, ok := f.store.lbs[tc.standby]; !ok || len(lb.rules.Ports)+len(lb.rules.Backends) != 0 {
 				t.Fatal("other slot did not remain reserved and closed")
 			}
-			if s := f.get(); s.Annotations[bindingKey] != checkpoint || !confirmedPublication(s, tc.published) {
+			if s := f.get(); s.Annotations[lbapi.BindingAnnotation] != checkpoint || !confirmedPublication(s, tc.published) {
 				t.Fatal("switch checkpoint changed during inventory failure")
 			}
 		})
@@ -310,18 +311,18 @@ func TestRotationConflictStopsListeners(t *testing.T) {
 func TestRestoreWithUnpublishedCandidate(t *testing.T) {
 	f := newReconcileFixture(t)
 	f.steps(3)
-	old := f.get().Annotations[bindingKey]
+	old := f.get().Annotations[lbapi.BindingAnnotation]
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIP6Annotation] = vip6.String()
+		s.Annotations[lbapi.VIP6Annotation] = vip6.String()
 	})
 	f.steps(4)
 	unpublished := netip.MustParseAddr("2001:db8::41")
-	f.edit(func(s *corev1.Service) { s.Annotations[VIP6Annotation] = unpublished.String() })
+	f.edit(func(s *corev1.Service) { s.Annotations[lbapi.VIP6Annotation] = unpublished.String() })
 	f.steps(1)
 	f.beforePublication(unpublished, func() {
 		f.edit(func(s *corev1.Service) {
-			s.Annotations[bindingKey] = old
+			s.Annotations[lbapi.BindingAnnotation] = old
 			s.Spec.LoadBalancerSourceRanges = []string{"198.51.100.0/24"}
 		})
 	})
@@ -337,7 +338,7 @@ func TestRestoreWithUnpublishedCandidate(t *testing.T) {
 	if err := f.k.Delete(f.ctx, f.get()); err != nil {
 		t.Fatal(err)
 	}
-	if f.step() == nil || !slices.Contains(f.get().Finalizers, Finalizer) {
+	if f.step() == nil || !slices.Contains(f.get().Finalizers, lbapi.ServiceFinalizer) {
 		t.Fatal("lost finalizer while unpublished candidate deletion failed")
 	}
 	f.store.deleteFailure = netip.Addr{}
@@ -350,14 +351,14 @@ func TestRestoreWithUnpublishedCandidate(t *testing.T) {
 func TestDriftDiscoversCandidateAfterBindingAndRequestRestore(t *testing.T) {
 	f := newReconcileFixture(t)
 	f.steps(4)
-	binding := f.get().Annotations[bindingKey]
+	binding := f.get().Annotations[lbapi.BindingAnnotation]
 	f.request(vipB)
 	f.steps(1)
 	f.beforePublication(vipB, func() {
 		f.edit(func(s *corev1.Service) {
-			s.Annotations[bindingKey] = binding
-			s.Annotations[VIP4Annotation] = vipA.String()
-			delete(s.Annotations, VIP6Annotation)
+			s.Annotations[lbapi.BindingAnnotation] = binding
+			s.Annotations[lbapi.VIP4Annotation] = vipA.String()
+			delete(s.Annotations, lbapi.VIP6Annotation)
 			s.Spec.Ports[0].NodePort = 31222
 		})
 	})
@@ -387,13 +388,13 @@ func fixtureWithUnrecordedCandidate(t *testing.T) (*reconcileFixture, string) {
 	t.Helper()
 	f := newReconcileFixture(t)
 	f.steps(4)
-	checkpoint := f.get().Annotations[bindingKey]
+	checkpoint := f.get().Annotations[lbapi.BindingAnnotation]
 	f.request(vipB)
 	f.steps(1)
 	f.beforePublication(vipB, func() {
 		f.edit(func(s *corev1.Service) {
-			s.Annotations[bindingKey] = checkpoint
-			s.Annotations[VIP4Annotation] = vipC.String()
+			s.Annotations[lbapi.BindingAnnotation] = checkpoint
+			s.Annotations[lbapi.VIP4Annotation] = vipC.String()
 			s.Spec.Ports[0].NodePort = 31123
 		})
 	})
@@ -411,7 +412,7 @@ func TestFailedObservationRequiresFreshInventoryBeforeNextSwitch(t *testing.T) {
 		if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("expected inventory failure, got %v", err)
 		}
-		if f.store.created[vipC] != 0 || f.get().Annotations[bindingKey] != checkpoint {
+		if f.store.created[vipC] != 0 || f.get().Annotations[lbapi.BindingAnnotation] != checkpoint {
 			t.Fatal("started replacement before verifying previous candidate cleanup")
 		}
 	}
@@ -489,26 +490,26 @@ func TestUnpublishedFamilyRequiresFreshInventory(t *testing.T) {
 			if missing {
 				f.edit(func(s *corev1.Service) {
 					s.Spec.IPFamilies = []corev1.IPFamily{corev1.IPv6Protocol}
-					delete(s.Annotations, VIP4Annotation)
-					s.Annotations[VIP6Annotation] = vip6.String()
+					delete(s.Annotations, lbapi.VIP4Annotation)
+					s.Annotations[lbapi.VIP6Annotation] = vip6.String()
 				})
 				f.steps(4)
 			} else {
 				f.steps(1)
 			}
-			checkpoint := f.get().Annotations[bindingKey]
+			checkpoint := f.get().Annotations[lbapi.BindingAnnotation]
 			request := func(s *corev1.Service, v4 netip.Addr) {
-				s.Annotations[VIP4Annotation] = v4.String()
+				s.Annotations[lbapi.VIP4Annotation] = v4.String()
 				if missing {
 					s.Spec.IPFamilies = []corev1.IPFamily{corev1.IPv6Protocol, corev1.IPv4Protocol}
-					s.Annotations[VIP6Annotation] = vip6.String()
+					s.Annotations[lbapi.VIP6Annotation] = vip6.String()
 				}
 			}
 			f.edit(func(s *corev1.Service) { request(s, vipB) })
 			f.steps(1)
 			f.beforePublication(vipB, func() {
 				f.edit(func(s *corev1.Service) {
-					s.Annotations[bindingKey] = checkpoint
+					s.Annotations[lbapi.BindingAnnotation] = checkpoint
 					request(s, vipC)
 					s.Spec.Ports[0].NodePort = 31123
 				})
@@ -590,11 +591,11 @@ func TestFinalInventoryWithoutVisibleBindingMismatch(t *testing.T) {
 	if err := f.k.Delete(f.ctx, f.get()); err != nil {
 		t.Fatal(err)
 	}
-	if f.step() == nil || !slices.Contains(f.get().Finalizers, Finalizer) {
+	if f.step() == nil || !slices.Contains(f.get().Finalizers, lbapi.ServiceFinalizer) {
 		t.Fatal("missing inventory did not hold cleanup")
 	}
 	f.r.Store = f.store
-	if f.step() == nil || !slices.Contains(f.get().Finalizers, Finalizer) || len(f.store.lbs[outside].rules.Ports) == 0 {
+	if f.step() == nil || !slices.Contains(f.get().Finalizers, lbapi.ServiceFinalizer) || len(f.store.lbs[outside].rules.Ports) == 0 {
 		t.Fatal("scope mismatch did not hold cleanup or changed out-of-scope VIP")
 	}
 	for _, ip := range []netip.Addr{vipA, vipB, vipC, vip6} {

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -31,16 +32,16 @@ func TestShutdownAfterBindingRollback(t *testing.T) {
 		t.Run(request, func(t *testing.T) {
 			f := newReconcileFixture(t)
 			f.steps(4)
-			old := f.get().Annotations[bindingKey]
+			old := f.get().Annotations[lbapi.BindingAnnotation]
 			f.request(vipB)
 			f.steps(1)
 			f.beforePublication(vipB, func() {
 				f.edit(func(s *corev1.Service) {
-					s.Annotations[bindingKey] = old
-					s.Annotations[VIP4Annotation] = request
+					s.Annotations[lbapi.BindingAnnotation] = old
+					s.Annotations[lbapi.VIP4Annotation] = request
 					if request == "conflict" {
-						s.Annotations[VIP4Annotation] = vipB.String()
-						s.Annotations[VIP4Annotation+"-claim"] = "missing"
+						s.Annotations[lbapi.VIP4Annotation] = vipB.String()
+						s.Annotations[lbapi.VIP4ClaimAnnotation] = "missing"
 					}
 					s.Spec.LoadBalancerSourceRanges = []string{"198.51.100.0/24"}
 				})
@@ -68,7 +69,7 @@ func TestShutdownAfterBindingRollback(t *testing.T) {
 				}
 			}
 			s := f.get()
-			if !slices.Contains(s.Finalizers, Finalizer) || hasIngress(s, vipB) || !meta.IsStatusConditionFalse(s.Status.Conditions, syncCondition) {
+			if !slices.Contains(s.Finalizers, lbapi.ServiceFinalizer) || hasIngress(s, vipB) || !meta.IsStatusConditionFalse(s.Status.Conditions, lbapi.ConditionReconciled) {
 				t.Fatal("lost recovery state")
 			}
 			f.r.Store = f.store
@@ -112,7 +113,7 @@ func pendingShrink(t *testing.T) *reconcileFixture {
 	f := newReconcileFixture(t)
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIP6Annotation] = vip6.String()
+		s.Annotations[lbapi.VIP6Annotation] = vip6.String()
 	})
 	f.steps(4)
 	f.edit(func(s *corev1.Service) { s.Spec.IPFamilies = s.Spec.IPFamilies[:1]; s.Spec.Ports[0].NodePort = 31234 })
@@ -142,11 +143,11 @@ func TestPendingShrink(t *testing.T) {
 			f.restart()
 			f.steps(1)
 			s = f.get()
-			if lb, ok := f.store.lbs[vip6]; !ok || len(lb.rules.Ports) > 0 || hasIngress(s, vip6) || !hasIngress(s, other) || !confirmedPublication(s, vip6) || !meta.IsStatusConditionFalse(s.Status.Conditions, requestCondition) {
+			if lb, ok := f.store.lbs[vip6]; !ok || len(lb.rules.Ports) > 0 || hasIngress(s, vip6) || !hasIngress(s, other) || !confirmedPublication(s, vip6) || !meta.IsStatusConditionFalse(s.Status.Conditions, lbapi.ConditionIPRequestSatisfied) {
 				t.Fatal("incorrect parked state", s.Status)
 			}
 			if mode != "restricted" {
-				if f.store.lbs[vipA].rules.Backends[0].TargetPort != "31234" || meta.FindStatusCondition(s.Status.Conditions, syncCondition).Reason != "InvalidVIPRequest" {
+				if f.store.lbs[vipA].rules.Backends[0].TargetPort != "31234" || meta.FindStatusCondition(s.Status.Conditions, lbapi.ConditionReconciled).Reason != "InvalidVIPRequest" {
 					t.Fatal("healthy family stalled")
 				}
 			} else if len(f.store.lbs[vipA].rules.Ports) > 0 {
@@ -159,7 +160,7 @@ func TestPendingShrink(t *testing.T) {
 					t.Fatal("failed to restore")
 				}
 			} else {
-				f.edit(func(s *corev1.Service) { delete(s.Annotations, VIP6Annotation) })
+				f.edit(func(s *corev1.Service) { delete(s.Annotations, lbapi.VIP6Annotation) })
 				f.steps(3)
 				if _, ok := f.store.lbs[vip6]; ok {
 					t.Fatal("failed to release")
@@ -172,7 +173,7 @@ func TestPendingShrink(t *testing.T) {
 func TestUnboundShrinkOrdering(t *testing.T) {
 	for _, first := range []bool{true, false} {
 		f := pendingShrink(t)
-		f.edit(func(s *corev1.Service) { delete(s.Annotations, bindingKey); s.Finalizers = nil })
+		f.edit(func(s *corev1.Service) { delete(s.Annotations, lbapi.BindingAnnotation); s.Finalizers = nil })
 		s := f.get()
 		s.Status = corev1.ServiceStatus{}
 		if err := f.k.Status().Update(f.ctx, s); err != nil {
@@ -205,12 +206,12 @@ func TestUnboundShrinkOrdering(t *testing.T) {
 			t.Fatal("lost parked reservation")
 		}
 		f.edit(func(s *corev1.Service) {
-			s.Annotations[VIP4Annotation] = vipA.String()
-			delete(s.Annotations, VIP6Annotation)
+			s.Annotations[lbapi.VIP4Annotation] = vipA.String()
+			delete(s.Annotations, lbapi.VIP6Annotation)
 			s.Annotations[corev1.AnnotationLoadBalancerSourceRangesKey] = "restricted"
 		})
 		collect()
-		if slices.Contains(f.get().Finalizers, Finalizer) {
+		if slices.Contains(f.get().Finalizers, lbapi.ServiceFinalizer) {
 			f.steps(3)
 		}
 		if _, ok := f.store.lbs[vip6]; ok || !notified {
@@ -262,8 +263,8 @@ func TestRemovedCandidateOnlyInMalformedRequest(t *testing.T) {
 	obj.uid = "another"
 	f.store.lbs[foreign] = obj
 	f.edit(func(s *corev1.Service) {
-		s.Annotations[VIP6Annotation] = candidate.String()
-		s.Annotations[VIP6Annotation+"-claim"] = "missing"
+		s.Annotations[lbapi.VIP6Annotation] = candidate.String()
+		s.Annotations[lbapi.VIP6ClaimAnnotation] = "missing"
 	})
 	f.r.Store = inventoryReadFailure{f.store}
 	f.store.disableFailure = vip6
@@ -289,10 +290,10 @@ func TestUnboundLegacyRestrictionAndHints(t *testing.T) {
 	f.steps(4)
 	f.edit(func(s *corev1.Service) {
 		s.Finalizers = nil
-		delete(s.Annotations, bindingKey)
+		delete(s.Annotations, lbapi.BindingAnnotation)
 		s.Annotations[corev1.AnnotationLoadBalancerSourceRangesKey] = "bad"
-		s.Annotations[VIP4Annotation] = vipB.String()
-		s.Annotations[VIP4Annotation+"-claim"] = "missing"
+		s.Annotations[lbapi.VIP4Annotation] = vipB.String()
+		s.Annotations[lbapi.VIP4ClaimAnnotation] = "missing"
 	})
 	f.store.lbs[vipB] = f.store.lbs[vipA]
 	f.store.disableFailure = vipA
@@ -319,7 +320,7 @@ func TestRestrictedShrinkDuringInventoryFailure(t *testing.T) {
 		f.edit(func(s *corev1.Service) {
 			s.Annotations[corev1.AnnotationLoadBalancerSourceRangesKey] = "restricted"
 			if unbound {
-				delete(s.Annotations, bindingKey)
+				delete(s.Annotations, lbapi.BindingAnnotation)
 				s.Finalizers = nil
 			}
 		})
@@ -337,7 +338,7 @@ func TestRestrictedShrinkDuringInventoryFailure(t *testing.T) {
 func TestUnboundShrinkRecoversHealthyFamilyDuringInventoryFailure(t *testing.T) {
 	f := pendingShrink(t)
 	f.edit(func(s *corev1.Service) {
-		delete(s.Annotations, bindingKey)
+		delete(s.Annotations, lbapi.BindingAnnotation)
 		s.Finalizers = nil
 	})
 	f.r.Store = inventoryReadFailure{f.store}
@@ -357,9 +358,9 @@ func TestUnboundShrinkRecoversHealthyFamilyDuringInventoryFailure(t *testing.T) 
 func TestCollectorClosesRequestedButUncommittedCandidate(t *testing.T) {
 	f, _ := fixtureWithUnrecordedCandidate(t)
 	f.edit(func(s *corev1.Service) {
-		delete(s.Annotations, bindingKey)
+		delete(s.Annotations, lbapi.BindingAnnotation)
 		s.Finalizers = nil
-		s.Annotations[VIP4Annotation] = vipB.String()
+		s.Annotations[lbapi.VIP4Annotation] = vipB.String()
 		// Keep the committed endpoint valid through the pre-collection prune.
 		s.Spec.Ports[0].NodePort = 31080
 	})
@@ -388,8 +389,8 @@ func TestCollectorClosesRequestedButUncommittedCandidate(t *testing.T) {
 func TestParkUsesOneFreshInventoryAcrossFamilies(t *testing.T) {
 	f, _ := fixtureWithUnrecordedCandidate(t)
 	f.edit(func(s *corev1.Service) {
-		s.Annotations[VIP4Annotation], s.Annotations[VIP6Annotation] = vipA.String(), vip6.String()
-		s.Annotations[VIP4Annotation+"-claim"] = "missing"
+		s.Annotations[lbapi.VIP4Annotation], s.Annotations[lbapi.VIP6Annotation] = vipA.String(), vip6.String()
+		s.Annotations[lbapi.VIP4ClaimAnnotation] = "missing"
 	})
 	f.store.lbs[vip6] = f.store.lbs[vipA]
 	store := &previousObservation{testLBStore: f.store, observed: vipA}

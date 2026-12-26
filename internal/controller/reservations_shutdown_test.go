@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	"github.com/lxc/incus/v7/shared/api"
 	corev1 "k8s.io/api/core/v1"
@@ -111,9 +112,9 @@ func TestShutdownKnownVIPsIndependentOfInventory(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.edit(func(s *corev1.Service) {
-				delete(s.Annotations, bindingKey)
+				delete(s.Annotations, lbapi.BindingAnnotation)
 				s.Finalizers = nil
-				s.Annotations[VIP4Annotation] = vipB.String()
+				s.Annotations[lbapi.VIP4Annotation] = vipB.String()
 				s.Spec.LoadBalancerSourceRanges = []string{"198.51.100.0/24"}
 			})
 			err := f.step()

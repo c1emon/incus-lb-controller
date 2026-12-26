@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -32,14 +33,14 @@ func staleSingleStackBinding(t *testing.T) *reconcileFixture {
 	t.Helper()
 	f := newReconcileFixture(t)
 	f.steps(4)
-	old := f.get().Annotations[bindingKey]
+	old := f.get().Annotations[lbapi.BindingAnnotation]
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIP6Annotation] = vip6.String()
+		s.Annotations[lbapi.VIP6Annotation] = vip6.String()
 	})
 	f.steps(4)
 	f.status(true, vipA, vip6)
-	f.edit(func(s *corev1.Service) { s.Annotations[bindingKey] = old })
+	f.edit(func(s *corev1.Service) { s.Annotations[lbapi.BindingAnnotation] = old })
 	f.restart()
 	return f
 }
@@ -71,7 +72,7 @@ func TestDeleteWaitsForMissingBindingOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.r.Store = ownershipReadFailure{f.store, vip6}
-	if f.step() == nil || !slices.Contains(f.get().Finalizers, Finalizer) {
+	if f.step() == nil || !slices.Contains(f.get().Finalizers, lbapi.ServiceFinalizer) {
 		t.Fatal("unverified status entry should block finalization")
 	}
 	f.r.Store = f.store
@@ -177,7 +178,7 @@ func TestAmbiguousOwnedIngressStopsBothListeners(t *testing.T) {
 	if err := f.k.Status().Update(f.ctx, s); err != nil {
 		t.Fatal(err)
 	}
-	before := f.get().Annotations[bindingKey]
+	before := f.get().Annotations[lbapi.BindingAnnotation]
 	f.edit(func(s *corev1.Service) { s.Spec.LoadBalancerSourceRanges = []string{"198.51.100.0/24"} })
 	if err := f.step(); err == nil {
 		t.Fatal("expected ambiguous state to be reported")
@@ -191,7 +192,7 @@ func TestAmbiguousOwnedIngressStopsBothListeners(t *testing.T) {
 		t.Fatal("foreign ingress touched")
 	}
 	after := f.get()
-	if after.Annotations[bindingKey] != before || !slices.Contains(after.Finalizers, Finalizer) || len(after.Status.LoadBalancer.Ingress) != 3 {
+	if after.Annotations[lbapi.BindingAnnotation] != before || !slices.Contains(after.Finalizers, lbapi.ServiceFinalizer) || len(after.Status.LoadBalancer.Ingress) != 3 {
 		t.Fatal("ambiguous recovery evidence lost")
 	}
 }
@@ -199,11 +200,11 @@ func TestAmbiguousOwnedIngressStopsBothListeners(t *testing.T) {
 func TestRecoveredCurrentKeepsPreviousOwnedAddressUntilRetired(t *testing.T) {
 	f := newReconcileFixture(t)
 	f.steps(3)
-	old := f.get().Annotations[bindingKey]
+	old := f.get().Annotations[lbapi.BindingAnnotation]
 	f.request(vipB)
 	f.steps(2)
 	f.status(true, vipB)
-	f.edit(func(s *corev1.Service) { s.Annotations[bindingKey] = old })
+	f.edit(func(s *corev1.Service) { s.Annotations[lbapi.BindingAnnotation] = old })
 	f.restart()
 	f.steps(1)
 	b, err := f.r.loadBinding(f.get())
@@ -233,7 +234,7 @@ func TestRecoveryCheckpointConflictStopsListeners(t *testing.T) {
 	for _, state := range []string{"restricted", "deleting"} {
 		t.Run(state, func(t *testing.T) {
 			f := staleSingleStackBinding(t)
-			before := f.get().Annotations[bindingKey]
+			before := f.get().Annotations[lbapi.BindingAnnotation]
 			if state == "restricted" {
 				f.edit(func(s *corev1.Service) { s.Spec.LoadBalancerSourceRanges = []string{"198.51.100.0/24"} })
 			} else if err := f.k.Delete(f.ctx, f.get()); err != nil {
@@ -251,7 +252,7 @@ func TestRecoveryCheckpointConflictStopsListeners(t *testing.T) {
 				}
 			}
 			after := f.get()
-			if after.Annotations[bindingKey] != before || !slices.Contains(after.Finalizers, Finalizer) || hasIngress(after, vip6) != (state == "restricted") {
+			if after.Annotations[lbapi.BindingAnnotation] != before || !slices.Contains(after.Finalizers, lbapi.ServiceFinalizer) || hasIngress(after, vip6) != (state == "restricted") {
 				t.Fatal("checkpoint conflict lost recovery evidence")
 			}
 			f.r.Client = f.k
@@ -282,12 +283,12 @@ func TestHealthyFamilyTracksBackendsDuringOwnershipRecovery(t *testing.T) {
 			t.Fatal("missing IPv6 ownership failure")
 		}
 		after := f.get()
-		if after.Annotations[bindingKey] != before.Annotations[bindingKey] ||
+		if after.Annotations[lbapi.BindingAnnotation] != before.Annotations[lbapi.BindingAnnotation] ||
 			!apiequality.Semantic.DeepEqual(before.Status.LoadBalancer, after.Status.LoadBalancer) ||
-			!apiequality.Semantic.DeepEqual(meta.FindStatusCondition(before.Status.Conditions, requestCondition), meta.FindStatusCondition(after.Status.Conditions, requestCondition)) {
+			!apiequality.Semantic.DeepEqual(meta.FindStatusCondition(before.Status.Conditions, lbapi.ConditionIPRequestSatisfied), meta.FindStatusCondition(after.Status.Conditions, lbapi.ConditionIPRequestSatisfied)) {
 			t.Fatal("pending recovery changed bindings, ingress, or publication records")
 		}
-		if c := meta.FindStatusCondition(after.Status.Conditions, syncCondition); c == nil || c.Status != metav1.ConditionFalse || c.Reason != "OwnershipUnknown" {
+		if c := meta.FindStatusCondition(after.Status.Conditions, lbapi.ConditionReconciled); c == nil || c.Status != metav1.ConditionFalse || c.Reason != "OwnershipUnknown" {
 			t.Fatalf("missing recovery condition: %+v", c)
 		}
 		if got := f.store.lbs[vipA].rules.Backends[0].TargetPort; got != "31222" {
@@ -332,7 +333,7 @@ func TestHealthyFamilyRotatesDuringSiblingRecovery(t *testing.T) {
 	f := staleSingleStackBinding(t)
 	f.r.Store = ownershipReadFailure{f.store, vip6}
 	f.edit(func(s *corev1.Service) {
-		s.Annotations[VIP4Annotation], s.Annotations[VIP6Annotation] = vipB.String(), vip6.String()
+		s.Annotations[lbapi.VIP4Annotation], s.Annotations[lbapi.VIP6Annotation] = vipB.String(), vip6.String()
 	})
 	before := f.store.lbs[vip6]
 	for range 6 {

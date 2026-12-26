@@ -4,12 +4,12 @@ import (
 	"net/netip"
 	"testing"
 
-	v "github.com/c1emon/incus-lb-controller/api/v1alpha1"
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/examples/consumer"
 )
 
 func TestConsumerPreflight(t *testing.T) {
-	deployment := consumer.Deployment{Class: v.Group + "/ovn", CIDRs: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}, Namespaces: []string{"git"}}
+	deployment := consumer.Deployment{Class: lbapi.LoadBalancerClass, CIDRs: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}, Namespaces: []string{"git"}}
 	for _, tt := range []struct {
 		class, ip, ns string
 		count         int
@@ -19,7 +19,7 @@ func TestConsumerPreflight(t *testing.T) {
 	} {
 		owners := []consumer.Deployment{deployment, deployment}
 		called := false
-		err := consumer.CreateClaim(owners[:tt.count], &v.VIPReservationClaim{Spec: v.VIPReservationClaimSpec{VIP: tt.ip, LoadBalancerClass: tt.class, ServiceRef: &v.ServiceReference{Namespace: tt.ns}}}, func(*v.VIPReservationClaim) error { called = true; return nil })
+		err := consumer.CreateClaim(owners[:tt.count], &lbapi.VIPReservationClaim{Spec: lbapi.VIPReservationClaimSpec{VIP: tt.ip, LoadBalancerClass: tt.class, ServiceRef: &lbapi.ServiceReference{Namespace: tt.ns}}}, func(*lbapi.VIPReservationClaim) error { called = true; return nil })
 		if (err == nil) != tt.ok || called != tt.ok {
 			t.Fatal(tt)
 		}

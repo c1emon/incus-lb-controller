@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"slices"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -68,7 +69,7 @@ func (p *reconcilePass) cleanupExit(ctx context.Context) error {
 		}
 	}
 	p.metrics.observedCleanup(s)
-	if meta.RemoveStatusCondition(&s.Status.Conditions, requestCondition) || len(withdraw) > 0 {
+	if meta.RemoveStatusCondition(&s.Status.Conditions, lbapi.ConditionIPRequestSatisfied) || len(withdraw) > 0 {
 		s.Status.LoadBalancer.Ingress = slices.DeleteFunc(s.Status.LoadBalancer.Ingress, func(entry corev1.LoadBalancerIngress) bool {
 			return withdraw[ingressAddr(entry)]
 		})
@@ -89,7 +90,7 @@ func (p *reconcilePass) cleanupExit(ctx context.Context) error {
 	}
 	// Keep the failure condition stable until the finalizer update succeeds.
 	// Removing the last finalizer can delete the Service immediately.
-	if s.DeletionTimestamp.IsZero() && meta.RemoveStatusCondition(&s.Status.Conditions, syncCondition) {
+	if s.DeletionTimestamp.IsZero() && meta.RemoveStatusCondition(&s.Status.Conditions, lbapi.ConditionReconciled) {
 		return client.IgnoreNotFound(p.Client.Status().Update(ctx, s))
 	}
 	return nil

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -15,7 +16,7 @@ func TestRemovedFamilyWithAmbiguousIngressStopsForwarding(t *testing.T) {
 	f := newReconcileFixture(t)
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIP6Annotation] = vip6.String()
+		s.Annotations[lbapi.VIP6Annotation] = vip6.String()
 	})
 	f.steps(4)
 	extra := vip6.Next()
@@ -25,7 +26,7 @@ func TestRemovedFamilyWithAmbiguousIngressStopsForwarding(t *testing.T) {
 	other.uid = "another-service"
 	f.store.lbs[foreign] = other
 	s := f.get()
-	checkpoint := s.Annotations[bindingKey]
+	checkpoint := s.Annotations[lbapi.BindingAnnotation]
 	for _, addr := range []netip.Addr{extra, foreign} {
 		entry := corev1.LoadBalancerIngress{IP: addr.String()}
 		s.Status.LoadBalancer.Ingress = append(s.Status.LoadBalancer.Ingress, entry)
@@ -35,8 +36,8 @@ func TestRemovedFamilyWithAmbiguousIngressStopsForwarding(t *testing.T) {
 	}
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = []corev1.IPFamily{corev1.IPv4Protocol}
-		s.Annotations[VIP4Annotation] = vipA.String()
-		delete(s.Annotations, VIP6Annotation)
+		s.Annotations[lbapi.VIP4Annotation] = vipA.String()
+		delete(s.Annotations, lbapi.VIP6Annotation)
 	})
 	f.r.Store = inventoryReadFailure{f.store}
 	if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
@@ -47,7 +48,7 @@ func TestRemovedFamilyWithAmbiguousIngressStopsForwarding(t *testing.T) {
 			t.Fatalf("expected closed reservation at %s during inventory failure", addr)
 		}
 	}
-	if s := f.get(); s.Annotations[bindingKey] != checkpoint || !confirmedPublication(s, vip6) {
+	if s := f.get(); s.Annotations[lbapi.BindingAnnotation] != checkpoint || !confirmedPublication(s, vip6) {
 		t.Fatal("lost checkpoint before inventory recovered")
 	}
 	f.r.Store = f.store
@@ -89,7 +90,7 @@ func verifyRemovedFamilyDuringRecovery(t *testing.T, policy string) {
 	f := newReconcileFixture(t)
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIP6Annotation] = vip6.String()
+		s.Annotations[lbapi.VIP6Annotation] = vip6.String()
 	})
 	f.steps(4)
 	f.status(true, vipA, vip6)
@@ -103,10 +104,10 @@ func verifyRemovedFamilyDuringRecovery(t *testing.T, policy string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s.Annotations[bindingKey] = string(raw)
+		s.Annotations[lbapi.BindingAnnotation] = string(raw)
 		s.Spec.IPFamilies = []corev1.IPFamily{corev1.IPv4Protocol}
-		s.Annotations[VIP4Annotation] = vipA.String()
-		delete(s.Annotations, VIP6Annotation)
+		s.Annotations[lbapi.VIP4Annotation] = vipA.String()
+		delete(s.Annotations, lbapi.VIP6Annotation)
 		switch policy {
 		case "source ranges":
 			s.Spec.LoadBalancerSourceRanges = []string{"198.51.100.0/24"}
@@ -114,7 +115,7 @@ func verifyRemovedFamilyDuringRecovery(t *testing.T, policy string) {
 			s.Spec.Ports[0].NodePort = 0
 		}
 	})
-	checkpoint := f.get().Annotations[bindingKey]
+	checkpoint := f.get().Annotations[lbapi.BindingAnnotation]
 	// A restored checkpoint can omit a candidate that Incus already opened.
 	extra := vip6.Next()
 	foreign := extra.Next()
@@ -152,7 +153,7 @@ func verifyRemovedFamilyDuringRecovery(t *testing.T, policy string) {
 		if _, ok := f.store.lbs[vip6]; ok || hasIngress(s, vip6) || confirmedPublication(s, vip6) {
 			t.Fatal("removed IPv6 reservation or publication survived retirement")
 		}
-		if s.Annotations[bindingKey] != checkpoint || !slices.Contains(s.Finalizers, Finalizer) ||
+		if s.Annotations[lbapi.BindingAnnotation] != checkpoint || !slices.Contains(s.Finalizers, lbapi.ServiceFinalizer) ||
 			!hasIngress(s, vipA) || !confirmedPublication(s, vipA) {
 			t.Fatal("lost checkpoint or IPv4 publication during recovery")
 		}
@@ -174,7 +175,7 @@ func TestRemovedFamilyClosesStatusHintsDuringInventoryFailure(t *testing.T) {
 	f := newReconcileFixture(t)
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIP6Annotation] = vip6.String()
+		s.Annotations[lbapi.VIP6Annotation] = vip6.String()
 	})
 	f.steps(4)
 	extra := vip6.Next()
@@ -192,8 +193,8 @@ func TestRemovedFamilyClosesStatusHintsDuringInventoryFailure(t *testing.T) {
 	}
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = s.Spec.IPFamilies[:1]
-		s.Annotations[VIP4Annotation] = vipA.String()
-		delete(s.Annotations, VIP6Annotation)
+		s.Annotations[lbapi.VIP4Annotation] = vipA.String()
+		delete(s.Annotations, lbapi.VIP6Annotation)
 	})
 	f.r.Store = inventoryReadFailure{f.store}
 	if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
@@ -234,7 +235,7 @@ func TestInventoryFailureClosesRemovedFamilyWithOnlySharedIngress(t *testing.T) 
 		t.Fatal(err)
 	}
 	f.edit(func(s *corev1.Service) {
-		s.Annotations[VIP4Annotation] = vipB.String()
+		s.Annotations[lbapi.VIP4Annotation] = vipB.String()
 		s.Spec.Ports[0].NodePort = 31123
 	})
 	f.r.Store = inventoryReadFailure{f.store}

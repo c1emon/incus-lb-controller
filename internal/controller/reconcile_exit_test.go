@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -11,10 +12,10 @@ import (
 
 func TestRejectedServiceTypeExit(t *testing.T) {
 	f := newReconcileFixture(t)
-	f.edit(func(s *corev1.Service) { delete(s.Annotations, VIP4Annotation) })
+	f.edit(func(s *corev1.Service) { delete(s.Annotations, lbapi.VIP4Annotation) })
 	f.steps(1)
 	s := f.get()
-	if len(s.Finalizers) != 0 || meta.FindStatusCondition(s.Status.Conditions, requestCondition) == nil {
+	if len(s.Finalizers) != 0 || meta.FindStatusCondition(s.Status.Conditions, lbapi.ConditionIPRequestSatisfied) == nil {
 		t.Fatal("expected rejected Service with only a status condition")
 	}
 	otherType := "other.example/TestCondition"
@@ -28,7 +29,7 @@ func TestRejectedServiceTypeExit(t *testing.T) {
 	})
 	f.steps(1)
 	s = f.get()
-	if meta.FindStatusCondition(s.Status.Conditions, requestCondition) != nil || !meta.IsStatusConditionTrue(s.Status.Conditions, otherType) {
+	if meta.FindStatusCondition(s.Status.Conditions, lbapi.ConditionIPRequestSatisfied) != nil || !meta.IsStatusConditionTrue(s.Status.Conditions, otherType) {
 		t.Fatal("unexpected Service conditions after exit")
 	}
 	f.steps(1)
@@ -55,14 +56,14 @@ func verifyDisabledFamilyShrink(t *testing.T, configure func(*corev1.Service)) {
 	f := newReconcileFixture(t)
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIP6Annotation] = vip6.String()
+		s.Annotations[lbapi.VIP6Annotation] = vip6.String()
 	})
 	f.steps(4)
 	f.status(true, vipA, vip6)
 	f.edit(func(s *corev1.Service) {
 		configure(s)
-		s.Annotations[VIP4Annotation] = vipA.String()
-		delete(s.Annotations, VIP6Annotation)
+		s.Annotations[lbapi.VIP4Annotation] = vipA.String()
+		delete(s.Annotations, lbapi.VIP6Annotation)
 	})
 	f.steps(1)
 	f.status(false, vipA, vip6) // VIP annotation alone is an invalid shrink.

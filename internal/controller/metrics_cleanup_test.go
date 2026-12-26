@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -361,7 +362,7 @@ func TestCleanupBaselineWaitsForPublicationRecovery(t *testing.T) {
 	f := newReconcileFixture(t)
 	f.steps(4)
 	f.edit(func(s *corev1.Service) {
-		delete(s.Annotations, bindingKey)
+		delete(s.Annotations, lbapi.BindingAnnotation)
 		s.Finalizers = nil
 	})
 	f.r.metrics = new(controllerMetrics)
@@ -388,14 +389,14 @@ func TestUnboundExitReportedUntilReleaseOrAdoption(t *testing.T) {
 		if err := f.view().collectReservations(f.ctx); err != nil {
 			t.Fatal(err)
 		}
-		bindingBeforeExit := f.get().Annotations[bindingKey]
+		bindingBeforeExit := f.get().Annotations[lbapi.BindingAnnotation]
 		f.edit(func(s *corev1.Service) {
 			s.Spec.Type = corev1.ServiceTypeClusterIP
 			if damaged {
-				s.Annotations[bindingKey] = "{"
+				s.Annotations[lbapi.BindingAnnotation] = "{"
 			} else {
 				s.Finalizers = nil
-				delete(s.Annotations, bindingKey)
+				delete(s.Annotations, lbapi.BindingAnnotation)
 			}
 		})
 		if err := f.step(); (err != nil) != damaged || m.count() != 1 {
@@ -411,7 +412,7 @@ func TestUnboundExitReportedUntilReleaseOrAdoption(t *testing.T) {
 		if damaged {
 			f.edit(func(s *corev1.Service) {
 				s.Spec.Type = corev1.ServiceTypeLoadBalancer
-				s.Annotations[bindingKey] = bindingBeforeExit
+				s.Annotations[lbapi.BindingAnnotation] = bindingBeforeExit
 			})
 			f.steps(1)
 		} else {
@@ -432,7 +433,7 @@ func TestPartiallyCompletedExitRetainsConfirmedRelease(t *testing.T) {
 	f.r.metrics = m
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIP6Annotation] = vip6.String()
+		s.Annotations[lbapi.VIP6Annotation] = vip6.String()
 	})
 	f.steps(4)
 	f.edit(func(s *corev1.Service) { s.Spec.Type = corev1.ServiceTypeClusterIP })
@@ -460,7 +461,7 @@ func TestGoneServiceReleasesRemainingCleanupState(t *testing.T) {
 	if err := f.step(); !errors.Is(err, context.DeadlineExceeded) || m.count() != 1 {
 		t.Fatalf("retirement: count=%d err=%v", m.count(), err)
 	}
-	f.edit(func(s *corev1.Service) { s.Finalizers = nil; delete(s.Annotations, bindingKey) })
+	f.edit(func(s *corev1.Service) { s.Finalizers = nil; delete(s.Annotations, lbapi.BindingAnnotation) })
 	if err := f.k.Delete(f.ctx, f.get()); err != nil {
 		t.Fatal(err)
 	}

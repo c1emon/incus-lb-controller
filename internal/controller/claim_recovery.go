@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -61,7 +62,7 @@ func (r *reconcileView) clearEvent(ctx context.Context, c *claim, s incus.Snapsh
 }
 
 func (r *reconcileView) invalid(ctx context.Context, c *claim) error {
-	return r.report(ctx, c, c.Status, "Invalidated", "ProtectionInterrupted", "a new Reserve request is required")
+	return r.report(ctx, c, c.Status, lbapi.ResultInvalidated, lbapi.ReasonProtectionInterrupted, "a new Reserve request is required")
 }
 
 func protectionGeneration(c *claim) int64 {
@@ -77,9 +78,9 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 	st := c.Status
 	uid := string(c.UID)
 	s, e := r.safeSnapshot(ctx, ip)
-	knownInvalid := st.Result == "Invalidated" && sameRound(c)
+	knownInvalid := st.Result == lbapi.ResultInvalidated && sameRound(c)
 	if e != nil {
-		if errors.Is(e, incus.ErrConflict) && history(c) == previous {
+		if errors.Is(e, incus.ErrConflict) && history(c) == lbapi.ReasonPreviouslyReserved {
 			return true, r.invalid(ctx, c)
 		}
 		if knownInvalid {
@@ -99,11 +100,11 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 	}
 	if i >= 0 && s.Claims[i].InvalidationPending != "" {
 		m := s.Claims[i]
-		if st.Result == "Invalidated" && st.ObservedGeneration >= m.Generation &&
+		if st.Result == lbapi.ResultInvalidated && st.ObservedGeneration >= m.Generation &&
 			(sameRound(c) || st.ObservedGeneration+1 == c.Generation && st.RequestID != c.Spec.RequestID) {
 			return true, r.clearEvent(ctx, c, s, i)
 		}
-		if m.InvalidationPending == "Confirmed" && sameRound(c) && history(c) == previous &&
+		if m.InvalidationPending == "Confirmed" && sameRound(c) && history(c) == lbapi.ReasonPreviouslyReserved &&
 			(m.Generation == c.Generation || c.DeletionTimestamp != nil && m.Generation+1 == c.Generation) {
 			return true, r.invalid(ctx, c)
 		}
@@ -112,21 +113,21 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 	if r.unresolved(ip) {
 		return true, r.unknown(ctx, c, incus.ErrUncertain)
 	}
-	renewing := st.Result == "Invalidated" && !sameRound(c) && st.RequestID != c.Spec.RequestID && st.ObservedGeneration+1 == c.Generation
+	renewing := st.Result == lbapi.ResultInvalidated && !sameRound(c) && st.RequestID != c.Spec.RequestID && st.ObservedGeneration+1 == c.Generation
 	if renewing && i >= 0 {
-		return true, r.report(ctx, c, st, "Pending", "CheckingRequest", "checking new Reserve")
+		return true, r.report(ctx, c, st, lbapi.ResultPending, lbapi.ReasonCheckingRequest, "checking new Reserve")
 	}
 	// Restore the old hold before acknowledging a new round. A lost LB
 	// during a pending renewal must not turn this into a fresh allocation.
-	restoreHold := renewing || (i < 0 && sameRound(c) && history(c) == first && refers(c, ip) && c.Generation > 1)
-	if !restoreHold && !knownInvalid && history(c) == first && !(st.Result == "" && i >= 0) {
+	restoreHold := renewing || (i < 0 && sameRound(c) && history(c) == lbapi.ReasonReserveUnverified && refers(c, ip) && c.Generation > 1)
+	if !restoreHold && !knownInvalid && history(c) == lbapi.ReasonReserveUnverified && !(st.Result == "" && i >= 0) {
 		if c.DeletionTimestamp != nil {
-			return true, r.report(ctx, c, st, "Rejected", "Deleting", "waiting for Release")
+			return true, r.report(ctx, c, st, lbapi.ResultRejected, lbapi.ReasonDeleting, "waiting for Release")
 		}
 		return false, nil
 	}
-	if !restoreHold && !knownInvalid && history(c) != previous {
-		return true, r.report(ctx, c, st, "Unknown", lost, "cannot recover confirmation history")
+	if !restoreHold && !knownInvalid && history(c) != lbapi.ReasonPreviouslyReserved {
+		return true, r.report(ctx, c, st, lbapi.ResultUnknown, lbapi.ReasonReserveHistoryUnknown, "cannot recover confirmation history")
 	}
 	if s.Exists && !s.RulesKnown {
 		return true, r.unknown(ctx, c, errors.New("rules not observable"))
@@ -158,7 +159,7 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 	if i < 0 {
 		// Do not mask an interruption for a sibling by immediately rebuilding.
 		for _, other := range r.claims {
-			if other.UID != c.UID && address(other.Spec.VIP) == ip && other.Spec.Intent == "Reserve" && history(other) == previous && !s.Exists {
+			if other.UID != c.UID && address(other.Spec.VIP) == ip && other.Spec.Intent == lbapi.IntentReserve && history(other) == lbapi.ReasonPreviouslyReserved && !s.Exists {
 				if err := r.invalid(ctx, other); err != nil {
 					return true, err
 				}
@@ -200,7 +201,7 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 	if s.Claims[i].Generation != c.Generation && !(c.DeletionTimestamp != nil && s.Claims[i].Generation+1 == c.Generation) {
 		return true, r.unknown(ctx, c, fmt.Errorf("unexpected effective generation %d", s.Claims[i].Generation))
 	}
-	return true, r.report(ctx, c, st, "Reserved", "Protected", "VIP reservation verified")
+	return true, r.report(ctx, c, st, lbapi.ResultReserved, lbapi.ReasonProtected, "VIP reservation verified")
 }
 
 // Report all demonstrable interruptions before any ordinary repair can
@@ -209,7 +210,7 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 func (r *reconcileView) beforeRepair(ctx context.Context, c *claim, ip netip.Addr, s incus.Snapshot, e error) error {
 	var failures error
 	for _, x := range r.claims {
-		if x.UID == c.UID || x.Spec.Intent != "Reserve" || address(x.Spec.VIP) != ip || history(x) != previous {
+		if x.UID == c.UID || x.Spec.Intent != lbapi.IntentReserve || address(x.Spec.VIP) != ip || history(x) != lbapi.ReasonPreviouslyReserved {
 			continue
 		}
 		if errors.Is(e, incus.ErrConflict) || e == nil && !s.Exists {
@@ -286,7 +287,7 @@ func (r *reconcileView) restoreLocations(ctx context.Context, c *claim) (bool, e
 		st.CurrentVIPGeneration = g
 	}
 	if st != c.Status {
-		return true, r.report(ctx, c, st, "Pending", "Recovered", "checking recovered protection")
+		return true, r.report(ctx, c, st, lbapi.ResultPending, lbapi.ReasonRecovered, "checking recovered protection")
 	}
 	return false, nil
 }

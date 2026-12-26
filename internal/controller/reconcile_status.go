@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -127,7 +128,7 @@ func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result,
 			// this publication. Restoring Current cannot infer its original
 			// source from an annotation that may have changed since.
 			_, candidate := p.candidateRules[f]
-			if c := p.claims[s.Annotations[directKey(f)+"-claim"]]; candidate && c != nil && p.request[f] == ip {
+			if c := p.claims[s.Annotations[claimKey(f)]]; candidate && c != nil && p.request[f] == ip {
 				source.uid = string(c.UID)
 				source.generation = c.Generation
 			}
@@ -162,10 +163,10 @@ func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result,
 	}
 	reason, message := p.inputReason, p.inputMessage
 	if reason == "" && !ok {
-		reason, message = "AwaitingPublication", "Waiting for all requested VIPs to be published"
+		reason, message = lbapi.ReasonAwaitingPublication, "Waiting for all requested VIPs to be published"
 	}
 	if reason == "" {
-		reason, message = "Succeeded", "Service configuration reconciled"
+		reason, message = lbapi.ReasonSucceeded, "Service configuration reconciled"
 	}
 	if err := p.writeSyncCondition(ctx, s, reason, message); err != nil {
 		return ctrl.Result{}, err
@@ -180,8 +181,6 @@ func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result,
 	return ctrl.Result{RequeueAfter: interval}, nil
 }
 
-const syncCondition = "incus-lb.clemon.icu/Reconciled"
-
 var (
 	errRetirement = errors.New("VIP cleanup pending")
 	errOwnership  = errors.New("VIP ownership unknown")
@@ -189,12 +188,12 @@ var (
 
 func (r *Reconciler) writeSyncCondition(ctx context.Context, s *corev1.Service, reason, message string) error {
 	state := metav1.ConditionFalse
-	if reason == "Succeeded" {
+	if reason == lbapi.ReasonSucceeded {
 		state = metav1.ConditionTrue
 	}
 	before := s.DeepCopy()
 	if !meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{
-		Type: syncCondition, Status: state, ObservedGeneration: s.Generation, Reason: reason, Message: message,
+		Type: lbapi.ConditionReconciled, Status: state, ObservedGeneration: s.Generation, Reason: reason, Message: message,
 	}) {
 		return nil
 	}
@@ -212,17 +211,17 @@ func (r *Reconciler) reportSyncError(ctx context.Context, s *corev1.Service, err
 		return errors.Join(err, client.IgnoreNotFound(readErr))
 	}
 	if current.UID != s.UID || current.ResourceVersion != s.ResourceVersion ||
-		(!Managed(current, r.WatchNamespaces) && !slices.Contains(current.Finalizers, Finalizer)) {
+		(!Managed(current, r.WatchNamespaces) && !slices.Contains(current.Finalizers, lbapi.ServiceFinalizer)) {
 		return err
 	}
-	reason := "ReconcileFailed"
+	reason := lbapi.ReasonReconcileFailed
 	switch {
 	case errors.Is(err, errOwnership):
-		reason = "OwnershipUnknown"
+		reason = lbapi.ReasonOwnershipUnknown
 	case errors.Is(err, errRetirement):
-		reason = "CleanupPending"
+		reason = lbapi.ReasonCleanupPending
 	case errors.Is(err, incus.ErrConflict):
-		reason = "VIPConflict"
+		reason = lbapi.ReasonVIPConflict
 	}
 	// Joined, per-family errors can arrive in either iteration order.
 	lines := strings.Split(err.Error(), "\n")

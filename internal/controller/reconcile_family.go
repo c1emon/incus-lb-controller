@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -17,7 +18,7 @@ import (
 func (p *reconcilePass) transferred(ip netip.Addr) bool {
 	if ip.IsValid() {
 		for _, c := range p.claims {
-			if c.Spec.ReleasePolicy == "OnDelete" && address(c.Spec.VIP) == ip && refers(c, ip) && !matches(c.Spec.ServiceRef, p.s) {
+			if c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete && address(c.Spec.VIP) == ip && refers(c, ip) && !matches(c.Spec.ServiceRef, p.s) {
 				return true
 			}
 		}
@@ -55,7 +56,7 @@ func (p *reconcilePass) prepareFamilies() {
 		if p.action(f) == reconcileFamily {
 			want = p.candidateTarget(f)
 			if !want.IsValid() && p.inputReason == "" {
-				p.inputReason, p.inputMessage = "VIPConflict", fmt.Sprintf("%s reserved for another user", p.request[f])
+				p.inputReason, p.inputMessage = lbapi.ReasonVIPConflict, fmt.Sprintf("%s reserved for another user", p.request[f])
 			}
 		}
 		fb := p.b.Families[f]
@@ -159,7 +160,7 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 		// A discovery failure must not keep obsolete forwarding active.
 		decision := fb.decideSlot(want, p.blockCandidate[f])
 		if decision.disable.IsValid() && !publishedOnly &&
-			(p.s.Annotations[directKey(f)+"-claim"] != "" || p.transferred(fb.Candidate)) {
+			(p.s.Annotations[claimKey(f)] != "" || p.transferred(fb.Candidate)) {
 			if err := p.verifyUnpublished(ctx, fb.Candidate); err != nil {
 				result = errors.Join(result, err)
 				continue

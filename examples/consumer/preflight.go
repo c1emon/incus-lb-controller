@@ -3,9 +3,10 @@ package consumer
 
 import (
 	"fmt"
-	v "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"net/netip"
 	"slices"
+
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 )
 
 type Deployment struct {
@@ -14,7 +15,7 @@ type Deployment struct {
 	Namespaces []string
 }
 
-func CreateClaim(owners []Deployment, c *v.VIPReservationClaim, create func(*v.VIPReservationClaim) error) error {
+func CreateClaim(owners []Deployment, c *lbapi.VIPReservationClaim, create func(*lbapi.VIPReservationClaim) error) error {
 	ip, err := netip.ParseAddr(c.Spec.VIP)
 	if err != nil {
 		return err

@@ -12,6 +12,14 @@
 
 参考 [Go 接入示例](../examples/consumer/preflight.go)。删除使用默认或 Background 策略，避免引入其他级联删除标记。
 
+### Go 公共接口
+
+消费者可导入 `github.com/c1emon/incus-lb-controller/api/v1alpha1`，以下使用别名 `lbapi`。通过 `lbapi.AddToScheme` 注册 Claim 和列表类型。动态客户端使用 `lbapi.GroupVersion.WithResource(lbapi.VIPReservationClaimResource)`。
+
+申请、释放和核对回执时使用 [Claim 常量](../api/v1alpha1/constants.go)。例如，显式保护使用 `lbapi.ReleasePolicyExplicit` 和 `lbapi.IntentReserve`。只有核实对象身份、请求内容、`requestID` 和 `observedGeneration` 后，才能将 `lbapi.ResultReserved` 作为本轮成功回执。遇到未知的 `reason` 时保留原值，不能据此推断成功或释放。
+
+[Service 常量](../api/v1alpha1/service.go) 包含类名、分族注解和条件类型。绑定注解和 Service finalizer 由 LB Controller 维护。显式消费者使用自己的 finalizer。
+
 ## 核实 Incus 归属
 
 在目标项目和网络按规范化 VIP 回读，检查 `user.incus-lb.clemon.icu.` 下的 deployment-namespace-uid 和 family。仅使用时 service-namespace、service-name、uid 三项齐全。使用且保留时另有 claims，例如 `[{"uid":"a","generation":1}]`。仅保留时移除三项使用者字段，claims 非空，ports 和 backends 均显式为空数组或 null。description 和其他 user 属性不授予权限。

@@ -2,21 +2,22 @@ package controller
 
 import (
 	"context"
-	v "github.com/c1emon/incus-lb-controller/api/v1alpha1"
+	"net/netip"
+	"sync"
+	"time"
+
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	core "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/dynamicinformer"
 	"k8s.io/client-go/tools/cache"
-	"net/netip"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sync"
-	"time"
 )
 
-const interestIndex = v.Group + "/interest"
+const interestIndex = lbapi.Group + "/interest"
 
 func (r *Reconciler) interests(obj client.Object) []string {
 	s := obj.(*core.Service)
@@ -24,11 +25,11 @@ func (r *Reconciler) interests(obj client.Object) []string {
 		return nil
 	}
 	out := []string{"service/" + s.Namespace + "/" + s.Name}
-	for _, k := range []string{VIP4Annotation, VIP6Annotation} {
-		if name := s.Annotations[k+"-claim"]; name != "" {
+	for _, family := range []core.IPFamily{core.IPv4Protocol, core.IPv6Protocol} {
+		if name := s.Annotations[claimKey(family)]; name != "" {
 			out = append(out, "claim/"+name)
 		}
-		if a, e := netip.ParseAddr(s.Annotations[k]); e == nil {
+		if a, e := netip.ParseAddr(s.Annotations[directKey(family)]); e == nil {
 			out = append(out, a.String())
 		}
 	}
@@ -72,7 +73,7 @@ func (r *Reconciler) startClaimWatch(ctx context.Context, m ctrl.Manager, add fu
 	if e != nil {
 		return e
 	}
-	inf := dynamicinformer.NewDynamicSharedInformerFactory(d, 0).ForResource(v.GroupVersion.WithResource("vipreservationclaims")).Informer()
+	inf := dynamicinformer.NewDynamicSharedInformerFactory(d, 0).ForResource(lbapi.GroupVersion.WithResource(lbapi.VIPReservationClaimResource)).Informer()
 	if e := inf.AddIndexers(cache.Indexers{interestIndex: claimKeys}); e != nil {
 		return e
 	}
@@ -136,7 +137,7 @@ func (r *Reconciler) readStopHints(ctx context.Context, ip netip.Addr, hint *cla
 func (r *Reconciler) listClaims(ctx context.Context) (claimSet, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	var list v.VIPReservationClaimList
+	var list lbapi.VIPReservationClaimList
 	if err := r.Reader.List(ctx, &list); err != nil {
 		return nil, err
 	}
@@ -156,7 +157,7 @@ func (r *Reconciler) observeIntent(old, next any) {
 	before, _, _ := unstructured.NestedString(a.Object, "spec", "intent")
 	after, _, _ := unstructured.NestedString(b.Object, "spec", "intent")
 	result, _, _ := unstructured.NestedString(b.Object, "status", "result")
-	if result != "" && result != "Unknown" {
+	if result != "" && result != lbapi.ResultUnknown {
 		r.earlyReleases.Delete(b.GetUID())
 		return
 	}
@@ -166,7 +167,7 @@ func (r *Reconciler) observeIntent(old, next any) {
 			return
 		}
 	}
-	if before == "Reserve" && after == "Release" && a.GetUID() == b.GetUID() && a.GetGeneration()+1 == b.GetGeneration() {
+	if before == lbapi.IntentReserve && after == lbapi.IntentRelease && a.GetUID() == b.GetUID() && a.GetGeneration()+1 == b.GetGeneration() {
 		id, _, _ := unstructured.NestedString(b.Object, "spec", "requestID")
 		r.earlyReleases.Store(b.GetUID(), id)
 	}

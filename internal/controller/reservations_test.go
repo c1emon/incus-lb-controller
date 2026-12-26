@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -40,7 +41,7 @@ func TestDelayedReservationRecoveredAfterRestart(t *testing.T) {
 		t.Helper()
 		s := f.get()
 		b, err := f.r.loadBinding(s)
-		if err != nil || b == nil || b.UnresolvedWrites[vipA] != "POST" || !slices.Contains(s.Finalizers, Finalizer) || hasIngress(s, vipA) {
+		if err != nil || b == nil || b.UnresolvedWrites[vipA] != "POST" || !slices.Contains(s.Finalizers, lbapi.ServiceFinalizer) || hasIngress(s, vipA) {
 			t.Fatal("lost POST checkpoint or advertised unverified VIP", err)
 		}
 	}
@@ -98,7 +99,7 @@ func TestOrphanReservationRecoveredAfterRestart(t *testing.T) {
 			}
 			f.steps(1)
 			if kind == "type exit" || kind == "other finalizer" {
-				if slices.Contains(f.get().Finalizers, Finalizer) {
+				if slices.Contains(f.get().Finalizers, lbapi.ServiceFinalizer) {
 					t.Fatal("finalizer still held")
 				}
 			} else if err := f.k.Get(f.ctx, f.req.NamespacedName, new(corev1.Service)); !apierrors.IsNotFound(err) {
@@ -132,7 +133,7 @@ func TestOrphanReservationRecoveredAfterRestart(t *testing.T) {
 			}
 			if kind == "type exit" {
 				s := f.get()
-				if slices.Contains(s.Finalizers, Finalizer) || !hasIngress(s, vipA) || f.store.lbs[vipB].uid != owner.UID {
+				if slices.Contains(s.Finalizers, lbapi.ServiceFinalizer) || !hasIngress(s, vipA) || f.store.lbs[vipB].uid != owner.UID {
 					t.Fatal("collector changed the surviving Service or its unlisted VIP")
 				}
 			}
@@ -186,7 +187,7 @@ func TestReservationScopeAndUncertainRead(t *testing.T) {
 func TestOrphanDeleteFailureStopsForwarding(t *testing.T) {
 	f := newReconcileFixture(t)
 	f.steps(4)
-	f.edit(func(s *corev1.Service) { s.Finalizers = nil; delete(s.Annotations, bindingKey) })
+	f.edit(func(s *corev1.Service) { s.Finalizers = nil; delete(s.Annotations, lbapi.BindingAnnotation) })
 	if err := f.k.Delete(f.ctx, f.get()); err != nil {
 		t.Fatal(err)
 	}

@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 )
@@ -24,7 +25,7 @@ func TestFamilyActionPrecedence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := f.get()
 			if tc.invalid {
-				s.Annotations[VIP6Annotation] = vip6.String()
+				s.Annotations[lbapi.VIP6Annotation] = vip6.String()
 			}
 			if tc.restricted {
 				s.Annotations[corev1.AnnotationLoadBalancerSourceRangesKey] = "invalid"
@@ -87,7 +88,7 @@ func TestPublicationWireFormat(t *testing.T) {
 		s := new(corev1.Service)
 		s.Spec.IPFamilies = []corev1.IPFamily{corev1.IPv6Protocol, corev1.IPv4Protocol}
 		setRequestCondition(s, publicationOrder(s), map[corev1.IPFamily]netip.Addr{corev1.IPv6Protocol: vip6, corev1.IPv4Protocol: tc.v4}, tc.ok)
-		c := meta.FindStatusCondition(s.Status.Conditions, "incus-lb.clemon.icu/IPRequestSatisfied")
+		c := meta.FindStatusCondition(s.Status.Conditions, lbapi.ConditionIPRequestSatisfied)
 		if c == nil || c.Message != tc.message || !confirmedPublication(s, vip6) || confirmedPublication(s, vipA) != tc.ok {
 			t.Fatal("incompatible status", c)
 		}

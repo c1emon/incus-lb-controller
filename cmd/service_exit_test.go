@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/c1emon/incus-lb-controller/internal/controller"
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -21,7 +21,7 @@ func verifyRejectedServiceExit(t *testing.T, api client.Client) {
 	service := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "lb-test", Name: "rejected"},
 		Spec: corev1.ServiceSpec{
-			Type: corev1.ServiceTypeLoadBalancer, LoadBalancerClass: new(controller.LoadBalancerClass),
+			Type: corev1.ServiceTypeLoadBalancer, LoadBalancerClass: new(lbapi.LoadBalancerClass),
 			Ports: []corev1.ServicePort{{Port: 80}},
 		},
 	}
@@ -29,7 +29,7 @@ func verifyRejectedServiceExit(t *testing.T, api client.Client) {
 		t.Fatal(err)
 	}
 	key := client.ObjectKeyFromObject(service)
-	const conditionType = "incus-lb.clemon.icu/IPRequestSatisfied"
+	const conditionType = lbapi.ConditionIPRequestSatisfied
 	waitCondition := func(present bool) {
 		t.Helper()
 		err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 10*time.Second, true, func(ctx context.Context) (bool, error) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -39,18 +40,18 @@ func TestRecreatedClaimCannotAcknowledgeOldPublication(t *testing.T) {
 			if rollback == "same-address" {
 				f.request(vipB)
 				f.steps(5)
-				historic = f.get().Annotations[bindingKey]
+				historic = f.get().Annotations[lbapi.BindingAnnotation]
 				f.request(vipA)
 				f.steps(6)
 			}
 			f.steps(5)
-			checkpoint := f.get().Annotations[bindingKey]
+			checkpoint := f.get().Annotations[lbapi.BindingAnnotation]
 			c := proposal("source", f.get())
 			c.Spec.VIP = vipB.String()
 			c = makeClaim(t, f, c)
 			f.edit(func(s *corev1.Service) {
-				delete(s.Annotations, VIP4Annotation)
-				s.Annotations[VIP4ClaimAnnotation] = c.Name
+				delete(s.Annotations, lbapi.VIP4Annotation)
+				s.Annotations[lbapi.VIP4ClaimAnnotation] = c.Name
 			})
 			f.steps(2)
 			if !confirmedPublication(f.get(), vipB) {
@@ -72,14 +73,14 @@ func TestRecreatedClaimCannotAcknowledgeOldPublication(t *testing.T) {
 			lost := rollback == "lost" || rollback == "lost-absent" || rollback == "lost-foreign"
 			f.edit(func(s *corev1.Service) {
 				if lost {
-					delete(s.Annotations, bindingKey)
+					delete(s.Annotations, lbapi.BindingAnnotation)
 					s.Finalizers = nil
 				}
 				switch rollback {
 				case "previous":
-					s.Annotations[bindingKey] = checkpoint
+					s.Annotations[lbapi.BindingAnnotation] = checkpoint
 				case "same-address":
-					s.Annotations[bindingKey] = historic
+					s.Annotations[lbapi.BindingAnnotation] = historic
 				case "foreign", "lost-foreign":
 					m.lbs[vipB] = foreignLB("other")
 				case "absent", "lost-absent":
@@ -166,7 +167,7 @@ func TestRollbackRetiringIsPublishedAgain(t *testing.T) {
 		f.steps(5)
 		f.request(vipB)
 		f.steps(3)
-		checkpoint := f.get().Annotations[bindingKey]
+		checkpoint := f.get().Annotations[lbapi.BindingAnnotation]
 		b, e := f.r.loadBinding(f.get())
 		if e != nil || b.Families[corev1.IPv4Protocol].Retiring != vipA {
 			t.Fatal("retiring fixture", checkpoint, e)
@@ -174,7 +175,7 @@ func TestRollbackRetiringIsPublishedAgain(t *testing.T) {
 		f.steps(4)
 		f.request(vipA)
 		f.steps(6)
-		f.edit(func(s *corev1.Service) { s.Annotations[bindingKey] = checkpoint })
+		f.edit(func(s *corev1.Service) { s.Annotations[lbapi.BindingAnnotation] = checkpoint })
 		if clearIngress {
 			s := f.get()
 			s.Status.LoadBalancer.Ingress = nil
@@ -263,8 +264,8 @@ func TestRestoringCurrentDoesNotInventClaimSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.edit(func(s *corev1.Service) {
-		delete(s.Annotations, VIP4Annotation)
-		s.Annotations[VIP4ClaimAnnotation] = c.Name
+		delete(s.Annotations, lbapi.VIP4Annotation)
+		s.Annotations[lbapi.VIP4ClaimAnnotation] = c.Name
 	})
 	s := f.get()
 	s.Status.Conditions = nil

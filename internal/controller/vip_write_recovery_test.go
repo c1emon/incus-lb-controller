@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -99,7 +100,7 @@ func TestRetryDisputeReceiptBeforeFailover(t *testing.T) {
 	for _, mode := range []string{"first-write", "whole-pass"} {
 		t.Run(mode, func(t *testing.T) {
 			f, m := claimFixture(t)
-			c := emptyProtection(t, f, "Explicit")
+			c := emptyProtection(t, f, lbapi.ReleasePolicyExplicit)
 			f.r.Store = &uncertainDelete{testLBStore: m, ip: vipA}
 			if mode == "first-write" {
 				f.r.Client = &failFirstStatus{Client: f.k}
@@ -116,7 +117,7 @@ func TestRetryDisputeReceiptBeforeFailover(t *testing.T) {
 			}
 			f.restart()
 			c = attemptClaim(t, f, c)
-			if c.Status.Result != "Unknown" || c.Status.Reason != releasing {
+			if c.Status.Result != "Unknown" || c.Status.Reason != lbapi.ReasonReleaseInProgress {
 				t.Fatal("premature release", c.Status)
 			}
 		})
@@ -136,7 +137,7 @@ func (failedList) Reservations(context.Context, string) ([]incus.Reservation, er
 }
 
 func TestDisputeCheckpointAfterAPIRecovery(t *testing.T) {
-	for _, policy := range []string{"Explicit", "OnDelete"} {
+	for _, policy := range []string{lbapi.ReleasePolicyExplicit, lbapi.ReleasePolicyOnDelete} {
 		t.Run(policy, func(t *testing.T) {
 			f, m := claimFixture(t)
 			c := emptyProtection(t, f, policy)
@@ -335,7 +336,7 @@ func TestRenewalRestoreDisputeSurvivesFailover(t *testing.T) {
 			t.Fatal("lost renewal dispute or previous invalidation", c.Status)
 		}
 		f.restart()
-		c.Spec.Intent = "Release"
+		c.Spec.Intent = lbapi.IntentRelease
 		c.Spec.RequestID = "release"
 		c.Generation++
 		if err := f.k.Update(f.ctx, c); err != nil {

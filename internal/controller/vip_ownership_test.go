@@ -3,6 +3,7 @@ package controller
 import (
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -50,20 +51,20 @@ func TestOwnerlessExitMustStopBeforeFinalizing(t *testing.T) {
 }
 
 func TestLastClaimCannotDeleteVIPWithMissingOwner(t *testing.T) {
-	for _, policy := range []string{"OnDelete", "Explicit"} {
+	for _, policy := range []string{lbapi.ReleasePolicyOnDelete, lbapi.ReleasePolicyExplicit} {
 		f, m := claimFixture(t)
 		f.steps(5)
 		c := proposal("hold", f.get())
-		if policy == "Explicit" {
+		if policy == lbapi.ReleasePolicyExplicit {
 			c = explicit("hold", f.get())
 		}
 		c = makeClaim(t, f, c)
 		o := m.lbs[vipA]
 		o.uid, o.name, o.namespace = "", "", ""
 		m.lbs[vipA] = o
-		if policy == "Explicit" {
+		if policy == lbapi.ReleasePolicyExplicit {
 			c.Generation++
-			c.Spec.Intent = "Release"
+			c.Spec.Intent = lbapi.IntentRelease
 			c.Spec.RequestID = "release"
 			if err := f.k.Update(f.ctx, c); err != nil {
 				t.Fatal(err)

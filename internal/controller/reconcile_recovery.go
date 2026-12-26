@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"slices"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -198,7 +199,7 @@ func (p *reconcilePass) needsFreshInventory(ctx context.Context, requested map[c
 				}
 			}
 		}
-		p.inputReason, p.inputMessage = "OwnershipUnknown", err.Error()
+		p.inputReason, p.inputMessage = lbapi.ReasonOwnershipUnknown, err.Error()
 		return false
 	}
 	for _, addr := range observed {

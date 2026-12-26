@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -91,20 +92,20 @@ func TestInvalidVIPAndPortDeclarations(t *testing.T) {
 		{"192.0.2.44", "2001:db8::4%eth0"},
 		{"::ffff:192.0.2.44", "2001:db8::4"},
 	} {
-		svc.Annotations[VIP4Annotation], svc.Annotations[VIP6Annotation] = pair[0], pair[1]
+		svc.Annotations[lbapi.VIP4Annotation], svc.Annotations[lbapi.VIP6Annotation] = pair[0], pair[1]
 		partial, err := RequestedVIPs(&svc, allowed)
 		if err == nil || len(partial) != 1 {
 			t.Errorf("expected only the valid family for %q, got %v, %v", pair, partial, err)
 		}
 	}
-	svc.Annotations[VIP4Annotation], svc.Annotations[VIP6Annotation] = "192.0.2.44", "2001:db8::4"
+	svc.Annotations[lbapi.VIP4Annotation], svc.Annotations[lbapi.VIP6Annotation] = "192.0.2.44", "2001:db8::4"
 	request, err := RequestedVIPs(&svc, allowed)
 	if err != nil || request[svc.Spec.IPFamilies[0]].String() != "2001:db8::4" {
 		t.Fatalf("IPv6 priority: %v %v", request, err)
 	}
 	svc.Spec.IPFamilies = []corev1.IPFamily{corev1.IPv4Protocol}
-	delete(svc.Annotations, VIP6Annotation)
-	svc.Annotations[VIP4Annotation] = "2001:db8::4"
+	delete(svc.Annotations, lbapi.VIP6Annotation)
+	svc.Annotations[lbapi.VIP4Annotation] = "2001:db8::4"
 	if _, err := RequestedVIPs(&svc, allowed); err == nil {
 		t.Error("accepted wrong family")
 	}

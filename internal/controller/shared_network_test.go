@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -30,9 +31,9 @@ func secondNamespace(t *testing.T, first *reconcileFixture, secondVIP netip.Addr
 	s.DeletionTimestamp = nil
 	s.DeletionGracePeriodSeconds = nil
 	s.Finalizers = nil
-	delete(s.Annotations, bindingKey)
+	delete(s.Annotations, lbapi.BindingAnnotation)
 	s.Namespace, s.UID, s.ResourceVersion = "team-b", "second-uid", ""
-	s.Annotations[VIP4Annotation] = secondVIP.String()
+	s.Annotations[lbapi.VIP4Annotation] = secondVIP.String()
 	s.Spec.Ports[0].NodePort = 32080
 	if err := first.k.Create(first.ctx, s); err != nil {
 		t.Fatal(err)

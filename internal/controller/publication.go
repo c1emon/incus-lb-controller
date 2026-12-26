@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,11 +17,9 @@ import (
 // Its status, reason, header and canonical per-family lines form a single
 // compatibility contract. Reject the entire message on any malformed line.
 const (
-	requestCondition         = "incus-lb.clemon.icu/IPRequestSatisfied"
-	pendingMessage           = "Requested VIPs are not all published"
-	satisfiedMessage         = "All requested VIPs are published"
-	pendingReason            = "RequestPending"
-	satisfiedReason          = "Satisfied"
+	pendingMessage   = "Requested VIPs are not all published"
+	satisfiedMessage = "All requested VIPs are published"
+
 	claimSourceSeparator     = " via Claim UID "
 	claimGenerationSeparator = " at Claim generation "
 	versionSeparator         = " at Service version "
@@ -49,13 +48,13 @@ func publicationRecords(s *corev1.Service) map[corev1.IPFamily]netip.Addr {
 // Bind the Claim UID to the status commit itself. The binding annotation
 // may be restored from an earlier checkpoint independently of status.
 func readPublications(s *corev1.Service) (map[corev1.IPFamily]netip.Addr, map[netip.Addr]publicationSource) {
-	condition := meta.FindStatusCondition(s.Status.Conditions, requestCondition)
+	condition := meta.FindStatusCondition(s.Status.Conditions, lbapi.ConditionIPRequestSatisfied)
 	if condition == nil {
 		return nil, nil
 	}
 	header, records, found := strings.Cut(condition.Message, "\n")
-	if !found || !((condition.Status == metav1.ConditionTrue && condition.Reason == satisfiedReason && header == satisfiedMessage) ||
-		(condition.Status == metav1.ConditionFalse && condition.Reason == pendingReason && header == pendingMessage)) {
+	if !found || !((condition.Status == metav1.ConditionTrue && condition.Reason == lbapi.ReasonSatisfied && header == satisfiedMessage) ||
+		(condition.Status == metav1.ConditionFalse && condition.Reason == lbapi.ReasonRequestPending && header == pendingMessage)) {
 		return nil, nil
 	}
 	result := make(map[corev1.IPFamily]netip.Addr)
@@ -109,10 +108,10 @@ func setRequestCondition(s *corev1.Service, order []corev1.IPFamily, records map
 }
 
 func writePublications(s *corev1.Service, order []corev1.IPFamily, records map[corev1.IPFamily]netip.Addr, sources map[netip.Addr]publicationSource, ok bool) {
-	condition := metav1.Condition{Type: requestCondition, ObservedGeneration: s.Generation, Status: metav1.ConditionFalse, Reason: pendingReason, Message: pendingMessage}
+	condition := metav1.Condition{Type: lbapi.ConditionIPRequestSatisfied, ObservedGeneration: s.Generation, Status: metav1.ConditionFalse, Reason: lbapi.ReasonRequestPending, Message: pendingMessage}
 	if ok {
 		condition.Status = metav1.ConditionTrue
-		condition.Reason = satisfiedReason
+		condition.Reason = lbapi.ReasonSatisfied
 		condition.Message = satisfiedMessage
 	}
 	for _, f := range order {

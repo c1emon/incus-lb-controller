@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -43,7 +44,7 @@ func (r *reconcileView) recoverDisputes(ctx context.Context) error {
 			UID, Endpoint, Project, Network string
 			UnresolvedWrites                map[netip.Addr]string
 		}
-		raw := s.Annotations[bindingKey]
+		raw := s.Annotations[lbapi.BindingAnnotation]
 		if raw == "" || json.Unmarshal([]byte(raw), &b) != nil || b.UID == "" || b.UID != string(s.UID) ||
 			strings.TrimSuffix(b.Endpoint, "/") != strings.TrimSuffix(r.Endpoint, "/") || b.Project != r.Project || b.Network != r.Network {
 			continue
@@ -94,21 +95,21 @@ func (r *reconcileView) commit(ctx context.Context, old, next incus.Snapshot, ui
 			continue
 		}
 		reason := history(c)
-		result := "Unknown"
-		if c.Spec.Intent == "Release" {
-			reason = "ReleaseUnverified"
-			if sameRound(c) && c.Status.Reason == releasing {
-				reason = releasing
+		result := lbapi.ResultUnknown
+		if c.Spec.Intent == lbapi.IntentRelease {
+			reason = lbapi.ReasonReleaseUnverified
+			if sameRound(c) && c.Status.Reason == lbapi.ReasonReleaseInProgress {
+				reason = lbapi.ReasonReleaseInProgress
 			}
 		} else if c.Spec.Intent == "" {
-			reason = "WriteUnresolved"
-		} else if c.Status.Result == "Invalidated" {
+			reason = lbapi.ReasonWriteUnresolved
+		} else if c.Status.Result == lbapi.ResultInvalidated {
 			e = errors.Join(e, r.recordInvalidatedWrite(ctx, c, a, operation))
 			continue
 		}
 		msg := fmt.Sprintf("%s%s %s", unresolvedPrefix, a, operation)
 		err := r.report(ctx, c, c.Status, result, reason, msg)
-		if err != nil && c.Spec.ReleasePolicy == "OnDelete" {
+		if err != nil && c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete {
 			// This address may have come from inventory alone. The spec
 			// and the three status slots can all change before retry.
 			if _, pending := r.pendingClaims[c.UID]; !pending {
@@ -131,10 +132,10 @@ func (r *reconcileView) recordInvalidatedWrite(ctx context.Context, c *claim, ip
 // Ordinary deletion may never reach report again while a write is pending.
 // Retry the checkpoint even if the next inventory request failed.
 func (r *reconcileView) retryClaimCheckpoint(ctx context.Context, c *claim) error {
-	if c.Spec.ReleasePolicy == "Explicit" && !strings.HasPrefix(c.Status.Message, unresolvedPrefix) {
+	if c.Spec.ReleasePolicy == lbapi.ReleasePolicyExplicit && !strings.HasPrefix(c.Status.Message, unresolvedPrefix) {
 		ip := address(c.Spec.VIP)
 		if op := r.Store.UnresolvedOperation(ip); op != "" {
-			if c.Status.Result == "Invalidated" {
+			if c.Status.Result == lbapi.ResultInvalidated {
 				return errors.Join(incus.ErrUncertain, r.recordInvalidatedWrite(ctx, c, ip, op))
 			}
 			// Persist the operation before advancing even the first Release
@@ -142,12 +143,12 @@ func (r *reconcileView) retryClaimCheckpoint(ctx context.Context, c *claim) erro
 			return r.unknown(ctx, c, incus.ErrUncertain)
 		}
 	}
-	if c.Spec.ReleasePolicy != "OnDelete" || !slices.Contains(c.Finalizers, r.marker()) {
+	if c.Spec.ReleasePolicy != lbapi.ReleasePolicyOnDelete || !slices.Contains(c.Finalizers, r.marker()) {
 		return nil
 	}
 	if w, ok := r.pendingClaims[c.UID]; ok {
 		msg := fmt.Sprintf("%s%s %s", unresolvedPrefix, w.ip, w.op)
-		err := r.report(ctx, c, c.Status, "Unknown", "WriteUnresolved", msg)
+		err := r.report(ctx, c, c.Status, lbapi.ResultUnknown, lbapi.ReasonWriteUnresolved, msg)
 		if err == nil {
 			delete(r.pendingClaims, c.UID)
 		}
@@ -163,7 +164,7 @@ func (r *reconcileView) retryClaimCheckpoint(ctx context.Context, c *claim) erro
 		}
 		if op := r.Store.UnresolvedOperation(ip); op != "" {
 			msg := fmt.Sprintf("%s%s %s", unresolvedPrefix, ip, op)
-			return errors.Join(incus.ErrUncertain, r.report(ctx, c, c.Status, "Unknown", "WriteUnresolved", msg))
+			return errors.Join(incus.ErrUncertain, r.report(ctx, c, c.Status, lbapi.ResultUnknown, lbapi.ReasonWriteUnresolved, msg))
 		}
 	}
 	return nil
@@ -191,7 +192,7 @@ func (r *reconcileView) checkpointBinding(ctx context.Context, res incus.Reserva
 		return err
 	}
 	before := s.DeepCopy()
-	s.Annotations[bindingKey] = string(raw)
+	s.Annotations[lbapi.BindingAnnotation] = string(raw)
 	if err := r.Client.Patch(ctx, &s, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 		return err
 	}

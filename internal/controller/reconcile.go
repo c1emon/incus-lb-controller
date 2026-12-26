@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/config"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
@@ -91,8 +92,8 @@ func (controller *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		// Inventory failure blocks allocation, but a scoped Claim read can
 		// still revoke a stale success while the Kubernetes API is healthy.
 		stopErr := r.shrink(ctx)
-		if c != nil && sameRound(c) && (c.Status.Result == "Reserved" && c.Spec.Intent != "Release" ||
-			c.Spec.Intent == "Release" && c.Status.Reason == releasing) {
+		if c != nil && sameRound(c) && (c.Status.Result == lbapi.ResultReserved && c.Spec.Intent != lbapi.IntentRelease ||
+			c.Spec.Intent == lbapi.IntentRelease && c.Status.Reason == lbapi.ReasonReleaseInProgress) {
 			// The Incus scan may have consumed the entire read budget.
 			writeCtx, cancel := context.WithTimeout(ctx, time.Second)
 			defer cancel()

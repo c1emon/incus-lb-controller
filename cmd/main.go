@@ -10,7 +10,7 @@ import (
 	"os"
 	"sync/atomic"
 
-	claims "github.com/c1emon/incus-lb-controller/api/v1alpha1"
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/config"
 	"github.com/c1emon/incus-lb-controller/internal/controller"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
@@ -29,7 +29,7 @@ import (
 const defaultMetricsAddress = "127.0.0.1:8080"
 
 func init() {
-	if err := claims.AddToScheme(scheme.Scheme); err != nil {
+	if err := lbapi.AddToScheme(scheme.Scheme); err != nil {
 		panic(err)
 	}
 }

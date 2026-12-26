@@ -3,22 +3,31 @@ package controller
 import (
 	"errors"
 	"fmt"
-	v "github.com/c1emon/incus-lb-controller/api/v1alpha1"
-	core "k8s.io/api/core/v1"
 	"net/netip"
 	"slices"
+
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
+	core "k8s.io/api/core/v1"
 )
 
-type claim = v.VIPReservationClaim
+type claim = lbapi.VIPReservationClaim
 type claimSet map[string]*claim
 
 func directKey(f core.IPFamily) string {
 	if f == core.IPv4Protocol {
-		return VIP4Annotation
+		return lbapi.VIP4Annotation
 	}
-	return VIP6Annotation
+	return lbapi.VIP6Annotation
 }
-func matches(ref *v.ServiceReference, s *core.Service) bool {
+
+func claimKey(f core.IPFamily) string {
+	if f == core.IPv4Protocol {
+		return lbapi.VIP4ClaimAnnotation
+	}
+	return lbapi.VIP6ClaimAnnotation
+}
+
+func matches(ref *lbapi.ServiceReference, s *core.Service) bool {
 	return ref != nil && ref.Namespace == s.Namespace && ref.Name == s.Name && (ref.UID == "" || ref.UID == s.UID)
 }
 func RequestedVIPs(s *core.Service, allowed []netip.Prefix) (map[core.IPFamily]netip.Addr, error) {
@@ -30,7 +39,7 @@ func (cs claimSet) resolve(s *core.Service, allowed []netip.Prefix) (map[core.IP
 	for _, f := range []core.IPFamily{core.IPv4Protocol, core.IPv6Protocol} {
 		key := directKey(f)
 		raw, direct := s.Annotations[key]
-		name, ref := s.Annotations[key+"-claim"]
+		name, ref := s.Annotations[claimKey(f)]
 		actual := slices.Contains(s.Spec.IPFamilies, f)
 		if !actual && !direct && !ref {
 			continue
@@ -42,7 +51,7 @@ func (cs claimSet) resolve(s *core.Service, allowed []netip.Prefix) (map[core.IP
 		}
 		if ref {
 			c := cs[name]
-			if c == nil || c.Spec.RequireAllocated || c.Spec.Intent == "Release" || c.DeletionTimestamp != nil || !matches(c.Spec.ServiceRef, s) {
+			if c == nil || c.Spec.RequireAllocated || c.Spec.Intent == lbapi.IntentRelease || c.DeletionTimestamp != nil || !matches(c.Spec.ServiceRef, s) {
 				fail("missing or unauthorized Claim " + name)
 				continue
 			}

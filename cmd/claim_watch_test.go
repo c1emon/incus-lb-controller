@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	v "github.com/c1emon/incus-lb-controller/api/v1alpha1"
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/controller"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	"github.com/lxc/incus/v7/shared/api"
@@ -80,7 +80,7 @@ func (w watchIndex) List(ctx context.Context, out client.ObjectList, opts ...cli
 	}
 	o := new(client.ListOptions).ApplyOptions(opts)
 	if services, ok := out.(*core.ServiceList); ok && o.FieldSelector != nil {
-		if key, matched := o.FieldSelector.RequiresExactMatch(v.Group + "/interest"); matched {
+		if key, matched := o.FieldSelector.RequiresExactMatch(lbapi.Group + "/interest"); matched {
 			if len(services.Items) == 0 {
 				select {
 				case w.hits <- key + "=":
@@ -128,7 +128,7 @@ func TestIndependentClaimWatch(t *testing.T) {
 	opts.HealthProbeBindAddress = "0"
 	mgr, err := ctrl.NewManager(controllerCredentials(cfg), opts)
 	must(err)
-	if e := mgr.GetAPIReader().List(ctx, &v.VIPReservationClaimList{}); !apierrors.IsForbidden(e) {
+	if e := mgr.GetAPIReader().List(ctx, &lbapi.VIPReservationClaimList{}); !apierrors.IsForbidden(e) {
 		t.Fatalf("expected Claim List forbidden, got %v", e)
 	}
 	vip := netip.MustParseAddr("192.0.2.40")
@@ -136,7 +136,7 @@ func TestIndependentClaimWatch(t *testing.T) {
 		s := &core.Service{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Annotations: map[string]string{key: value}},
 			Spec: core.ServiceSpec{
-				Type: core.ServiceTypeLoadBalancer, LoadBalancerClass: new(controller.LoadBalancerClass),
+				Type: core.ServiceTypeLoadBalancer, LoadBalancerClass: new(lbapi.LoadBalancerClass),
 				LoadBalancerSourceRanges: []string{"192.0.2.0/24"},
 				Ports:                    []core.ServicePort{{Protocol: core.ProtocolTCP, Port: 80}},
 			},
@@ -144,9 +144,9 @@ func TestIndependentClaimWatch(t *testing.T) {
 		must(admin.Create(ctx, s))
 		return s
 	}
-	s := create("old", controller.VIP4Annotation, vip.String())
-	create("new", controller.VIP4Annotation, vip.Next().String())
-	create("ref", controller.VIP4Annotation+"-claim", "move")
+	s := create("old", lbapi.VIP4Annotation, vip.String())
+	create("new", lbapi.VIP4Annotation, vip.Next().String())
+	create("ref", lbapi.VIP4ClaimAnnotation, "move")
 	owner := incus.ServiceOwner{Namespace: ns, Name: s.Name, DeploymentUID: "deployment", UID: string(s.UID)}
 	rules := incus.Rules{
 		Ports:    []api.NetworkLoadBalancerPort{{ListenPort: "80", Protocol: "tcp", TargetBackend: []string{"old"}}},
@@ -179,11 +179,11 @@ func TestIndependentClaimWatch(t *testing.T) {
 	installRBAC(t, admin, "../config/claims/rbac.yaml", "")
 	// No Service can generate either of the following ref keys. Use them
 	// as barriers to distinguish informer events from Service self-updates.
-	c := &v.VIPReservationClaim{
+	c := &lbapi.VIPReservationClaim{
 		ObjectMeta: metav1.ObjectMeta{Name: "move"},
-		Spec: v.VIPReservationClaimSpec{
+		Spec: lbapi.VIPReservationClaimSpec{
 			VIP:        vip.String(),
-			ServiceRef: &v.ServiceReference{Namespace: "outside", Name: "before"},
+			ServiceRef: &lbapi.ServiceReference{Namespace: "outside", Name: "before"},
 		},
 	}
 	must(admin.Create(ctx, c))

@@ -3,11 +3,11 @@ package controller
 import (
 	"net/netip"
 
-	v "github.com/c1emon/incus-lb-controller/api/v1alpha1"
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 )
 
-func (r *Reconciler) marker() string { return Finalizer + "-" + r.DeploymentUID }
+func (r *Reconciler) marker() string { return lbapi.ClaimFinalizerPrefix + r.DeploymentUID }
 
 func (r *Reconciler) scope(c *claim) bool {
 	s := c.Spec
@@ -15,10 +15,10 @@ func (r *Reconciler) scope(c *claim) bool {
 	if e != nil || !r.allowedAddress(ip) || s.ServiceRef != nil && !r.WatchNamespaces.Contains(s.ServiceRef.Namespace) {
 		return false
 	}
-	if s.LoadBalancerClass != LoadBalancerClass && (s.LoadBalancerClass != "" || s.ReleasePolicy == "Explicit") {
+	if s.LoadBalancerClass != lbapi.LoadBalancerClass && (s.LoadBalancerClass != "" || s.ReleasePolicy == lbapi.ReleasePolicyExplicit) {
 		return false
 	}
-	if s.ReleasePolicy == "Explicit" {
+	if s.ReleasePolicy == lbapi.ReleasePolicyExplicit {
 		return s.Requester != "" && s.RequestID != "" && len(c.Finalizers) == 1
 	}
 	return len(c.Finalizers) == 0 && c.Status == (receipt{}) || len(c.Finalizers) == 1 && c.Finalizers[0] == r.marker()
@@ -45,7 +45,7 @@ func (c claimSet) forScope(r *Reconciler) claimSet {
 	return out
 }
 
-func compatible(a, b *v.ServiceReference) bool {
+func compatible(a, b *lbapi.ServiceReference) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
@@ -57,7 +57,7 @@ func refers(c *claim, ip netip.Addr) bool {
 }
 
 func released(c *claim) bool {
-	return c.Spec.Intent == "Release" && c.Status.Result == "Released" && c.Status.RequestID == c.Spec.RequestID && c.Generation == c.Status.ObservedGeneration
+	return c.Spec.Intent == lbapi.IntentRelease && c.Status.Result == lbapi.ResultReleased && c.Status.RequestID == c.Spec.RequestID && c.Generation == c.Status.ObservedGeneration
 }
 
 func ownerMatches(c *claim, o incus.ServiceOwner) bool {

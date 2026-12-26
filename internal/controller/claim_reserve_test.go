@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 )
@@ -41,7 +42,7 @@ func TestOneFamilyAndStaleMapping(t *testing.T) {
 	f, m := claimFixture(t)
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIP6ClaimAnnotation] = "missing"
+		s.Annotations[lbapi.VIP6ClaimAnnotation] = "missing"
 	})
 	f.steps(5)
 	f.restart()
@@ -87,7 +88,7 @@ func TestFirstVerification(t *testing.T) {
 				c.Spec.VIP = vipB.String()
 				expected = "Pending"
 			case "ingress":
-				f.edit(func(s *corev1.Service) { s.Finalizers = nil; delete(s.Annotations, bindingKey) })
+				f.edit(func(s *corev1.Service) { s.Finalizers = nil; delete(s.Annotations, lbapi.BindingAnnotation) })
 				expected = "Unknown"
 			}
 			if e := f.k.Create(f.ctx, c); e != nil {

@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 )
@@ -31,7 +32,7 @@ func TestPartialIdentityRecoveryWithoutMetadata(t *testing.T) {
 		f := staleSingleStackBinding(t)
 		f.edit(func(s *corev1.Service) {
 			s.Finalizers = nil
-			delete(s.Annotations, bindingKey)
+			delete(s.Annotations, lbapi.BindingAnnotation)
 			s.Spec.Ports[0].NodePort = 31222
 		})
 		owner := f.r.serviceOwner(f.get())

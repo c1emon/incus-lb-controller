@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -27,11 +28,11 @@ func (c unavailableNodeList) List(ctx context.Context, list client.ObjectList, o
 func TestWithdrawnCurrentPreservesNewSharedIngress(t *testing.T) {
 	f := newReconcileFixture(t)
 	f.steps(4)
-	stale := f.get().Annotations[bindingKey]
+	stale := f.get().Annotations[lbapi.BindingAnnotation]
 	f.request(vipB)
 	f.steps(2)
 	f.status(true, vipB)
-	f.edit(func(s *corev1.Service) { s.Annotations[bindingKey] = stale })
+	f.edit(func(s *corev1.Service) { s.Annotations[lbapi.BindingAnnotation] = stale })
 	owned := f.store.lbs[vipB]
 	foreign := owned
 	foreign.uid = "new-owner"
@@ -53,7 +54,7 @@ func TestWithdrawnCurrentPreservesNewSharedIngress(t *testing.T) {
 		s := f.get()
 		entries := s.Status.LoadBalancer.Ingress
 		if len(entries) != 1 || entries[0].IP != shared.IP || entries[0].Hostname != shared.Hostname || entries[0].IPMode != nil ||
-			confirmedPublication(s, vipB) || meta.IsStatusConditionTrue(s.Status.Conditions, requestCondition) {
+			confirmedPublication(s, vipB) || meta.IsStatusConditionTrue(s.Status.Conditions, lbapi.ConditionIPRequestSatisfied) {
 			t.Fatalf("claimed or changed shared ingress: %+v", s.Status)
 		}
 	}
@@ -89,7 +90,7 @@ func TestExternalReplacementCannotCommitCandidate(t *testing.T) {
 			s := f.get()
 			s.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{IP: vipB.String()}}
 			if legacy {
-				c := meta.FindStatusCondition(s.Status.Conditions, requestCondition)
+				c := meta.FindStatusCondition(s.Status.Conditions, lbapi.ConditionIPRequestSatisfied)
 				c.Message, _, _ = strings.Cut(c.Message, "\n")
 			}
 			if err := f.k.Status().Update(f.ctx, s); err != nil {
@@ -126,7 +127,7 @@ func TestUncommittedOwnedCandidateRequiresReadyBackends(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newReconcileFixture(t)
 			f.steps(3)
-			old := f.get().Annotations[bindingKey]
+			old := f.get().Annotations[lbapi.BindingAnnotation]
 			f.request(vipB)
 			f.steps(1)
 			f.beforePublication(vipB, func() {
@@ -144,7 +145,7 @@ func TestUncommittedOwnedCandidateRequiresReadyBackends(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.restored {
-				f.edit(func(s *corev1.Service) { s.Annotations[bindingKey] = old })
+				f.edit(func(s *corev1.Service) { s.Annotations[lbapi.BindingAnnotation] = old })
 			}
 			f.restart()
 			f.steps(4)
@@ -165,7 +166,7 @@ func TestPartialPublicationSurvivesMetadataConflict(t *testing.T) {
 	f.store.lbs[vip6] = foreign
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIP4Annotation], s.Annotations[VIP6Annotation] = vipB.String(), vip6.String()
+		s.Annotations[lbapi.VIP4Annotation], s.Annotations[lbapi.VIP6Annotation] = vipB.String(), vip6.String()
 	})
 	f.steps(1)
 	if err := f.step(); err == nil {
@@ -309,7 +310,7 @@ func TestCommittedCandidateSurvivesRestoredOldIngress(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newReconcileFixture(t)
 			f.steps(3)
-			oldBinding := f.get().Annotations[bindingKey]
+			oldBinding := f.get().Annotations[lbapi.BindingAnnotation]
 			f.request(vipB)
 			f.steps(2)
 			f.status(true, vipB)
@@ -325,7 +326,7 @@ func TestCommittedCandidateSurvivesRestoredOldIngress(t *testing.T) {
 				f.store.lbs[vipA] = foreignLB("another-service")
 			}
 			if tc.restoreBinding {
-				f.edit(func(s *corev1.Service) { s.Annotations[bindingKey] = oldBinding })
+				f.edit(func(s *corev1.Service) { s.Annotations[lbapi.BindingAnnotation] = oldBinding })
 			}
 			f.restart()
 			f.steps(4)
@@ -343,14 +344,14 @@ func TestCommittedCandidateSurvivesRestoredOldIngress(t *testing.T) {
 func TestRecoveredBindingWithdrawsReassignedPublication(t *testing.T) {
 	f := newReconcileFixture(t)
 	f.steps(3)
-	old := f.get().Annotations[bindingKey]
+	old := f.get().Annotations[lbapi.BindingAnnotation]
 	f.request(vipB)
 	f.steps(5)
 	f.status(true, vipB)
 	foreign := f.store.lbs[vipB]
 	foreign.uid = "another-service"
 	f.store.lbs[vipB] = foreign
-	f.edit(func(s *corev1.Service) { s.Annotations[bindingKey] = old })
+	f.edit(func(s *corev1.Service) { s.Annotations[lbapi.BindingAnnotation] = old })
 	f.store.lbs[vipC] = foreign
 	f.request(vipC)
 	f.restart()
@@ -411,7 +412,7 @@ func TestForeignCandidateIngress(t *testing.T) {
 				})
 				f.steps(1)
 				s := f.get()
-				if hasIngress(s, vipA) || !hasIngress(s, vipB) || slices.Contains(s.Finalizers, Finalizer) || len(f.store.lbs) != 1 {
+				if hasIngress(s, vipA) || !hasIngress(s, vipB) || slices.Contains(s.Finalizers, lbapi.ServiceFinalizer) || len(f.store.lbs) != 1 {
 					t.Fatal("class exit lost foreign ingress or left cleanup pending")
 				}
 			case "release":
@@ -446,7 +447,7 @@ func TestReassignedRetiringIngressDoesNotBlockExit(t *testing.T) {
 	})
 	f.steps(1)
 	s := f.get()
-	if slices.Contains(s.Finalizers, Finalizer) || !hasIngress(s, vipA) || hasIngress(s, vipB) || len(f.store.lbs) != 1 || f.store.lbs[vipA].uid != "other" {
+	if slices.Contains(s.Finalizers, lbapi.ServiceFinalizer) || !hasIngress(s, vipA) || hasIngress(s, vipB) || len(f.store.lbs) != 1 || f.store.lbs[vipA].uid != "other" {
 		t.Fatal("reassigned retiring address blocked exit or changed foreign state")
 	}
 }

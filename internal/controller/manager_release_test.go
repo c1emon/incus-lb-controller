@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	core "k8s.io/api/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -25,8 +26,8 @@ func TestEnqueueOnlyWaitersForReleasedVIP(t *testing.T) {
 		s.ResourceVersion = ""
 		s.Status = core.ServiceStatus{}
 		s.Spec.IPFamilies = []core.IPFamily{core.IPv6Protocol}
-		delete(s.Annotations, VIP4Annotation)
-		s.Annotations[VIP6Annotation] = vip
+		delete(s.Annotations, lbapi.VIP4Annotation)
+		s.Annotations[lbapi.VIP6Annotation] = vip
 		return s
 	}
 	owner := request("owner", vip6.String())

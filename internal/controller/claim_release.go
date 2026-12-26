@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"slices"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -13,13 +14,13 @@ import (
 func (r *reconcileView) release(ctx context.Context, c *claim) error {
 	st := c.Status
 	ip := address(c.Spec.VIP)
-	done := sameRound(c) && st.Result == "Released"
+	done := sameRound(c) && st.Result == lbapi.ResultReleased
 	observed := false
 	if r.earlyReleases != nil {
 		id, ok := r.earlyReleases.Load(c.UID)
 		observed = ok && id == c.Spec.RequestID
 	}
-	if observed && (st.Result == "" || st.Reason == "ReleaseHistoryUnknown") {
+	if observed && (st.Result == "" || st.Reason == lbapi.ReasonReleaseHistoryUnknown) {
 		locations, e := r.locations(ctx, c)
 		if e != nil || len(locations) > 0 || r.unresolved(ip) {
 			observed = false
@@ -30,17 +31,17 @@ func (r *reconcileView) release(ctx context.Context, c *claim) error {
 			}
 		}
 	}
-	if !observed && (st.Result == "" || st.Reason == "ReleaseHistoryUnknown") {
+	if !observed && (st.Result == "" || st.Reason == lbapi.ReasonReleaseHistoryUnknown) {
 		if r.earlyReleases != nil {
 			r.earlyReleases.Delete(c.UID)
 		}
-		return r.report(ctx, c, st, "Unknown", "ReleaseHistoryUnknown", "cannot establish previous release progress")
+		return r.report(ctx, c, st, lbapi.ResultUnknown, lbapi.ReasonReleaseHistoryUnknown, "cannot establish previous release progress")
 	}
 	if released(c) {
 		return nil
 	}
-	if !done && (!sameRound(c) || st.Reason != releasing) {
-		return r.report(ctx, c, st, "Pending", releasing, "verifying release")
+	if !done && (!sameRound(c) || st.Reason != lbapi.ReasonReleaseInProgress) {
+		return r.report(ctx, c, st, lbapi.ResultPending, lbapi.ReasonReleaseInProgress, "verifying release")
 	}
 	if r.unresolved(ip) {
 		return r.unknown(ctx, c, incus.ErrUncertain)
@@ -57,7 +58,7 @@ func (r *reconcileView) release(ctx context.Context, c *claim) error {
 	if snap.Unmarked() || snap.Index(string(c.UID)) >= 0 || r.unresolved(ip) {
 		return r.unknown(ctx, c, errors.New("release incomplete"))
 	}
-	if e = r.report(ctx, c, receipt{}, "Released", "ReleaseComplete", "protection removed"); e != nil {
+	if e = r.report(ctx, c, receipt{}, lbapi.ResultReleased, lbapi.ReasonReleaseComplete, "protection removed"); e != nil {
 		return e
 	}
 	if r.notify != nil {
@@ -70,7 +71,7 @@ func (r *reconcileView) release(ctx context.Context, c *claim) error {
 // Release is a distinct spec change and cannot itself establish protection.
 func validProtectionGeneration(c *claim, generation int64) bool {
 	return generation > 0 && generation <= c.Generation &&
-		(c.Spec.Intent != "Release" || generation < c.Generation)
+		(c.Spec.Intent != lbapi.IntentRelease || generation < c.Generation)
 }
 
 func (r *reconcileView) verifiedSuccessor(s incus.Snapshot, c *claim, ip netip.Addr) bool {
@@ -83,7 +84,7 @@ func (r *reconcileView) drop(ctx context.Context, c *claim, ip netip.Addr) error
 		return errors.New("cleanup address unverified")
 	}
 	s, e := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
-	cleaning := c.Spec.ReleasePolicy == "OnDelete" || c.Spec.Intent == "Release" && sameRound(c) && c.Status.Reason == releasing
+	cleaning := c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete || c.Spec.Intent == lbapi.IntentRelease && sameRound(c) && c.Status.Reason == lbapi.ReasonReleaseInProgress
 	if errors.Is(e, incus.ErrConflict) && (!refers(c, ip) || cleaning && r.verifiedSuccessor(s, c, ip)) {
 		return nil
 	}

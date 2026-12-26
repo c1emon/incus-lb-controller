@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/controller"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	coord "k8s.io/api/coordination/v1"
@@ -284,12 +285,12 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 	}
 	old := netip.MustParseAddr("192.0.2.40")
 	next := old.Next()
-	const annotation = controller.VIP4Annotation
+	const annotation = lbapi.VIP4Annotation
 	svc := &core.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: ns, Annotations: map[string]string{annotation: old.String()}},
 		Spec: core.ServiceSpec{
 			Type:                  core.ServiceTypeLoadBalancer,
-			LoadBalancerClass:     new(controller.LoadBalancerClass),
+			LoadBalancerClass:     new(lbapi.LoadBalancerClass),
 			ExternalTrafficPolicy: core.ServiceExternalTrafficPolicyLocal,
 			Ports:                 []core.ServicePort{{Name: "web", Protocol: core.ProtocolTCP, Port: 80}},
 		},
@@ -488,7 +489,7 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 		if api.Get(ctx, client.ObjectKeyFromObject(svc), &current) != nil {
 			return false
 		}
-		binding := current.Annotations["incus-lb.clemon.icu/binding"]
+		binding := current.Annotations[lbapi.BindingAnnotation]
 		if !strings.Contains(binding, next.String()) || strings.Contains(binding, old.String()) {
 			return false
 		}

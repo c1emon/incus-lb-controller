@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -25,14 +26,14 @@ func sourceRestriction(s *corev1.Service) string {
 // publish or retire an address. Inventory covers overflow beyond the slot pair.
 func (r *reconcileView) addRequestHints(s *corev1.Service, targets map[netip.Addr]bool) {
 	counts := map[corev1.IPFamily]int{}
-	for _, key := range []string{VIP4ClaimAnnotation, VIP6ClaimAnnotation} {
+	for _, key := range []string{lbapi.VIP4ClaimAnnotation, lbapi.VIP6ClaimAnnotation} {
 		if c := r.claims[s.Annotations[key]]; c != nil {
 			if a, e := netip.ParseAddr(c.Spec.VIP); e == nil && r.allowedAddress(a) {
 				targets[a] = true
 			}
 		}
 	}
-	for _, token := range []string{s.Annotations[VIP4Annotation], s.Annotations[VIP6Annotation]} {
+	for _, token := range []string{s.Annotations[lbapi.VIP4Annotation], s.Annotations[lbapi.VIP6Annotation]} {
 		addr, err := netip.ParseAddr(strings.TrimSpace(token))
 		if err != nil || !r.allowedAddress(addr) || targets[addr] {
 			continue
@@ -69,8 +70,8 @@ func (p *reconcilePass) shutdownTargets(inventoryFailed bool) map[netip.Addr]boo
 			targets[addr] = true
 		}
 	}
-	_, marked := p.s.Annotations[bindingKey]
-	if inventoryFailed || len(targets) > 0 || marked || slices.Contains(p.s.Finalizers, Finalizer) {
+	_, marked := p.s.Annotations[lbapi.BindingAnnotation]
+	if inventoryFailed || len(targets) > 0 || marked || slices.Contains(p.s.Finalizers, lbapi.ServiceFinalizer) {
 		p.addRequestHints(p.s, targets)
 	}
 	return targets

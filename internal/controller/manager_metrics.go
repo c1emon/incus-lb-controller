@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
@@ -71,8 +72,8 @@ func (r *Reconciler) startMetrics(ctx context.Context, enqueue func(client.Objec
 	waiting := make(map[client.ObjectKey]types.UID)
 	for i := range services.Items {
 		s := &services.Items[i]
-		_, bound := s.Annotations[bindingKey]
-		if Managed(s, r.WatchNamespaces) || bound || slices.Contains(s.Finalizers, Finalizer) {
+		_, bound := s.Annotations[lbapi.BindingAnnotation]
+		if Managed(s, r.WatchNamespaces) || bound || slices.Contains(s.Finalizers, lbapi.ServiceFinalizer) {
 			key := client.ObjectKeyFromObject(s)
 			waiting[key] = s.UID
 			enqueue(key)

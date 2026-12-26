@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -80,9 +81,9 @@ func TestUnsafeServiceWithoutBinding(t *testing.T) {
 				}
 				switch damage {
 				case "both absent", "missing annotation":
-					delete(s.Annotations, bindingKey)
+					delete(s.Annotations, lbapi.BindingAnnotation)
 				case "malformed":
-					s.Annotations[bindingKey] = "{"
+					s.Annotations[lbapi.BindingAnnotation] = "{"
 				case "old target":
 					f.r.Endpoint = "https://new-incus.example"
 				}
@@ -108,9 +109,9 @@ func TestUnsafeServiceWithoutBinding(t *testing.T) {
 				f.assertEvent("UnsupportedLoadBalancerSourceRanges")
 			}
 			after := f.get()
-			condition := meta.FindStatusCondition(after.Status.Conditions, syncCondition)
+			condition := meta.FindStatusCondition(after.Status.Conditions, lbapi.ConditionReconciled)
 			if condition == nil || condition.Reason != "OwnershipUnknown" || !slices.Equal(before.Finalizers, after.Finalizers) ||
-				before.Annotations[bindingKey] != after.Annotations[bindingKey] || !hasIngress(after, vipA) {
+				before.Annotations[lbapi.BindingAnnotation] != after.Annotations[lbapi.BindingAnnotation] || !hasIngress(after, vipA) {
 				t.Fatal("lost ownership diagnosis or modified checkpoint or ingress")
 			}
 			if damage == "both absent" {
@@ -142,10 +143,10 @@ func TestRecoverConfirmedPublicationWithoutMetadata(t *testing.T) {
 			}
 			f.edit(func(s *corev1.Service) {
 				s.Finalizers = nil
-				delete(s.Annotations, bindingKey)
-				delete(s.Annotations, VIP4Annotation)
+				delete(s.Annotations, lbapi.BindingAnnotation)
+				delete(s.Annotations, lbapi.VIP4Annotation)
 				if scenario == "replacement" {
-					s.Annotations[VIP4Annotation] = vipB.String()
+					s.Annotations[lbapi.VIP4Annotation] = vipB.String()
 				}
 				if scenario == "type exit" {
 					s.Spec.Type = corev1.ServiceTypeClusterIP
@@ -222,8 +223,8 @@ func TestRebindAfterLastPublicationLosesDeploymentOwnership(t *testing.T) {
 			f.store.lbs[vipA] = foreign
 			f.edit(func(s *corev1.Service) {
 				s.Finalizers = nil
-				delete(s.Annotations, bindingKey)
-				s.Annotations[VIP4Annotation] = requested.String()
+				delete(s.Annotations, lbapi.BindingAnnotation)
+				s.Annotations[lbapi.VIP4Annotation] = requested.String()
 				s.Spec.Ports[0].NodePort = 31222
 			})
 			f.steps(1)
@@ -268,7 +269,7 @@ func TestLegacyBindingCannotAuthorizeUnmarkedListener(t *testing.T) {
 		t.Fatal("expected the legacy binding format")
 	}
 	f.edit(func(s *corev1.Service) {
-		s.Annotations[bindingKey] = string(raw)
+		s.Annotations[lbapi.BindingAnnotation] = string(raw)
 		s.Spec.Ports[0].NodePort = 31222
 	})
 	old := f.store.lbs[vipA]
@@ -302,7 +303,7 @@ func TestLegacyBindingScopeAcrossRotationAndExit(t *testing.T) {
 	foreign.deploymentUID = "another-deployment"
 	f.store.lbs[vipA], f.store.lbs[vipB], f.store.lbs[vipC] = markerless, markerless, foreign
 	f.edit(func(s *corev1.Service) {
-		s.Annotations[bindingKey] = string(raw)
+		s.Annotations[lbapi.BindingAnnotation] = string(raw)
 		s.Spec.LoadBalancerSourceRanges = []string{"198.51.100.0/24"}
 	})
 	if err := f.step(); err == nil {
@@ -320,11 +321,11 @@ func TestLegacyBindingScopeAcrossRotationAndExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.edit(func(s *corev1.Service) { s.Annotations[bindingKey] = string(raw) })
+	f.edit(func(s *corev1.Service) { s.Annotations[lbapi.BindingAnnotation] = string(raw) })
 	f.steps(2)
 	f.edit(func(s *corev1.Service) {
 		s.Spec.LoadBalancerSourceRanges = nil
-		s.Annotations[VIP4Annotation] = vipB.String()
+		s.Annotations[lbapi.VIP4Annotation] = vipB.String()
 		s.Spec.Ports[0].NodePort = 31234
 	})
 	if err := f.step(); err == nil {
@@ -355,7 +356,7 @@ func TestLegacyBindingScopeAcrossRotationAndExit(t *testing.T) {
 	if got := f.store.lbs[vipC]; got.owner() != foreign.owner() || len(got.rules.Ports) != 1 || got.rules.Backends[0].TargetPort != "31080" {
 		t.Fatal("changed the other deployment's unrecorded listener")
 	}
-	if slices.Contains(f.get().Finalizers, Finalizer) {
+	if slices.Contains(f.get().Finalizers, lbapi.ServiceFinalizer) {
 		t.Fatal("foreign reservation kept legacy binding from releasing its finalizer")
 	}
 }

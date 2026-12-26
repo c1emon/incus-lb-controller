@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 )
 
@@ -29,7 +30,7 @@ func (r *reconcileView) checkOthers(ctx context.Context, s incus.Snapshot, excep
 			return errors.New("unverified remaining protection")
 		}
 		if except == "" && (m.InvalidationPending != "" ||
-			c.Spec.Intent == "Reserve" && history(c) == previous && !ownerMatches(c, s.Owner)) {
+			c.Spec.Intent == lbapi.IntentReserve && history(c) == lbapi.ReasonPreviouslyReserved && !ownerMatches(c, s.Owner)) {
 			return errors.New("unreported protection interruption")
 		}
 	}

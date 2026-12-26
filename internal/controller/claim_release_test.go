@@ -6,6 +6,7 @@ import (
 	"sync"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -40,7 +41,7 @@ func TestClaimProtectsAfterExit(t *testing.T) {
 	s.UID = "replacement"
 	s.ResourceVersion = ""
 	s.Finalizers = nil
-	delete(s.Annotations, bindingKey)
+	delete(s.Annotations, lbapi.BindingAnnotation)
 	s.Status = corev1.ServiceStatus{}
 	if e := f.k.Create(f.ctx, s); e != nil {
 		t.Fatal(e)
@@ -75,7 +76,7 @@ func TestReleaseCheckpointsAndLostResponses(t *testing.T) {
 	if c.Status.Result != "Reserved" || other.Status.Result != "Reserved" {
 		t.Fatal(c.Status, other.Status)
 	}
-	c.Spec.Intent = "Release"
+	c.Spec.Intent = lbapi.IntentRelease
 	c.Spec.RequestID = "release"
 	c.Generation++
 	if e := f.k.Update(f.ctx, c); e != nil {
@@ -123,7 +124,7 @@ func TestEarlyReleaseAndStatusLoss(t *testing.T) {
 	if c.Status.Result != "Rejected" {
 		t.Fatal(c.Status)
 	}
-	c.Spec.Intent = "Release"
+	c.Spec.Intent = lbapi.IntentRelease
 	c.Spec.RequestID = "cancel"
 	c.Generation++
 	if e := f.k.Update(f.ctx, c); e != nil {
@@ -171,7 +172,7 @@ func TestReleaseCannotEraseUnreportedPost(t *testing.T) {
 		t.Fatal("expected unrecorded POST", c.Status)
 	}
 	c.Generation++
-	c.Spec.Intent = "Release"
+	c.Spec.Intent = lbapi.IntentRelease
 	c.Spec.RequestID = "release"
 	if e := f.k.Update(f.ctx, c); e != nil {
 		t.Fatal(e)
@@ -202,14 +203,14 @@ func TestReleaseReceiptAfterForeignSuccession(t *testing.T) {
 		}
 		c.Generation++
 		c.Spec.RequestID = "release"
-		c.Spec.Intent = "Release"
+		c.Spec.Intent = lbapi.IntentRelease
 		if err := f.k.Update(f.ctx, c); err != nil {
 			t.Fatal(err)
 		}
 		c = runClaim(t, f, c, 1)
 		f.r.Client = cleanupStatusConflict{f.k}
 		c = attemptClaim(t, f, c)
-		if _, ok := m.lbs[vipA]; ok || c.Status.Reason != releasing {
+		if _, ok := m.lbs[vipA]; ok || c.Status.Reason != lbapi.ReasonReleaseInProgress {
 			t.Fatal("missed released object", c.Status)
 		}
 		m.lbs[vipA] = storedLB{deploymentUID: "successor", namespace: "apps", name: "new", uid: "other"}
@@ -259,7 +260,7 @@ func TestOrdinaryCleanupAfterForeignSuccession(t *testing.T) {
 }
 
 func TestCleanupRejectsFutureMarker(t *testing.T) {
-	for _, p := range []string{"Explicit", "OnDelete"} {
+	for _, p := range []string{lbapi.ReleasePolicyExplicit, lbapi.ReleasePolicyOnDelete} {
 		t.Run(p, func(t *testing.T) {
 			f, m := claimFixture(t)
 			c := emptyProtection(t, f, p)
@@ -286,7 +287,7 @@ func TestReleasePendingSiblings(t *testing.T) {
 			f.steps(2)
 			for i, c := range claims {
 				m.marks[vipA][i].InvalidationPending = event
-				c.Spec.Intent = "Release"
+				c.Spec.Intent = lbapi.IntentRelease
 				c.Spec.RequestID = "release"
 				c.Generation++
 				if e := f.k.Update(f.ctx, c); e != nil {
@@ -327,7 +328,7 @@ func TestObservedCancellationBeforeFirstReconcile(t *testing.T) {
 		return &unstructured.Unstructured{Object: obj}
 	}
 	old := event()
-	c.Spec.Intent = "Release"
+	c.Spec.Intent = lbapi.IntentRelease
 	c.Spec.RequestID = "new"
 	c.Generation++
 	if e := f.k.Update(f.ctx, c); e != nil {
@@ -343,7 +344,7 @@ func TestObservedCancellationBeforeFirstReconcile(t *testing.T) {
 func TestLostReleaseHistoryRemainsUnknown(t *testing.T) {
 	f, _ := claimFixture(t)
 	c := explicit("lost", f.get())
-	c.Spec.Intent = "Release"
+	c.Spec.Intent = lbapi.IntentRelease
 	c.Spec.RequestID = "new"
 	c.Generation++
 	if e := f.k.Create(f.ctx, c); e != nil {

@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 )
@@ -209,7 +210,7 @@ func TestServiceBeforeHistoryRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			c = runClaim(t, f, c, 0)
-			if mode == "lost-marker" && history(c) != lost {
+			if mode == "lost-marker" && history(c) != lbapi.ReasonReserveHistoryUnknown {
 				t.Fatal("missing history fixture")
 			}
 			s.UID = "replacement"
@@ -283,7 +284,7 @@ func TestRenewalKeepsExclusionUntilRelease(t *testing.T) {
 			if c.Status.Result != "Rejected" || len(m.marks[vipA]) != 1 {
 				t.Fatal("failed verification lost old hold", c.Status)
 			}
-			c.Spec.Intent = "Release"
+			c.Spec.Intent = lbapi.IntentRelease
 			c.Spec.RequestID = "done"
 			c.Generation++
 			if e := f.k.Update(f.ctx, c); e != nil {

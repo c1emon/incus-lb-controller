@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"slices"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 )
@@ -79,11 +80,11 @@ func (p *reconcilePass) saveBinding(ctx context.Context) (bool, error) {
 		if len(p.b.UnresolvedWrites) != 0 {
 			return false, incus.ErrUncertain
 		}
-		if _, bound := s.Annotations[bindingKey]; !bound && !slices.Contains(s.Finalizers, Finalizer) {
+		if _, bound := s.Annotations[lbapi.BindingAnnotation]; !bound && !slices.Contains(s.Finalizers, lbapi.ServiceFinalizer) {
 			return false, nil
 		}
-		delete(s.Annotations, bindingKey)
-		s.Finalizers = slices.DeleteFunc(s.Finalizers, func(f string) bool { return f == Finalizer })
+		delete(s.Annotations, lbapi.BindingAnnotation)
+		s.Finalizers = slices.DeleteFunc(s.Finalizers, func(f string) bool { return f == lbapi.ServiceFinalizer })
 	} else {
 		// Once retired, a legacy address must meet the full identity check if
 		// requested again. Preserve the store's snapshot for this pass.
@@ -101,15 +102,15 @@ func (p *reconcilePass) saveBinding(ctx context.Context) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if s.Annotations[bindingKey] == string(blob) {
+		if s.Annotations[lbapi.BindingAnnotation] == string(blob) {
 			return false, nil
 		}
 		if s.Annotations == nil {
 			s.Annotations = map[string]string{}
 		}
-		s.Annotations[bindingKey] = string(blob)
-		if !slices.Contains(s.Finalizers, Finalizer) {
-			s.Finalizers = append(s.Finalizers, Finalizer)
+		s.Annotations[lbapi.BindingAnnotation] = string(blob)
+		if !slices.Contains(s.Finalizers, lbapi.ServiceFinalizer) {
+			s.Finalizers = append(s.Finalizers, lbapi.ServiceFinalizer)
 		}
 	}
 	return true, p.Client.Update(ctx, s)
@@ -118,7 +119,7 @@ func (p *reconcilePass) saveBinding(ctx context.Context) (bool, error) {
 func (p *reconcilePass) failure(f corev1.IPFamily, addr netip.Addr, err error) error {
 	reason := "IncusOperationFailed"
 	if errors.Is(err, incus.ErrConflict) {
-		reason = "VIPConflict"
+		reason = lbapi.ReasonVIPConflict
 	}
 	failure := fmt.Errorf("%s VIP %s: %w", f, addr, err)
 	p.warn(p.s, reason, failure.Error())

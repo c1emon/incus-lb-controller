@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -27,7 +28,7 @@ func TestPublicationRecordCompatibility(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := new(corev1.Service)
-			s.Status.Conditions = []metav1.Condition{{Type: requestCondition, Status: metav1.ConditionFalse, Reason: "RequestPending", Message: tc.message}}
+			s.Status.Conditions = []metav1.Condition{{Type: lbapi.ConditionIPRequestSatisfied, Status: metav1.ConditionFalse, Reason: "RequestPending", Message: tc.message}}
 			if got := confirmedPublication(s, vipA); got != tc.confirmed {
 				t.Fatalf("confirmed %v, want %v", got, tc.confirmed)
 			}
@@ -45,7 +46,7 @@ func TestSyncConditionIndependentOfPublication(t *testing.T) {
 	f.steps(1)
 	check := func(reason string, status metav1.ConditionStatus, detail string) {
 		t.Helper()
-		c := meta.FindStatusCondition(f.get().Status.Conditions, syncCondition)
+		c := meta.FindStatusCondition(f.get().Status.Conditions, lbapi.ConditionReconciled)
 		if c == nil || c.Status != status || c.Reason != reason || !strings.Contains(c.Message, detail) {
 			t.Fatalf("expected %s with %q, got %+v", reason, detail, c)
 		}
@@ -73,7 +74,7 @@ func TestSyncConditionIndependentOfPublication(t *testing.T) {
 	check("OwnershipUnknown", metav1.ConditionFalse, "list owned VIPs")
 	f.r.Store = f.store
 	f.steps(1)
-	if meta.FindStatusCondition(f.get().Status.Conditions, syncCondition) != nil {
+	if meta.FindStatusCondition(f.get().Status.Conditions, lbapi.ConditionReconciled) != nil {
 		t.Fatal("stale sync condition on exit")
 	}
 }
@@ -81,7 +82,7 @@ func TestSyncConditionIndependentOfPublication(t *testing.T) {
 func TestSatisfiedPublicationRecordCompatibility(t *testing.T) {
 	s := new(corev1.Service)
 	s.Status.Conditions = []metav1.Condition{{
-		Type: "incus-lb.clemon.icu/IPRequestSatisfied", Status: metav1.ConditionTrue,
+		Type: lbapi.ConditionIPRequestSatisfied, Status: metav1.ConditionTrue,
 		Reason: "Satisfied", Message: "All requested VIPs are published\nPublished IPv4 VIP: 192.0.2.40",
 	}}
 	if !confirmedPublication(s, vipA) {

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/config"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	"github.com/lxc/incus/v7/shared/api"
@@ -17,17 +18,9 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 )
 
-const (
-	LoadBalancerClass   = "incus-lb.clemon.icu/ovn"
-	VIP4Annotation      = "incus-lb.clemon.icu/vip4"
-	VIP6Annotation      = "incus-lb.clemon.icu/vip6"
-	VIP4ClaimAnnotation = VIP4Annotation + "-claim"
-	VIP6ClaimAnnotation = VIP6Annotation + "-claim"
-)
-
 func Managed(s *corev1.Service, scope config.NamespaceScope) bool {
 	return scope.Contains(s.Namespace) && s.Spec.Type == corev1.ServiceTypeLoadBalancer &&
-		s.Spec.LoadBalancerClass != nil && *s.Spec.LoadBalancerClass == LoadBalancerClass
+		s.Spec.LoadBalancerClass != nil && *s.Spec.LoadBalancerClass == lbapi.LoadBalancerClass
 }
 
 func validPort(port int32) bool { return port >= 1 && port <= 65535 }

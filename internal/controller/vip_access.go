@@ -7,7 +7,7 @@ import (
 	"net/netip"
 	"slices"
 
-	v "github.com/c1emon/incus-lb-controller/api/v1alpha1"
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -62,45 +62,45 @@ func (r *reconcileView) access(ctx context.Context, snap incus.Snapshot, cs clai
 	if snap.Unmarked() {
 		return errors.New("unmarked VIP requires recovery of existing protection")
 	}
-	var active, applicants []*v.ServiceReference
-	var wanted *v.ServiceReference
+	var active, applicants []*lbapi.ServiceReference
+	var wanted *lbapi.ServiceReference
 	if svc != nil {
 		if snap.Exists && snap.Owner.UID != "" && snap.Owner != r.serviceOwner(svc) {
 			return incus.ErrConflict
 		}
-		wanted = &v.ServiceReference{Namespace: svc.Namespace, Name: svc.Name, UID: svc.UID}
+		wanted = &lbapi.ServiceReference{Namespace: svc.Namespace, Name: svc.Name, UID: svc.UID}
 	} else {
 		wanted = target.Spec.ServiceRef
 	}
 	if snap.Owner.UID != "" {
-		active = append(active, &v.ServiceReference{Namespace: snap.Owner.Namespace, Name: snap.Owner.Name, UID: types.UID(snap.Owner.UID)})
+		active = append(active, &lbapi.ServiceReference{Namespace: snap.Owner.Namespace, Name: snap.Owner.Name, UID: types.UID(snap.Owner.UID)})
 	}
 	for _, m := range snap.Claims {
 		c := cs.uid(m.UID)
-		if c == nil || !r.scope(c) || m.InvalidationPending != "" || c.Spec.Intent == "Release" || c.DeletionTimestamp != nil || c.Status.Result == "Unknown" || c.Status.Result == "Invalidated" {
+		if c == nil || !r.scope(c) || m.InvalidationPending != "" || c.Spec.Intent == lbapi.IntentRelease || c.DeletionTimestamp != nil || c.Status.Result == lbapi.ResultUnknown || c.Status.Result == lbapi.ResultInvalidated {
 			return incus.ErrConflict
 		}
 		// A second edit may supersede a committed destination before
 		// either side rotates its slots. Only its actual user can finish it.
-		committed := svc != nil && snap.Owner == r.serviceOwner(svc) && c.Spec.ReleasePolicy == "OnDelete" &&
-			c.Status.Result == "Reserved" && c.Status.ObservedGeneration == m.Generation && m.Generation < c.Generation &&
+		committed := svc != nil && snap.Owner == r.serviceOwner(svc) && c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete &&
+			c.Status.Result == lbapi.ResultReserved && c.Status.ObservedGeneration == m.Generation && m.Generation < c.Generation &&
 			refers(c, ip) && matches(c.Spec.ServiceRef, svc) && confirmedPublication(svc, ip)
 		if !committed && address(c.Spec.VIP) != ip {
 			return incus.ErrConflict
 		}
-		if !committed && c.Generation != m.Generation && !(svc != nil && c.Spec.Intent == "Reserve" && m.Generation+1 == c.Generation &&
-			sameRound(c) && history(c) == first && refers(c, ip) && matches(c.Spec.ServiceRef, svc)) {
+		if !committed && c.Generation != m.Generation && !(svc != nil && c.Spec.Intent == lbapi.IntentReserve && m.Generation+1 == c.Generation &&
+			sameRound(c) && history(c) == lbapi.ReasonReserveUnverified && refers(c, ip) && matches(c.Spec.ServiceRef, svc)) {
 			return incus.ErrConflict
 		}
 		// A rebuilt marker cannot prove continuity. The Service key may
 		// run before the Claim key has reported the lost history.
-		if c.Spec.Intent == "Reserve" && (c.Status.Result == "" || history(c) == lost) {
+		if c.Spec.Intent == lbapi.IntentReserve && (c.Status.Result == "" || history(c) == lbapi.ReasonReserveHistoryUnknown) {
 			return incus.ErrConflict
 		}
 		active = append(active, c.Spec.ServiceRef)
 	}
-	eligible := func(ref *v.ServiceReference) bool {
-		return !slices.ContainsFunc(active, func(a *v.ServiceReference) bool { return !compatible(a, ref) })
+	eligible := func(ref *lbapi.ServiceReference) bool {
+		return !slices.ContainsFunc(active, func(a *lbapi.ServiceReference) bool { return !compatible(a, ref) })
 	}
 	if !eligible(wanted) {
 		return incus.ErrConflict
@@ -116,7 +116,7 @@ func (r *reconcileView) access(ctx context.Context, snap incus.Snapshot, cs clai
 		if address(c.Spec.VIP) != ip || !r.scope(c) {
 			continue
 		}
-		if c.Spec.Intent == "Release" || c.Spec.ReleasePolicy == "Explicit" && (c.DeletionTimestamp != nil || c.Status.Result == "Invalidated" || history(c) != first) {
+		if c.Spec.Intent == lbapi.IntentRelease || c.Spec.ReleasePolicy == lbapi.ReleasePolicyExplicit && (c.DeletionTimestamp != nil || c.Status.Result == lbapi.ResultInvalidated || history(c) != lbapi.ReasonReserveUnverified) {
 			return incus.ErrConflict
 		}
 		if c.DeletionTimestamp != nil || c.Spec.RequireAllocated || !eligible(c.Spec.ServiceRef) {
@@ -144,7 +144,7 @@ func (r *reconcileView) access(ctx context.Context, snap incus.Snapshot, cs clai
 				continue
 			}
 			req, _ := scoped.resolve(x, r.Allowed)
-			ref := &v.ServiceReference{Namespace: x.Namespace, Name: x.Name, UID: x.UID}
+			ref := &lbapi.ServiceReference{Namespace: x.Namespace, Name: x.Name, UID: x.UID}
 			if req[addressFamily(ip)] == ip && eligible(ref) {
 				applicants = append(applicants, ref)
 			}
@@ -179,7 +179,7 @@ func (r *reconcileView) permitsPrevious(s *corev1.Service, snap incus.Snapshot, 
 		// The same Claim can move back and forth. Its published
 		// destination must be newer than the mark on the old VIP.
 		source := sources[published]
-		previous := c.Spec.ReleasePolicy == "OnDelete" && source.uid == m.UID &&
+		previous := c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete && source.uid == m.UID &&
 			address(c.Status.CurrentVIP) == snap.VIP && c.Status.CurrentVIPGeneration == m.Generation &&
 			address(c.Status.CandidateVIP) == published && m.Generation < source.generation && source.generation <= c.Generation
 		if !previous && !matches(c.Spec.ServiceRef, s) {
@@ -219,13 +219,13 @@ func (r *reconcileView) authorize(ctx context.Context, s *corev1.Service, ip net
 			return snap, incus.ErrConflict
 		}
 		for _, c := range cs {
-			if refers(c, ip) && !released(c) && snap.Index(string(c.UID)) < 0 && c.Spec.Intent != "Release" {
+			if refers(c, ip) && !released(c) && snap.Index(string(c.UID)) < 0 && c.Spec.Intent != lbapi.IntentRelease {
 				return snap, errors.New("missing protection on current VIP")
 			}
 		}
 		for _, m := range snap.Claims {
 			c := cs.uid(m.UID)
-			if c == nil || c.Spec.ReleasePolicy == "Explicit" && !matches(c.Spec.ServiceRef, s) {
+			if c == nil || c.Spec.ReleasePolicy == lbapi.ReleasePolicyExplicit && !matches(c.Spec.ServiceRef, s) {
 				return snap, incus.ErrConflict
 			}
 		}
@@ -239,7 +239,7 @@ func (r *reconcileView) authorize(ctx context.Context, s *corev1.Service, ip net
 	if req[f] != ip {
 		return snap, incus.ErrConflict
 	}
-	if name := s.Annotations[directKey(f)+"-claim"]; name != "" {
+	if name := s.Annotations[claimKey(f)]; name != "" {
 		a, b := r.claims[name], scoped[name]
 		if a == nil || b == nil || a.UID != b.UID || a.Generation != b.Generation || snap.Index(string(b.UID)) < 0 {
 			return snap, incus.ErrConflict

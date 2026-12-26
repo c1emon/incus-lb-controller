@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	v "github.com/c1emon/incus-lb-controller/api/v1alpha1"
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -21,7 +21,7 @@ type failedAPIList struct {
 
 func (r failedAPIList) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	_, service := list.(*corev1.ServiceList)
-	_, claims := list.(*v.VIPReservationClaimList)
+	_, claims := list.(*lbapi.VIPReservationClaimList)
 	if service && r.services || claims && !r.services {
 		return context.DeadlineExceeded
 	}
@@ -122,7 +122,7 @@ func TestStopWithoutMarkerAndServiceList(t *testing.T) {
 	}
 	f.restart()
 	c = attemptClaim(t, f, c)
-	if c.Status.Result != "Unknown" || c.Status.Reason != previous {
+	if c.Status.Result != "Unknown" || c.Status.Reason != lbapi.ReasonPreviouslyReserved {
 		t.Fatal(c.Status)
 	}
 }
@@ -142,7 +142,7 @@ func testCandidateDuringOutage(t *testing.T, services bool) {
 			for _, published := range []bool{false, true} {
 				f, m := claimFixture(t)
 				f.steps(5)
-				checkpoint := f.get().Annotations[bindingKey]
+				checkpoint := f.get().Annotations[lbapi.BindingAnnotation]
 				f.request(vipB)
 				f.steps(1)
 				if !published {
@@ -165,7 +165,7 @@ func testCandidateDuringOutage(t *testing.T, services bool) {
 					f.request(vipC)
 				}
 				if rollback {
-					f.edit(func(s *corev1.Service) { s.Annotations[bindingKey] = checkpoint })
+					f.edit(func(s *corev1.Service) { s.Annotations[lbapi.BindingAnnotation] = checkpoint })
 				}
 				f.restart()
 				f.r.Reader = failedAPIList{f.k, services}
@@ -229,7 +229,7 @@ func TestInventoryFailureWithdrawsSuccess(t *testing.T) {
 	for range 2 {
 		f.r.Store = offlineInventory{failedVIPRead{f.r.Store.(*testLBStore)}}
 		c = attemptClaim(t, f, c)
-		if c.Status.Result != "Unknown" || c.Status.Reason != previous {
+		if c.Status.Result != "Unknown" || c.Status.Reason != lbapi.ReasonPreviouslyReserved {
 			t.Fatal("stale receipt", c.Status)
 		}
 		f.restart()
@@ -248,7 +248,7 @@ func TestClaimListFailureWithdrawsReadableSuccess(t *testing.T) {
 	delete(m.marks, vipA)
 	f.r.Reader = failedAPIList{f.k, false}
 	c = attemptClaim(t, f, c)
-	if c.Status.Result != "Unknown" || c.Status.Reason != previous {
+	if c.Status.Result != "Unknown" || c.Status.Reason != lbapi.ReasonPreviouslyReserved {
 		t.Fatal(c.Status)
 	}
 	f.restart()
@@ -322,7 +322,7 @@ func TestWithdrawSuccessAfterSlowScan(t *testing.T) {
 	f.r.Reader = respectDeadline{failedAPIList{f.k, false}}
 	f.r.Store = slowScan{m}
 	c = attemptClaim(t, f, c)
-	if c.Status.Result != "Unknown" || c.Status.Reason != previous {
+	if c.Status.Result != "Unknown" || c.Status.Reason != lbapi.ReasonPreviouslyReserved {
 		t.Fatal("expired fallback write deadline", c.Status)
 	}
 }

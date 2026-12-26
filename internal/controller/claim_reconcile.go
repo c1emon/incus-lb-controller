@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -20,11 +21,11 @@ func (r *reconcileView) reconcileClaim(ctx context.Context, key client.ObjectKey
 	}
 	if !r.scope(&c) {
 		if slices.Contains(c.Finalizers, r.marker()) {
-			return ctrl.Result{}, r.report(ctx, &c, c.Status, "Rejected", "OutsideDeployment", "restore the original deployment scope")
+			return ctrl.Result{}, r.report(ctx, &c, c.Status, lbapi.ResultRejected, lbapi.ReasonOutsideDeployment, "restore the original deployment scope")
 		}
 		return ctrl.Result{}, nil
 	}
-	if c.Spec.ReleasePolicy == "OnDelete" && len(c.Finalizers) == 0 {
+	if c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete && len(c.Finalizers) == 0 {
 		if c.DeletionTimestamp != nil {
 			return ctrl.Result{}, nil
 		}

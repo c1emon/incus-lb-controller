@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 )
@@ -50,12 +51,12 @@ func (r *reconcileView) verifyRecovered(ctx context.Context, s *corev1.Service, 
 		}
 		if uid := sources[ip].uid; uid != "" {
 			c := cs.uid(uid)
-			if c == nil || !r.scope(c) || c.DeletionTimestamp != nil || c.Spec.Intent == "Release" || !matches(c.Spec.ServiceRef, s) || address(c.Spec.VIP) != ip {
+			if c == nil || !r.scope(c) || c.DeletionTimestamp != nil || c.Spec.Intent == lbapi.IntentRelease || !matches(c.Spec.ServiceRef, s) || address(c.Spec.VIP) != ip {
 				return errors.Join(errLostPublication, errDisputedPublication)
 			}
 		}
 		for _, c := range cs {
-			if !released(c) && refers(c, ip) && (c.Spec.Intent == "Release" || c.DeletionTimestamp != nil || !matches(c.Spec.ServiceRef, s)) {
+			if !released(c) && refers(c, ip) && (c.Spec.Intent == lbapi.IntentRelease || c.DeletionTimestamp != nil || !matches(c.Spec.ServiceRef, s)) {
 				return errors.Join(errLostPublication, errDisputedPublication)
 			}
 		}

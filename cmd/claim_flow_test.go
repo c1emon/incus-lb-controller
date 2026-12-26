@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	v "github.com/c1emon/incus-lb-controller/api/v1alpha1"
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/controller"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	admission "k8s.io/api/admissionregistration/v1"
@@ -74,9 +74,9 @@ func TestLocalProtectionFlow(t *testing.T) {
 	vip := netip.MustParseAddr("192.0.2.40")
 	checkHandoff := func(ctx context.Context) {
 		for i := range 2 {
-			var c v.VIPReservationClaim
+			var c lbapi.VIPReservationClaim
 			err := admin.Get(ctx, client.ObjectKey{Name: fmt.Sprintf("ext-nat-flow-%d", i)}, &c)
-			if err != nil || c.Spec.Intent != "Release" || c.Status.Result != "Released" || c.Status.RequestID != c.Spec.RequestID || c.Generation != c.Status.ObservedGeneration {
+			if err != nil || c.Spec.Intent != lbapi.IntentRelease || c.Status.Result != "Released" || c.Status.RequestID != c.Spec.RequestID || c.Generation != c.Status.ObservedGeneration {
 				t.Errorf("handoff before receipt %d", i)
 			}
 		}
@@ -124,10 +124,10 @@ func TestLocalProtectionFlow(t *testing.T) {
 		}
 		t.Log(what)
 	}
-	ref := &v.ServiceReference{Namespace: ns, Name: "web"}
-	reservation := &v.VIPReservationClaim{ObjectMeta: meta.ObjectMeta{Name: "web"}, Spec: v.VIPReservationClaimSpec{VIP: vip.String(), ServiceRef: ref}}
+	ref := &lbapi.ServiceReference{Namespace: ns, Name: "web"}
+	reservation := &lbapi.VIPReservationClaim{ObjectMeta: meta.ObjectMeta{Name: "web"}, Spec: lbapi.VIPReservationClaimSpec{VIP: vip.String(), ServiceRef: ref}}
 	must(admin.Create(ctx, reservation))
-	receipt := func(c *v.VIPReservationClaim, want string) bool {
+	receipt := func(c *lbapi.VIPReservationClaim, want string) bool {
 		must(admin.Get(ctx, client.ObjectKeyFromObject(c), c))
 		return c.Status.Result == want && c.Status.RequestID == c.Spec.RequestID && c.Status.ObservedGeneration == c.Generation
 	}
@@ -136,7 +136,7 @@ func TestLocalProtectionFlow(t *testing.T) {
 		t.Fatal("API did not retain the effective reservation generation")
 	}
 	create := func() *core.Service {
-		s := &core.Service{ObjectMeta: meta.ObjectMeta{Name: "web", Namespace: ns, Annotations: map[string]string{controller.VIP4ClaimAnnotation: "web"}}, Spec: core.ServiceSpec{Type: core.ServiceTypeLoadBalancer, LoadBalancerClass: new(controller.LoadBalancerClass), Ports: []core.ServicePort{{Name: "tcp", Protocol: "TCP", Port: 443}, {Name: "udp", Protocol: "UDP", Port: 443}}}}
+		s := &core.Service{ObjectMeta: meta.ObjectMeta{Name: "web", Namespace: ns, Annotations: map[string]string{lbapi.VIP4ClaimAnnotation: "web"}}, Spec: core.ServiceSpec{Type: core.ServiceTypeLoadBalancer, LoadBalancerClass: new(lbapi.LoadBalancerClass), Ports: []core.ServicePort{{Name: "tcp", Protocol: lbapi.ProtocolTCP, Port: 443}, {Name: "udp", Protocol: lbapi.ProtocolUDP, Port: 443}}}}
 		must(admin.Create(ctx, s))
 		return s
 	}
@@ -147,9 +147,9 @@ func TestLocalProtectionFlow(t *testing.T) {
 	}
 	a := create()
 	await("A allocated", func() bool { return live(a) })
-	var protections []*v.VIPReservationClaim
-	for i, p := range []string{"TCP", "UDP"} {
-		c := &v.VIPReservationClaim{ObjectMeta: meta.ObjectMeta{Name: fmt.Sprintf("ext-nat-flow-%d", i), Finalizers: []string{"external-nat.clemon.icu/protection"}}, Spec: v.VIPReservationClaimSpec{VIP: vip.String(), Protocol: p, ServicePort: 443, Requester: requester, LoadBalancerClass: controller.LoadBalancerClass, ServiceRef: &v.ServiceReference{Namespace: ns, Name: "web", UID: a.UID}, RequireAllocated: true, ReleasePolicy: "Explicit", Intent: "Reserve", RequestID: "one"}}
+	var protections []*lbapi.VIPReservationClaim
+	for i, p := range []string{lbapi.ProtocolTCP, lbapi.ProtocolUDP} {
+		c := &lbapi.VIPReservationClaim{ObjectMeta: meta.ObjectMeta{Name: fmt.Sprintf("ext-nat-flow-%d", i), Finalizers: []string{"external-nat.clemon.icu/protection"}}, Spec: lbapi.VIPReservationClaimSpec{VIP: vip.String(), Protocol: p, ServicePort: 443, Requester: requester, LoadBalancerClass: lbapi.LoadBalancerClass, ServiceRef: &lbapi.ServiceReference{Namespace: ns, Name: "web", UID: a.UID}, RequireAllocated: true, ReleasePolicy: lbapi.ReleasePolicyExplicit, Intent: lbapi.IntentReserve, RequestID: "one"}}
 		must(nat.Create(ctx, c))
 		await(p+" Reserved", func() bool { return receipt(c, "Reserved") })
 		protections = append(protections, c)
@@ -168,7 +168,7 @@ func TestLocalProtectionFlow(t *testing.T) {
 		return len(b.Status.Conditions) > 0 && len(b.Status.LoadBalancer.Ingress) == 0 && snapshot().Owner.UID == ""
 	})
 	for i, c := range protections {
-		c.Spec.Intent = "Release"
+		c.Spec.Intent = lbapi.IntentRelease
 		c.Spec.RequestID = "two"
 		must(nat.Update(ctx, c))
 		await(c.Spec.Protocol+" Released", func() bool { return receipt(c, "Released") })

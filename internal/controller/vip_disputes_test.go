@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -27,13 +28,13 @@ func TestIncompleteBindingStillBlocksLateDelete(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		s.Annotations[bindingKey] = string(raw)
+		s.Annotations[lbapi.BindingAnnotation] = string(raw)
 		s.Finalizers = nil
 	})
 	next.Name = "next"
 	next.UID = "next"
 	next.ResourceVersion = ""
-	next.Annotations[VIP4Annotation] = vipB.String()
+	next.Annotations[lbapi.VIP4Annotation] = vipB.String()
 	if e := f.k.Create(f.ctx, next); e != nil {
 		t.Fatal(e)
 	}
@@ -118,7 +119,7 @@ func TestReleaseCannotConfirmLateDelete(t *testing.T) {
 		t.Fatal(e)
 	}
 	f.steps(2)
-	c.Spec.Intent = "Release"
+	c.Spec.Intent = lbapi.IntentRelease
 	c.Spec.RequestID = "release"
 	c.Generation++
 	if e := f.k.Update(f.ctx, c); e != nil {
@@ -136,7 +137,7 @@ func TestReleaseCannotConfirmLateDelete(t *testing.T) {
 	if e := f.k.Get(f.ctx, key, c); e != nil {
 		t.Fatal(e)
 	}
-	if c.Status.Result != "Unknown" || c.Status.Reason != releasing {
+	if c.Status.Result != "Unknown" || c.Status.Reason != lbapi.ReasonReleaseInProgress {
 		t.Fatal(c.Status)
 	}
 }

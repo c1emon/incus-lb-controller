@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 )
@@ -109,7 +110,7 @@ func (r *reconcileView) recordStop(ctx context.Context, s incus.Snapshot, n *inc
 		claims = r.stopHints(s.VIP)
 	}
 	for _, c := range claims {
-		if c.Spec.Intent == "Reserve" && history(c) == previous && address(c.Spec.VIP) == s.VIP && s.Index(string(c.UID)) < 0 {
+		if c.Spec.Intent == lbapi.IntentReserve && history(c) == lbapi.ReasonPreviouslyReserved && address(c.Spec.VIP) == s.VIP && s.Index(string(c.UID)) < 0 {
 			issue := r.stopEvidence(c, s, services, err)
 			if issue == "" {
 				continue
@@ -136,7 +137,7 @@ func (r *reconcileView) recordStop(ctx context.Context, s incus.Snapshot, n *inc
 			n.Claims[i].InvalidationPending = "Unverified"
 			continue
 		}
-		if c.Spec.Intent != "Reserve" || history(c) != previous {
+		if c.Spec.Intent != lbapi.IntentReserve || history(c) != lbapi.ReasonPreviouslyReserved {
 			continue
 		}
 		if issue := r.stopEvidence(c, s, services, err); issue != "" {

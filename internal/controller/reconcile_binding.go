@@ -9,12 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
-)
-
-const (
-	Finalizer  = "incus-lb.clemon.icu/cleanup"
-	bindingKey = "incus-lb.clemon.icu/binding"
 )
 
 type binding struct {
@@ -89,8 +85,8 @@ func (r *Reconciler) newBinding(s *corev1.Service) *binding {
 }
 
 func (r *Reconciler) loadBinding(s *corev1.Service) (*binding, error) {
-	raw, marked := s.Annotations[bindingKey]
-	finalized := slices.Contains(s.Finalizers, Finalizer)
+	raw, marked := s.Annotations[lbapi.BindingAnnotation]
+	finalized := slices.Contains(s.Finalizers, lbapi.ServiceFinalizer)
 	if !marked && !finalized {
 		return nil, nil
 	}
@@ -179,7 +175,7 @@ func (p *reconcilePass) reconcileUnrecorded(ctx context.Context, shutdown bool) 
 		// the referenced reservation has since been deleted.
 		fb := p.b.Families[f]
 		_, direct := p.s.Annotations[directKey(f)]
-		revoked := p.transferred(addr) || !direct && p.action(f) == maintainCurrent && p.s.Annotations[directKey(f)+"-claim"] != ""
+		revoked := p.transferred(addr) || !direct && p.action(f) == maintainCurrent && p.s.Annotations[claimKey(f)] != ""
 		// A valid request can adopt an unpublished candidate through the
 		// usual reservation path. Keep it closed until that path succeeds.
 		var err error

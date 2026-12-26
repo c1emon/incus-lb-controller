@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/c1emon/incus-lb-controller/internal/controller"
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	core "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -23,8 +23,8 @@ func verifyServiceHandoff(t *testing.T, api client.Client, state *sharedLB, owne
 	create := func(namespace, name string) *core.Service {
 		t.Helper()
 		s := &core.Service{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Annotations: map[string]string{controller.VIP4Annotation: vip.String()}},
-			Spec:       core.ServiceSpec{Type: core.ServiceTypeLoadBalancer, LoadBalancerClass: new(controller.LoadBalancerClass), Ports: []core.ServicePort{{Port: 80}}},
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Annotations: map[string]string{lbapi.VIP4Annotation: vip.String()}},
+			Spec:       core.ServiceSpec{Type: core.ServiceTypeLoadBalancer, LoadBalancerClass: new(lbapi.LoadBalancerClass), Ports: []core.ServicePort{{Port: 80}}},
 		}
 		if err := api.Create(ctx, s); err != nil {
 			t.Fatal(err)
@@ -39,7 +39,7 @@ func verifyServiceHandoff(t *testing.T, api client.Client, state *sharedLB, owne
 			}
 			ingress := s.Status.LoadBalancer.Ingress
 			return len(ingress) == 1 && ingress[0].IP == vip.String() &&
-				meta.IsStatusConditionTrue(s.Status.Conditions, "incus-lb.clemon.icu/IPRequestSatisfied"), nil
+				meta.IsStatusConditionTrue(s.Status.Conditions, lbapi.ConditionIPRequestSatisfied), nil
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -52,7 +52,7 @@ func verifyServiceHandoff(t *testing.T, api client.Client, state *sharedLB, owne
 		if err := api.Get(ctx, client.ObjectKeyFromObject(waiter), waiter); err != nil {
 			return false, err
 		}
-		c := meta.FindStatusCondition(waiter.Status.Conditions, "incus-lb.clemon.icu/Reconciled")
+		c := meta.FindStatusCondition(waiter.Status.Conditions, lbapi.ConditionReconciled)
 		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == "VIPConflict", nil
 	})
 	if err != nil {

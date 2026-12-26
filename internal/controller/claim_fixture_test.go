@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	v "github.com/c1emon/incus-lb-controller/api/v1alpha1"
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -22,9 +22,9 @@ func claimFixture(t *testing.T) (*reconcileFixture, *testLBStore) {
 }
 
 func proposal(name string, s *corev1.Service) *claim {
-	c := &claim{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name), Generation: 1}, Spec: v.VIPReservationClaimSpec{VIP: vipA.String(), ReleasePolicy: "OnDelete"}}
+	c := &claim{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name), Generation: 1}, Spec: lbapi.VIPReservationClaimSpec{VIP: vipA.String(), ReleasePolicy: lbapi.ReleasePolicyOnDelete}}
 	if s != nil {
-		c.Spec.ServiceRef = &v.ServiceReference{Namespace: s.Namespace, Name: s.Name, UID: s.UID}
+		c.Spec.ServiceRef = &lbapi.ServiceReference{Namespace: s.Namespace, Name: s.Name, UID: s.UID}
 	}
 	return c
 }
@@ -54,13 +54,13 @@ func makeClaim(t *testing.T, f *reconcileFixture, c *claim) *claim {
 
 func explicit(name string, s *corev1.Service) *claim {
 	c := proposal(name, s)
-	c.Spec.ReleasePolicy = "Explicit"
+	c.Spec.ReleasePolicy = lbapi.ReleasePolicyExplicit
 	c.Spec.Requester = "consumer"
-	c.Spec.Intent = "Reserve"
+	c.Spec.Intent = lbapi.IntentReserve
 	c.Spec.RequestID = "one"
-	c.Spec.LoadBalancerClass = LoadBalancerClass
+	c.Spec.LoadBalancerClass = lbapi.LoadBalancerClass
 	c.Spec.RequireAllocated = true
-	c.Spec.Protocol = "TCP"
+	c.Spec.Protocol = lbapi.ProtocolTCP
 	c.Spec.ServicePort = 80
 	c.Finalizers = []string{"example.org/protection"}
 	return c
@@ -108,7 +108,7 @@ func emptyProtection(t *testing.T, f *reconcileFixture, policy string) *claim {
 	t.Helper()
 	f.steps(5)
 	c := proposal("hold", f.get())
-	if policy == "Explicit" {
+	if policy == lbapi.ReleasePolicyExplicit {
 		c = explicit("hold", f.get())
 	}
 	c = makeClaim(t, f, c)
@@ -119,15 +119,15 @@ func emptyProtection(t *testing.T, f *reconcileFixture, policy string) *claim {
 		t.Fatal(e)
 	}
 	f.steps(2)
-	if policy == "Explicit" {
-		c.Spec.Intent = "Release"
+	if policy == lbapi.ReleasePolicyExplicit {
+		c.Spec.Intent = lbapi.IntentRelease
 		c.Spec.RequestID = "remove"
 		c.Generation++
 		if e := f.k.Update(f.ctx, c); e != nil {
 			t.Fatal(e)
 		}
 		c = runClaim(t, f, c, 1)
-		if c.Status.Reason != releasing {
+		if c.Status.Reason != lbapi.ReasonReleaseInProgress {
 			t.Fatal(c.Status)
 		}
 	} else if e := f.k.Delete(f.ctx, c); e != nil {

@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -14,8 +15,8 @@ func TestClaimSwitchAndTransfer(t *testing.T) {
 		t.Fatal(c.Status)
 	}
 	f.edit(func(s *corev1.Service) {
-		delete(s.Annotations, VIP4Annotation)
-		s.Annotations[VIP4ClaimAnnotation] = c.Name
+		delete(s.Annotations, lbapi.VIP4Annotation)
+		s.Annotations[lbapi.VIP4ClaimAnnotation] = c.Name
 	})
 	f.steps(5)
 	f.status(true, vipA)
@@ -70,8 +71,8 @@ func TestRestoreBeforeThirdAddress(t *testing.T) {
 	f, m := claimFixture(t)
 	c := makeClaim(t, f, proposal("moving", f.get()))
 	f.edit(func(s *corev1.Service) {
-		delete(s.Annotations, VIP4Annotation)
-		s.Annotations[VIP4ClaimAnnotation] = c.Name
+		delete(s.Annotations, lbapi.VIP4Annotation)
+		s.Annotations[lbapi.VIP4ClaimAnnotation] = c.Name
 	})
 	f.steps(5)
 	c.Spec.VIP = vipB.String()
@@ -105,8 +106,8 @@ func TestRepeatedClaimMoveAfterPublication(t *testing.T) {
 		f, m := claimFixture(t)
 		c := makeClaim(t, f, proposal("move", f.get()))
 		f.edit(func(s *corev1.Service) {
-			delete(s.Annotations, VIP4Annotation)
-			s.Annotations[VIP4ClaimAnnotation] = c.Name
+			delete(s.Annotations, lbapi.VIP4Annotation)
+			s.Annotations[lbapi.VIP4ClaimAnnotation] = c.Name
 		})
 		f.steps(5)
 		c.Spec.VIP = vipB.String()
@@ -148,8 +149,8 @@ func TestMoveAfterInterruptedAuthorizationUpdate(t *testing.T) {
 	f, m := claimFixture(t)
 	c := makeClaim(t, f, proposal("old", f.get()))
 	f.edit(func(s *corev1.Service) {
-		delete(s.Annotations, VIP4Annotation)
-		s.Annotations[VIP4ClaimAnnotation] = c.Name
+		delete(s.Annotations, lbapi.VIP4Annotation)
+		s.Annotations[lbapi.VIP4ClaimAnnotation] = c.Name
 	})
 	f.steps(5)
 	c.Generation++

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	v "github.com/c1emon/incus-lb-controller/api/v1alpha1"
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/controller"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	admission "k8s.io/api/admissionregistration/v1"
@@ -50,7 +50,7 @@ func TestClaimAdmission(t *testing.T) {
 	lb := as(controllerCredentials(cfg))
 	installRBAC(t, admin, "../config/claims/rbac.yaml", "")
 	installRBAC(t, admin, "../config/claims/admission.yaml", "")
-	ordinary := &v.VIPReservationClaim{ObjectMeta: metav1.ObjectMeta{Name: "admin"}, Spec: v.VIPReservationClaimSpec{VIP: "192.0.2.1"}}
+	ordinary := &lbapi.VIPReservationClaim{ObjectMeta: metav1.ObjectMeta{Name: "admin"}, Spec: lbapi.VIPReservationClaimSpec{VIP: "192.0.2.1"}}
 	bad := ordinary.DeepCopy()
 	bad.Name = "ext-test"
 	deadline := time.Now().Add(10 * time.Second)
@@ -61,19 +61,19 @@ func TestClaimAdmission(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	must(admin.Create(ctx, ordinary))
-	if ordinary.UID == "" || ordinary.Generation != 1 || ordinary.Spec.RequireAllocated || ordinary.Spec.ReleasePolicy != "OnDelete" {
+	if ordinary.UID == "" || ordinary.Generation != 1 || ordinary.Spec.RequireAllocated || ordinary.Spec.ReleasePolicy != lbapi.ReleasePolicyOnDelete {
 		t.Fatal("defaults")
 	}
 	x := ordinary.DeepCopy()
 	x.Spec.VIP = "2001:db8::1"
 	deny(admin.Update(ctx, x))
 	x = ordinary.DeepCopy()
-	x.Spec.Protocol = "TCP"
+	x.Spec.Protocol = lbapi.ProtocolTCP
 	deny(admin.Update(ctx, x))
 	x = ordinary.DeepCopy()
 	x.Spec.Requester = "spoof"
 	deny(admin.Update(ctx, x))
-	marker := "incus-lb.clemon.icu/cleanup-test"
+	marker := lbapi.ClaimFinalizerPrefix + "test"
 	x = ordinary.DeepCopy()
 	x.Finalizers = []string{marker}
 	deny(admin.Update(ctx, x))
@@ -84,8 +84,8 @@ func TestClaimAdmission(t *testing.T) {
 	y = x.DeepCopy()
 	y.Finalizers = []string{marker + "2"}
 	deny(lb.Patch(ctx, y, client.MergeFrom(x)))
-	ref := &v.ServiceReference{Namespace: "git", Name: "git-server", UID: "test"}
-	allocated := &v.VIPReservationClaim{ObjectMeta: metav1.ObjectMeta{Name: "allocated"}, Spec: v.VIPReservationClaimSpec{VIP: "192.0.2.1", RequireAllocated: true, ServiceRef: ref}}
+	ref := &lbapi.ServiceReference{Namespace: "git", Name: "git-server", UID: "test"}
+	allocated := &lbapi.VIPReservationClaim{ObjectMeta: metav1.ObjectMeta{Name: "allocated"}, Spec: lbapi.VIPReservationClaimSpec{VIP: "192.0.2.1", RequireAllocated: true, ServiceRef: ref}}
 	must(admin.Create(ctx, allocated))
 	allocated.Spec.ServiceRef = nil
 	deny(admin.Update(ctx, allocated))
@@ -103,7 +103,7 @@ func TestClaimAdmission(t *testing.T) {
 		return as(cc)
 	}
 	nat, other := external(natUser), external(otherUser)
-	c := &v.VIPReservationClaim{ObjectMeta: metav1.ObjectMeta{Name: "ext-nat-test", Finalizers: []string{"external-nat.clemon.icu/protection"}}, Spec: v.VIPReservationClaimSpec{VIP: "192.0.2.1", ServiceRef: ref, LoadBalancerClass: v.Group + "/ovn", Requester: natUser, RequireAllocated: true, Protocol: "TCP", ServicePort: 443, ReleasePolicy: "Explicit", Intent: "Reserve", RequestID: "a"}}
+	c := &lbapi.VIPReservationClaim{ObjectMeta: metav1.ObjectMeta{Name: "ext-nat-test", Finalizers: []string{"external-nat.clemon.icu/protection"}}, Spec: lbapi.VIPReservationClaimSpec{VIP: "192.0.2.1", ServiceRef: ref, LoadBalancerClass: lbapi.LoadBalancerClass, Requester: natUser, RequireAllocated: true, Protocol: lbapi.ProtocolTCP, ServicePort: 443, ReleasePolicy: lbapi.ReleasePolicyExplicit, Intent: lbapi.IntentReserve, RequestID: "a"}}
 	second := c.DeepCopy()
 	second.Name = "ext-example-test"
 	second.Spec.Requester = otherUser
@@ -125,13 +125,13 @@ func TestClaimAdmission(t *testing.T) {
 	deny(nat.Delete(ctx, second))
 	deny(other.Update(ctx, c.DeepCopy()))
 	deny(nat.Status().Update(ctx, c.DeepCopy()))
-	for _, change := range []func(*v.VIPReservationClaim){
-		func(a *v.VIPReservationClaim) { a.Spec.Requester = otherUser },
-		func(a *v.VIPReservationClaim) { a.Name = "ext-example-spoof" },
-		func(a *v.VIPReservationClaim) { a.Spec.LoadBalancerClass = "other" },
-		func(a *v.VIPReservationClaim) { a.Finalizers = nil },
-		func(a *v.VIPReservationClaim) { a.Spec.Intent = "Release" },
-		func(a *v.VIPReservationClaim) { a.Spec.ServiceRef.UID = "" },
+	for _, change := range []func(*lbapi.VIPReservationClaim){
+		func(a *lbapi.VIPReservationClaim) { a.Spec.Requester = otherUser },
+		func(a *lbapi.VIPReservationClaim) { a.Name = "ext-example-spoof" },
+		func(a *lbapi.VIPReservationClaim) { a.Spec.LoadBalancerClass = "other" },
+		func(a *lbapi.VIPReservationClaim) { a.Finalizers = nil },
+		func(a *lbapi.VIPReservationClaim) { a.Spec.Intent = lbapi.IntentRelease },
+		func(a *lbapi.VIPReservationClaim) { a.Spec.ServiceRef.UID = "" },
 	} {
 		a := c.DeepCopy()
 		a.ObjectMeta = metav1.ObjectMeta{Name: "ext-nat-new", Finalizers: a.Finalizers}
@@ -144,7 +144,7 @@ func TestClaimAdmission(t *testing.T) {
 	a.Finalizers = nil
 	deny(nat.Update(ctx, a))
 	receipt := func(result, id string, g int64) {
-		c.Status = v.VIPReservationClaimStatus{Result: result, RequestID: id, ObservedGeneration: g, LastTransitionTime: metav1.Now()}
+		c.Status = lbapi.VIPReservationClaimStatus{Result: result, RequestID: id, ObservedGeneration: g, LastTransitionTime: metav1.Now()}
 		must(lb.Status().Update(ctx, c))
 	}
 	receipt("Invalidated", "bad", 1)
@@ -161,11 +161,11 @@ func TestClaimAdmission(t *testing.T) {
 	a = c.DeepCopy()
 	a.Spec.RequestID = "c"
 	deny(nat.Update(ctx, a))
-	c.Spec.Intent = "Release"
+	c.Spec.Intent = lbapi.IntentRelease
 	c.Spec.RequestID = "r"
 	must(nat.Update(ctx, c))
 	a = c.DeepCopy()
-	a.Spec.Intent = "Reserve"
+	a.Spec.Intent = lbapi.IntentReserve
 	deny(nat.Update(ctx, a))
 	a = c.DeepCopy()
 	a.Spec.RequestID = "s"
@@ -177,7 +177,7 @@ func TestClaimAdmission(t *testing.T) {
 	receipt("Released", "r", c.Generation)
 	c.Finalizers = nil
 	must(nat.Update(ctx, c))
-	second.Spec.Intent = "Release"
+	second.Spec.Intent = lbapi.IntentRelease
 	second.Spec.RequestID = "early"
 	must(other.Update(ctx, second))
 	grantClaimReads(t, admin, "git", "incus-lb-system")
@@ -237,7 +237,7 @@ func (m admissionLB) reconcile(t *testing.T, api client.Client, dep, cidr, name 
 		t.Fatal(e)
 	}
 }
-func verifyConsumerDeletion(t *testing.T, lb, consumer client.Client, c *v.VIPReservationClaim) {
+func verifyConsumerDeletion(t *testing.T, lb, consumer client.Client, c *lbapi.VIPReservationClaim) {
 	ctx := t.Context()
 	must := func(e error) {
 		t.Helper()
@@ -246,9 +246,9 @@ func verifyConsumerDeletion(t *testing.T, lb, consumer client.Client, c *v.VIPRe
 		}
 	}
 	store := admissionLB{objects: map[netip.Addr]incus.Snapshot{}}
-	c = &v.VIPReservationClaim{ObjectMeta: metav1.ObjectMeta{Name: "ext-example-normal", Finalizers: c.Finalizers}, Spec: c.Spec}
+	c = &lbapi.VIPReservationClaim{ObjectMeta: metav1.ObjectMeta{Name: "ext-example-normal", Finalizers: c.Finalizers}, Spec: c.Spec}
 	c.Spec.VIP = "192.0.2.50"
-	c.Spec.Intent = "Reserve"
+	c.Spec.Intent = lbapi.IntentReserve
 	c.Spec.RequestID = "normal"
 	must(consumer.Create(ctx, c))
 	key := client.ObjectKeyFromObject(c)
@@ -259,14 +259,14 @@ func verifyConsumerDeletion(t *testing.T, lb, consumer client.Client, c *v.VIPRe
 		t.Fatalf("missing current Reserve receipt: %+v", c.Status)
 	}
 	c.Spec.RequestID = "release-normal"
-	c.Spec.Intent = "Release"
+	c.Spec.Intent = lbapi.IntentRelease
 	must(consumer.Update(ctx, c))
 	uid, id := c.UID, c.Spec.RequestID
 	// Recreate the reconciler after the durable Release checkpoint.
 	for _, result := range []string{"Pending", "Released"} {
 		store.reconcile(t, lb, "first", "192.0.2.0/24", c.Name)
 		must(consumer.Get(ctx, key, c))
-		if c.UID != uid || c.Spec.Intent != "Release" || c.Status.RequestID != id || c.Status.ObservedGeneration != c.Generation || c.Status.Result != result {
+		if c.UID != uid || c.Spec.Intent != lbapi.IntentRelease || c.Status.RequestID != id || c.Status.ObservedGeneration != c.Generation || c.Status.Result != result {
 			t.Fatalf("unexpected %s receipt: %+v", result, c.Status)
 		}
 	}
@@ -279,9 +279,9 @@ func verifyConsumerDeletion(t *testing.T, lb, consumer client.Client, c *v.VIPRe
 	must(consumer.Update(ctx, c))
 	// Simulate crashing before DELETE. The fresh reader must not filter
 	// released objects by Finalizer presence.
-	var list v.VIPReservationClaimList
+	var list lbapi.VIPReservationClaimList
 	must(consumer.List(ctx, &list))
-	var pending *v.VIPReservationClaim
+	var pending *lbapi.VIPReservationClaim
 	for i := range list.Items {
 		if list.Items[i].UID == uid {
 			pending = &list.Items[i]
@@ -294,14 +294,14 @@ func verifyConsumerDeletion(t *testing.T, lb, consumer client.Client, c *v.VIPRe
 		t.Fatalf("stale resourceVersion accepted: %v", e)
 	}
 	must(consumer.Delete(ctx, pending, client.Preconditions{UID: &uid, ResourceVersion: &pending.ResourceVersion}))
-	replacement := &v.VIPReservationClaim{ObjectMeta: metav1.ObjectMeta{Name: c.Name, Finalizers: original.Finalizers}, Spec: original.Spec}
-	replacement.Spec.Intent = "Reserve"
+	replacement := &lbapi.VIPReservationClaim{ObjectMeta: metav1.ObjectMeta{Name: c.Name, Finalizers: original.Finalizers}, Spec: original.Spec}
+	replacement.Spec.Intent = lbapi.IntentReserve
 	replacement.Spec.RequestID = "next"
 	must(consumer.Create(ctx, replacement))
 	if e := consumer.Delete(ctx, pending, client.Preconditions{UID: &uid}); !apierrors.IsConflict(e) {
 		t.Fatalf("stale UID accepted: %v", e)
 	}
-	var got v.VIPReservationClaim
+	var got lbapi.VIPReservationClaim
 	must(consumer.Get(ctx, key, &got))
 	if got.UID == uid || got.UID != replacement.UID || got.DeletionTimestamp != nil || got.Status.Result != "" || got.Spec.RequestID != "next" || len(got.Finalizers) != 1 {
 		t.Fatal("successor affected by delayed delete")
@@ -358,11 +358,11 @@ func verifySharedClaimPolicy(t *testing.T, admin, first, second, nat, other clie
 	// The second controller can list Services only in its business Namespace.
 	grantClaimReads(t, admin, "app-b", nsB)
 	store := admissionLB{objects: map[netip.Addr]incus.Snapshot{}}
-	c := &v.VIPReservationClaim{ObjectMeta: metav1.ObjectMeta{Name: "owner-a"}, Spec: v.VIPReservationClaimSpec{VIP: "192.0.2.10"}}
+	c := &lbapi.VIPReservationClaim{ObjectMeta: metav1.ObjectMeta{Name: "owner-a"}, Spec: lbapi.VIPReservationClaimSpec{VIP: "192.0.2.10"}}
 	must(admin.Create(ctx, c))
 	store.reconcile(t, first, string(a.UID), "192.0.2.0/24", c.Name)
 	must(admin.Get(ctx, client.ObjectKeyFromObject(c), c))
-	if len(c.Finalizers) != 1 || c.Finalizers[0] != controller.Finalizer+"-"+string(a.UID) {
+	if len(c.Finalizers) != 1 || c.Finalizers[0] != lbapi.ClaimFinalizerPrefix+string(a.UID) {
 		t.Fatal("missing original deployment marker")
 	}
 	// An empty test namespace has no namespace controller in envtest.
@@ -392,19 +392,19 @@ func verifySharedClaimPolicy(t *testing.T, admin, first, second, nat, other clie
 	policy.Spec.Variables[1].Expression = "variables.user in ['system:serviceaccount:incus-lb-b:incus-lb-controller']"
 	must(admin.Update(ctx, &policy))
 	deadline := time.Now().Add(10 * time.Second)
-	for !apierrors.IsForbidden(first.List(ctx, &v.VIPReservationClaimList{})) {
+	for !apierrors.IsForbidden(first.List(ctx, &lbapi.VIPReservationClaimList{})) {
 		if time.Now().After(deadline) {
 			t.Fatal("retired role binding still active")
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	next := &v.VIPReservationClaim{ObjectMeta: metav1.ObjectMeta{Name: "owner-b"}, Spec: v.VIPReservationClaimSpec{VIP: "192.0.3.10"}}
+	next := &lbapi.VIPReservationClaim{ObjectMeta: metav1.ObjectMeta{Name: "owner-b"}, Spec: lbapi.VIPReservationClaimSpec{VIP: "192.0.3.10"}}
 	must(admin.Create(ctx, next))
 	r := controller.Reconciler{Client: second, Reader: second, DeploymentUID: string(b.UID), Allowed: []netip.Prefix{netip.MustParsePrefix("192.0.3.0/24")}, WatchNamespaces: []string{"app-b"}, Store: store}
 	// Wait for the updated policy and role binding to reach admission.
 	for {
 		probe := next.DeepCopy()
-		probe.Finalizers = []string{controller.Finalizer + "-" + string(b.UID)}
+		probe.Finalizers = []string{lbapi.ClaimFinalizerPrefix + string(b.UID)}
 		e := second.Patch(ctx, probe, client.MergeFrom(next), client.DryRunAll)
 		if e == nil {
 			break
@@ -419,10 +419,10 @@ func verifySharedClaimPolicy(t *testing.T, admin, first, second, nat, other clie
 		must(e)
 	}
 	must(admin.Get(ctx, client.ObjectKeyFromObject(next), next))
-	if next.Status.Result != "Reserved" || next.Status.ObservedGeneration != next.Generation || len(next.Finalizers) != 1 || next.Finalizers[0] != controller.Finalizer+"-"+string(b.UID) {
+	if next.Status.Result != "Reserved" || next.Status.ObservedGeneration != next.Generation || len(next.Finalizers) != 1 || next.Finalizers[0] != lbapi.ClaimFinalizerPrefix+string(b.UID) {
 		t.Fatalf("remaining controller unavailable: %+v", next.Status)
 	}
-	var external v.VIPReservationClaim
+	var external lbapi.VIPReservationClaim
 	must(other.Get(ctx, client.ObjectKey{Name: "ext-example-test"}, &external))
 	if e := nat.Delete(ctx, &external); !apierrors.IsForbidden(e) && !apierrors.IsInvalid(e) {
 		t.Fatalf("shared consumer isolation removed: %v", e)
