@@ -168,7 +168,7 @@ func TestPartialPublicationSurvivesMetadataConflict(t *testing.T) {
 	f.store.lbs[vip6] = foreign
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIPsAnnotation] = vipB.String() + "," + vip6.String()
+		s.Annotations[VIP4Annotation], s.Annotations[VIP6Annotation] = vipB.String(), vip6.String()
 	})
 	f.steps(1)
 	if err := f.step(); err == nil {

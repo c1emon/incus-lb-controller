@@ -88,6 +88,11 @@ func (r *Reconciler) recoverPublishedFamily(ctx context.Context, store serviceSt
 	// writer can restore old ingress even when the binding is also stale.
 	published := publicationRecords(s)[family]
 	before := b.Families[family]
+	if r.allowedAddress(published) && (before == nil || before.Current != published) {
+		if e := r.verifyRecovered(ctx, s, published); e != nil {
+			return result, e
+		}
+	}
 	if r.allowedAddress(published) && (before == nil || !slices.Contains(before.addresses(), published)) {
 		owned, err := store.owns(ctx, published)
 		if err != nil {
@@ -139,7 +144,7 @@ func (r *Reconciler) recoverPublishedFamily(ctx context.Context, store serviceSt
 		}
 		// The requested address can be an uncommitted candidate after a
 		// status conflict. Reconcile it again before accepting the switch.
-		request, _ := RequestedVIPs(s, r.Allowed)
+		request, _ := r.claims.resolve(s, r.Allowed)
 		if published != fb.Current || request[family] != addr || fb.Candidate.IsValid() || fb.Retiring.IsValid() {
 			return result, fmt.Errorf("ambiguous owned ingress %s alongside current %s", addr, fb.Current)
 		}

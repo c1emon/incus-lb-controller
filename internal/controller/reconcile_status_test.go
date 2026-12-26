@@ -81,7 +81,7 @@ func TestSyncConditionIndependentOfPublication(t *testing.T) {
 func TestSatisfiedPublicationRecordCompatibility(t *testing.T) {
 	s := new(corev1.Service)
 	s.Status.Conditions = []metav1.Condition{{
-		Type: "incus-lb-controller.io/IPRequestSatisfied", Status: metav1.ConditionTrue,
+		Type: "incus-lb.clemon.icu/IPRequestSatisfied", Status: metav1.ConditionTrue,
 		Reason: "Satisfied", Message: "All requested VIPs are published\nPublished IPv4 VIP: 192.0.2.40",
 	}}
 	if !confirmedPublication(s, vipA) {

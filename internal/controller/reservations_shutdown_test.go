@@ -103,7 +103,7 @@ func TestShutdownKnownVIPsIndependentOfInventory(t *testing.T) {
 			f.edit(func(s *corev1.Service) {
 				delete(s.Annotations, bindingKey)
 				s.Finalizers = nil
-				s.Annotations[VIPsAnnotation] = vipB.String()
+				s.Annotations[VIP4Annotation] = vipB.String()
 				s.Spec.LoadBalancerSourceRanges = []string{"198.51.100.0/24"}
 			})
 			err := f.step()

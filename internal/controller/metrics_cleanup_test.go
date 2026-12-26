@@ -436,7 +436,7 @@ func TestPartiallyCompletedExitRetainsConfirmedRelease(t *testing.T) {
 	f.r.metrics = m
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIPsAnnotation] += "," + vip6.String()
+		s.Annotations[VIP6Annotation] = vip6.String()
 	})
 	f.steps(4)
 	f.edit(func(s *corev1.Service) { s.Spec.Type = corev1.ServiceTypeClusterIP })

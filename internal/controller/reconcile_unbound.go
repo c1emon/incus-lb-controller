@@ -26,6 +26,9 @@ func (r *Reconciler) restoreUnboundPublications(ctx context.Context, s *corev1.S
 	run.frozen = make(map[corev1.IPFamily]bool)
 	for family, addr := range records {
 		owned, err := store.owns(ctx, addr)
+		if owned && err == nil {
+			err = r.verifyRecovered(ctx, s, addr)
+		}
 		if err != nil {
 			recoveryErr = errors.Join(recoveryErr, fmt.Errorf("%w: check published VIP %s: %w", errOwnership, addr, err))
 			run.frozen[family] = true
@@ -46,7 +49,7 @@ func (r *Reconciler) restoreUnboundPublications(ctx context.Context, s *corev1.S
 	// A healthy requested family may have no prior publication. Reserve it
 	// independently when the other family is waiting on an identity check.
 	if recoveryErr != nil && ValidatePorts(s) == nil && sourceRestriction(s) == "" {
-		request, _ := RequestedVIPs(s, r.Allowed)
+		request, _ := r.claims.resolve(s, r.Allowed)
 		for f, addr := range request {
 			if !records[f].IsValid() {
 				fb := new(familyBinding)

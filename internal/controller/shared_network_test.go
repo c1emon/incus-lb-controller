@@ -20,7 +20,7 @@ func sharedNetworkServices(t *testing.T, secondVIP netip.Addr) (*reconcileFixtur
 	first.r.WatchNamespaces = []string{"apps", "team-b"}
 	s := first.get()
 	s.Namespace, s.UID, s.ResourceVersion = "team-b", "second-uid", ""
-	s.Annotations[VIPsAnnotation] = secondVIP.String()
+	s.Annotations[VIP4Annotation] = secondVIP.String()
 	s.Spec.Ports[0].NodePort = 32080
 	if err := first.k.Create(first.ctx, s); err != nil {
 		t.Fatal(err)

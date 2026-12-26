@@ -282,7 +282,7 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 	}
 	old := netip.MustParseAddr("192.0.2.40")
 	next := old.Next()
-	const annotation = controller.VIPsAnnotation
+	const annotation = controller.VIP4Annotation
 	svc := &core.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: ns, Annotations: map[string]string{annotation: old.String()}},
 		Spec: core.ServiceSpec{
@@ -483,7 +483,7 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 		if api.Get(ctx, client.ObjectKeyFromObject(svc), &current) != nil {
 			return false
 		}
-		binding := current.Annotations["incus-lb-controller.io/binding"]
+		binding := current.Annotations["incus-lb.clemon.icu/binding"]
 		if !strings.Contains(binding, next.String()) || strings.Contains(binding, old.String()) {
 			return false
 		}

@@ -18,38 +18,16 @@ import (
 )
 
 const (
-	LoadBalancerClass = "incus-lb-controller.io/ovn"
-	VIPsAnnotation    = "incus-lb-controller.io/vips"
+	LoadBalancerClass   = "incus-lb.clemon.icu/ovn"
+	VIP4Annotation      = "incus-lb.clemon.icu/vip4"
+	VIP6Annotation      = "incus-lb.clemon.icu/vip6"
+	VIP4ClaimAnnotation = VIP4Annotation + "-claim"
+	VIP6ClaimAnnotation = VIP6Annotation + "-claim"
 )
 
 func Managed(s *corev1.Service, scope config.NamespaceScope) bool {
 	return scope.Contains(s.Namespace) && s.Spec.Type == corev1.ServiceTypeLoadBalancer &&
 		s.Spec.LoadBalancerClass != nil && *s.Spec.LoadBalancerClass == LoadBalancerClass
-}
-
-func RequestedVIPs(s *corev1.Service, allowed []netip.Prefix) (map[corev1.IPFamily]netip.Addr, error) {
-	requested := make(map[corev1.IPFamily]netip.Addr)
-	for _, token := range strings.Split(s.Annotations[VIPsAnnotation], ",") {
-		address, err := netip.ParseAddr(strings.TrimSpace(token))
-		if err != nil || address.Zone() != "" || address.Is4In6() {
-			return nil, fmt.Errorf("%s requires IPv4 or IPv6 address literals", VIPsAnnotation)
-		}
-		family := corev1.IPv6Protocol
-		if address.Is4() {
-			family = corev1.IPv4Protocol
-		}
-		if requested[family].IsValid() || !slices.Contains(s.Spec.IPFamilies, family) {
-			return nil, fmt.Errorf("%s has duplicate or unexpected family %s", VIPsAnnotation, family)
-		}
-		if !slices.ContainsFunc(allowed, func(p netip.Prefix) bool { return p.Contains(address) }) {
-			return nil, fmt.Errorf("%s address %s outside allowedVIPCIDRs", VIPsAnnotation, address)
-		}
-		requested[family] = address
-	}
-	if len(requested) != len(s.Spec.IPFamilies) {
-		return nil, fmt.Errorf("%s must contain one address per spec.ipFamilies entry", VIPsAnnotation)
-	}
-	return requested, nil
 }
 
 func validPort(port int32) bool { return port >= 1 && port <= 65535 }

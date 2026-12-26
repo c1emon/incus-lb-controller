@@ -179,7 +179,9 @@ func nodeAddressAction(vip netip.Addr, subnet netip.Prefix, count int) string {
 
 func (p *reconcilePass) ensure(ctx context.Context, f corev1.IPFamily, addr netip.Addr, rules incus.Rules, allowCreate bool) error {
 	var err error
-	if allowCreate && p.request[f] == addr {
+	if p.snapshots != nil {
+		err = p.applyService(ctx, p.s, addr, rules, allowCreate && p.request[f] == addr)
+	} else if allowCreate && p.request[f] == addr {
 		err = p.store.ensure(ctx, addr, rules)
 	} else {
 		err = p.store.update(ctx, addr, rules)

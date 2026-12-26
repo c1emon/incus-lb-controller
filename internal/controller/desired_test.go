@@ -22,11 +22,11 @@ func TestServiceExamples(t *testing.T) {
 		t.Fatal(err)
 	}
 	entries := strings.Split(string(document), "```yaml\n")[1:]
-	if len(entries) != 2 {
-		t.Fatalf("want two examples, got %d", len(entries))
+	if len(entries) != 4 {
+		t.Fatalf("want two Services, one Claim and an annotation block, got %d", len(entries))
 	}
 	allowed := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("2001:db8::/64")}
-	for i, entry := range entries {
+	for i, entry := range entries[:2] {
 		body, _, _ := strings.Cut(entry, "```")
 		var svc corev1.Service
 		if err := yaml.UnmarshalStrict([]byte(body), &svc); err != nil {
@@ -41,8 +41,27 @@ func TestServiceExamples(t *testing.T) {
 		if !Managed(&svc, []string{"business"}) || Managed(&svc, []string{"other"}) || ValidatePorts(&svc) != nil {
 			t.Fatalf("incorrect admission for %s", svc.Name)
 		}
+		if i == 1 {
+			var c claim
+			body, _, _ = strings.Cut(entries[2], "```")
+			if err := yaml.UnmarshalStrict([]byte(body), &c); err != nil {
+				t.Fatal(err)
+			}
+			var m metav1.ObjectMeta
+			body, _, _ = strings.Cut(entries[3], "```")
+			if err := yaml.UnmarshalStrict([]byte(body), &m); err != nil {
+				t.Fatal(err)
+			}
+			mixed := svc.DeepCopy()
+			mixed.Namespace = "lb-test"
+			mixed.Annotations = m.Annotations
+			got, err := (claimSet{c.Name: &c}).resolve(mixed, allowed)
+			if err != nil || !reflect.DeepEqual(got, request) {
+				t.Fatalf("mixed sources: %v %v", got, err)
+			}
+		}
 		oldClass := svc.Spec.LoadBalancerClass
-		for _, class := range []*string{nil, ptr.To("other")} {
+		for _, class := range []*string{nil, ptr.To("other"), ptr.To("incus-lb-controller.io/ovn")} {
 			svc.Spec.LoadBalancerClass = class
 			if Managed(&svc, []string{"business"}) {
 				t.Error("accepted other class")
@@ -59,19 +78,33 @@ func TestServiceExamples(t *testing.T) {
 func TestInvalidVIPAndPortDeclarations(t *testing.T) {
 	allowed := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("2001:db8::/64")}
 	svc := corev1.Service{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}, Spec: corev1.ServiceSpec{IPFamilies: []corev1.IPFamily{corev1.IPv6Protocol, corev1.IPv4Protocol}}}
-	for _, value := range []string{"", "bad", "192.0.2.44", "192.0.2.44,192.0.2.45", "192.0.2.44,2001:db8:1::4", "192.0.2.44,2001:db8::4%eth0", "::ffff:192.0.2.44,2001:db8::4"} {
-		svc.Annotations[VIPsAnnotation] = value
-		if _, err := RequestedVIPs(&svc, allowed); err == nil {
-			t.Errorf("accepted %q", value)
+	svc.Annotations["incus-lb-controller.io/vips"] = "192.0.2.44,2001:db8::4"
+	if got, err := RequestedVIPs(&svc, allowed); err == nil || len(got) != 0 {
+		t.Fatal("legacy vips authorized addresses")
+	}
+	for _, pair := range [][2]string{
+		{"", "2001:db8::4"},
+		{"bad", "2001:db8::4"},
+		{"192.0.2.44", ""},
+		{"192.0.2.44,192.0.2.45", "2001:db8::4"},
+		{"192.0.2.44", "2001:db8:1::4"},
+		{"192.0.2.44", "2001:db8::4%eth0"},
+		{"::ffff:192.0.2.44", "2001:db8::4"},
+	} {
+		svc.Annotations[VIP4Annotation], svc.Annotations[VIP6Annotation] = pair[0], pair[1]
+		partial, err := RequestedVIPs(&svc, allowed)
+		if err == nil || len(partial) != 1 {
+			t.Errorf("expected only the valid family for %q, got %v, %v", pair, partial, err)
 		}
 	}
-	svc.Annotations[VIPsAnnotation] = "192.0.2.44, 2001:db8::4"
+	svc.Annotations[VIP4Annotation], svc.Annotations[VIP6Annotation] = "192.0.2.44", "2001:db8::4"
 	request, err := RequestedVIPs(&svc, allowed)
 	if err != nil || request[svc.Spec.IPFamilies[0]].String() != "2001:db8::4" {
 		t.Fatalf("IPv6 priority: %v %v", request, err)
 	}
 	svc.Spec.IPFamilies = []corev1.IPFamily{corev1.IPv4Protocol}
-	svc.Annotations[VIPsAnnotation] = "2001:db8::4"
+	delete(svc.Annotations, VIP6Annotation)
+	svc.Annotations[VIP4Annotation] = "2001:db8::4"
 	if _, err := RequestedVIPs(&svc, allowed); err == nil {
 		t.Error("accepted wrong family")
 	}

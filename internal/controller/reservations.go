@@ -46,7 +46,7 @@ func (c *Reconciler) disableUnboundReservations(ctx context.Context, s *corev1.S
 			c.metrics.setCleanup(store.reservation(addr), orphanCleanup, leaving)
 		}
 	}
-	if !leaving && classifyService(s, c.WatchNamespaces, c.Allowed).hasParkedFamily() {
+	if !leaving && c.classify(s).hasParkedFamily() {
 		err = errors.Join(err, p.withdrawParked(ctx))
 	}
 	return found, err
@@ -121,7 +121,7 @@ func (c *Reconciler) recoverReservation(ctx context.Context, res incus.Reservati
 		if marked || slices.Contains(s.Finalizers, Finalizer) {
 			return true, nil
 		}
-		input := classifyService(&s, c.WatchNamespaces, c.Allowed)
+		input := c.classify(&s)
 		f := addressFamily(res.VIP)
 		switch input.action(f) {
 		case parkFamily, closeFamily:

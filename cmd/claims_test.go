@@ -34,7 +34,7 @@ func TestClaimAdmission(t *testing.T) {
 			t.Fatalf("expected validation or authorization denial, got %v", err)
 		}
 	}
-	env := envtest.Environment{CRDDirectoryPaths: []string{"../config/claims/crd"}, ErrorIfCRDPathMissing: true}
+	env := envtest.Environment{UseExistingCluster: new(false), CRDDirectoryPaths: []string{"../config/claims/crd"}, ErrorIfCRDPathMissing: true}
 	cfg, err := env.Start()
 	must(err)
 	defer env.Stop()

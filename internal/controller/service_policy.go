@@ -53,13 +53,13 @@ func (in serviceInput) action(f corev1.IPFamily) familyAction {
 	case in.leaving:
 		return exitService
 	case !slices.Contains(in.families, f):
-		if in.request == nil {
+		if in.requestErr != nil || in.request == nil {
 			return parkFamily
 		}
 		return releaseFamily
 	case in.shutdown():
 		return closeFamily
-	case in.request == nil:
+	case !in.request[f].IsValid():
 		return maintainCurrent
 	default:
 		return reconcileFamily

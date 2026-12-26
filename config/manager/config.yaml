@@ -7,4 +7,4 @@ services:
   allowedVIPCIDRs: [192.0.2.40/31, "2001:db8::40/127"]
 nodes:
   selector:
-    incus-lb-controller.io/ingress: "true"
+    incus-lb.clemon.icu/ingress: "true"

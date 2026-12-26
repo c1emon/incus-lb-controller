@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"slices"
 
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
@@ -13,22 +12,18 @@ import (
 
 // serviceStore captures the identity and legacy addresses authorized by this binding.
 type serviceStore struct {
-	raw        LBStore
-	owner      incus.ServiceOwner
-	legacyVIPs []netip.Addr
-	metrics    *controllerMetrics
+	raw     LBStore
+	owner   incus.ServiceOwner
+	metrics *controllerMetrics
 }
 
 func (r *Reconciler) storeFor(s *corev1.Service, b *binding) serviceStore {
 	store := serviceStore{raw: r.Store, owner: r.serviceOwner(s), metrics: r.metrics}
-	if b != nil {
-		store.legacyVIPs = b.LegacyVIPs
-	}
 	return store
 }
 
 func (s serviceStore) reservation(vip netip.Addr) incus.Reservation {
-	return incus.Reservation{VIP: vip, Owner: s.owner, AllowUnmarked: slices.Contains(s.legacyVIPs, vip)}
+	return incus.Reservation{VIP: vip, Owner: s.owner}
 }
 
 func (s serviceStore) owns(ctx context.Context, vip netip.Addr) (bool, error) {

@@ -45,7 +45,7 @@ func staleSingleStackBinding(t *testing.T) *reconcileFixture {
 	old := f.get().Annotations[bindingKey]
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIPsAnnotation] += "," + vip6.String()
+		s.Annotations[VIP6Annotation] = vip6.String()
 	})
 	f.steps(4)
 	f.status(true, vipA, vip6)
@@ -333,7 +333,9 @@ func TestHealthyFamilyTracksBackendsDuringOwnershipRecovery(t *testing.T) {
 func TestHealthyFamilyRotatesDuringSiblingRecovery(t *testing.T) {
 	f := staleSingleStackBinding(t)
 	f.r.Store = ownershipReadFailure{f.store, vip6}
-	f.edit(func(s *corev1.Service) { s.Annotations[VIPsAnnotation] = vipB.String() + "," + vip6.String() })
+	f.edit(func(s *corev1.Service) {
+		s.Annotations[VIP4Annotation], s.Annotations[VIP6Annotation] = vipB.String(), vip6.String()
+	})
 	before := f.store.lbs[vip6]
 	for range 6 {
 		if err := f.step(); !errors.Is(err, errOwnership) {

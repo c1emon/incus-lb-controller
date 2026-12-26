@@ -29,7 +29,7 @@ func verifyRejectedServiceExit(t *testing.T, api client.Client) {
 		t.Fatal(err)
 	}
 	key := client.ObjectKeyFromObject(service)
-	const conditionType = "incus-lb-controller.io/IPRequestSatisfied"
+	const conditionType = "incus-lb.clemon.icu/IPRequestSatisfied"
 	waitCondition := func(present bool) {
 		t.Helper()
 		err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 10*time.Second, true, func(ctx context.Context) (bool, error) {

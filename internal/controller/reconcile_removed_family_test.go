@@ -15,7 +15,7 @@ func TestRemovedFamilyWithAmbiguousIngressStopsForwarding(t *testing.T) {
 	f := newReconcileFixture(t)
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIPsAnnotation] += "," + vip6.String()
+		s.Annotations[VIP6Annotation] = vip6.String()
 	})
 	f.steps(4)
 	extra := vip6.Next()
@@ -35,7 +35,8 @@ func TestRemovedFamilyWithAmbiguousIngressStopsForwarding(t *testing.T) {
 	}
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = []corev1.IPFamily{corev1.IPv4Protocol}
-		s.Annotations[VIPsAnnotation] = vipA.String()
+		s.Annotations[VIP4Annotation] = vipA.String()
+		delete(s.Annotations, VIP6Annotation)
 	})
 	f.r.Store = inventoryReadFailure{f.store}
 	if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
@@ -88,7 +89,7 @@ func verifyRemovedFamilyDuringRecovery(t *testing.T, policy string) {
 	f := newReconcileFixture(t)
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIPsAnnotation] += "," + vip6.String()
+		s.Annotations[VIP6Annotation] = vip6.String()
 	})
 	f.steps(4)
 	f.status(true, vipA, vip6)
@@ -104,7 +105,8 @@ func verifyRemovedFamilyDuringRecovery(t *testing.T, policy string) {
 		}
 		s.Annotations[bindingKey] = string(raw)
 		s.Spec.IPFamilies = []corev1.IPFamily{corev1.IPv4Protocol}
-		s.Annotations[VIPsAnnotation] = vipA.String()
+		s.Annotations[VIP4Annotation] = vipA.String()
+		delete(s.Annotations, VIP6Annotation)
 		switch policy {
 		case "source ranges":
 			s.Spec.LoadBalancerSourceRanges = []string{"198.51.100.0/24"}
@@ -172,7 +174,7 @@ func TestRemovedFamilyClosesStatusHintsDuringInventoryFailure(t *testing.T) {
 	f := newReconcileFixture(t)
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIPsAnnotation] += "," + vip6.String()
+		s.Annotations[VIP6Annotation] = vip6.String()
 	})
 	f.steps(4)
 	extra := vip6.Next()
@@ -190,7 +192,8 @@ func TestRemovedFamilyClosesStatusHintsDuringInventoryFailure(t *testing.T) {
 	}
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = s.Spec.IPFamilies[:1]
-		s.Annotations[VIPsAnnotation] = vipA.String()
+		s.Annotations[VIP4Annotation] = vipA.String()
+		delete(s.Annotations, VIP6Annotation)
 	})
 	f.r.Store = inventoryReadFailure{f.store}
 	if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
@@ -231,7 +234,7 @@ func TestInventoryFailureClosesRemovedFamilyWithOnlySharedIngress(t *testing.T) 
 		t.Fatal(err)
 	}
 	f.edit(func(s *corev1.Service) {
-		s.Annotations[VIPsAnnotation] = vipB.String()
+		s.Annotations[VIP4Annotation] = vipB.String()
 		s.Spec.Ports[0].NodePort = 31123
 	})
 	f.r.Store = inventoryReadFailure{f.store}

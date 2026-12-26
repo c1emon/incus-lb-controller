@@ -26,10 +26,10 @@ func (p *reconcilePass) withdrawLostPublications(ctx context.Context, checkpoint
 	}
 	s := p.s
 	records := publicationRecords(s)
-	requested, _ := RequestedVIPs(s, p.Allowed)
+	requested := p.request
 	for _, addr := range p.lostPublications {
 		f := addressFamily(addr)
-		removed := requested != nil && !requested[f].IsValid()
+		removed := p.action(f) == releaseFamily
 		// A retained frozen family still needs its last switch record to recover its slots.
 		if (!frozen[f] || removed) && records[f] == addr {
 			// Preserve the committed switch before removing its status evidence.
@@ -50,7 +50,7 @@ func (p *reconcilePass) withdrawLostPublications(ctx context.Context, checkpoint
 	s.Status.LoadBalancer.Ingress = slices.DeleteFunc(s.Status.LoadBalancer.Ingress, func(entry corev1.LoadBalancerIngress) bool {
 		return slices.Contains(p.lostPublications, ingressAddr(entry))
 	})
-	ok := len(requested) > 0
+	ok := p.requestErr == nil && len(requested) == len(s.Spec.IPFamilies) && len(requested) > 0
 	for f, want := range requested {
 		ok = ok && records[f] == want && hasIngress(s, want)
 	}
@@ -104,7 +104,7 @@ func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result,
 	}
 	s.Status.LoadBalancer.Ingress = ingress
 
-	ok := len(p.request) > 0
+	ok := p.requestErr == nil && len(p.request) == len(s.Spec.IPFamilies) && len(p.request) > 0
 	for f, want := range p.request {
 		ok = ok && p.published[f] == want && (!p.frozen[f] || hasIngress(s, want))
 	}
@@ -119,10 +119,16 @@ func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result,
 	setRequestCondition(s, order, records, ok)
 	statusChanged := !apiequality.Semantic.DeepEqual(before, &s.Status)
 	if statusChanged {
+		if e := p.verifyCandidates(ctx, s, records); e != nil {
+			return ctrl.Result{}, errors.Join(workErr, e)
+		}
 		// ResourceVersion covers the direct Service read, including its request,
 		// policy and all status fields. On conflict the next pass recomputes.
 		if err := p.Client.Status().Update(ctx, s); err != nil {
 			return ctrl.Result{}, errors.Join(workErr, err)
+		}
+		if e := p.verifyCandidates(ctx, s, records); e != nil {
+			return ctrl.Result{}, errors.Join(workErr, e)
 		}
 		if p.b != nil {
 			for f, fb := range p.b.Families {
@@ -156,7 +162,7 @@ func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result,
 	return ctrl.Result{RequeueAfter: interval}, nil
 }
 
-const syncCondition = "incus-lb-controller.io/Reconciled"
+const syncCondition = "incus-lb.clemon.icu/Reconciled"
 
 var (
 	errRetirement = errors.New("VIP cleanup pending")

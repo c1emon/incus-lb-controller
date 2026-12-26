@@ -9,6 +9,10 @@
 3. [RBAC](../config/rbac/common/access.yaml) 允许按名称读取控制器 namespace 的 UID，将 Node 读取授予集群范围，通过公共 ClusterRole 定义 Service、状态、EndpointSlice 和业务事件权限，Lease 权限授予控制器 namespace。调整 namespace 时同步修改 Deployment、ConfigMap generator、Role、RoleBinding、ClusterRole 中的 namespace resourceNames 及绑定的 ServiceAccount 引用。
 4. 从仓库根目录运行 `kubectl kustomize <安装目录>`，核对生成的 ConfigMap 中的 Incus 目标、VIP 范围、节点选择器和业务 namespace，并核对对应的应用 RBAC 绑定。在选定集群执行 `kubectl apply -k <安装目录>`。Deployment 的 `--config` 指向只读挂载的 ConfigMap，TLS 文件来自独立的只读 Secret 卷。两者在启动时加载，更新后滚动重启。每个副本完成 Incus 认证、API 能力检查和目标 OVN 网络校验，并同步 Service、Node、EndpointSlice 三类缓存后，`/readyz` 探针才会通过。多副本在 Downward API 提供的 Pod namespace 竞争同一个 `incus-lb-controller` Lease，备用副本也可就绪，获选副本执行调谐。
 
+两个安装入口均包含[集群级 Claim 资源](../config/claims)。新集群先安装 `config/claims`，等 CRD 就绪再部署控制器。受限模式只扩大到集群级读取和监听 Claim、维护普通 Claim 清理标记、更新 Claim 状态，Service 和 EndpointSlice 权限仍按业务 namespace 授予。外部消费者另行授权，步骤见[安装与授权](claims.md)。更换部署 namespace 时同步更新共享策略的 LB 用户名和 Claim 绑定。多部署统一维护共享资源，分别使用独立的控制器 namespace、互不重叠的 VIP 范围和业务 namespace。
+
+Claim 独立监听，`/readyz` 通过不代表 Claim 已同步或地址可以接管。切主后先核实 Claim、Incus 清单和现有 Service 绑定。Claim API 不可读时仍尝试关闭可核实的旧转发，暂停新增分配、发布、解绑、删除 LB 和确认释放。先检查 CRD、角色绑定及列表权限，再核实实际状态。
+
 ### 选择观察范围
 
 | 模式 | 配置与授权 | 安装目录 |
@@ -18,12 +22,13 @@
 
 ### 升级前检查
 
-从 `v0.2.0` 升级到包含本次调谐变更的版本前，先检查受管 Service 及其声明源。以下只读命令依次列出 namespace、Service 名称、实际地址族、请求的 VIP、是否设置了 spec 来源限制、是否存在非空旧注解。使用指定 namespace 模式时，可将 `-A` 换成 `-n <namespace>`，逐个检查观察范围内的 namespace。
+从 `v0.3.0` 等旧版切换时，类名、注解、条件、Finalizer、节点标签和 Incus 归属标记均不兼容。不要原地替换镜像。先用下列只读命令核对旧版 Service 和声明源。受限范围可将 `-A` 换成 `-n <namespace>`。
 
 ```sh
 kubectl get services -A -o json | jq -r '
   .items[]
-  | select(.spec.type == "LoadBalancer" and .spec.loadBalancerClass == "incus-lb-controller.io/ovn")
+  | select(.spec.loadBalancerClass == "incus-lb-controller.io/ovn"
+      or ((.metadata.finalizers // []) | index("incus-lb-controller.io/cleanup")))
   | [.metadata.namespace, .metadata.name, ((.spec.ipFamilies // []) | join(",")),
      (.metadata.annotations["incus-lb-controller.io/vips"] // "-"),
      ((.spec.loadBalancerSourceRanges | length) > 0),
@@ -31,11 +36,9 @@ kubectl get services -A -o json | jq -r '
   | @tsv'
 ```
 
-- **检查两处来源限制**。即使 `spec.loadBalancerSourceRanges` 为空，旧注解的任何非空值也会导致新版停止转发。需要限制来源时，先在可验证来源地址的网络层落实访问控制，再决定是否移除两处限制。
-- **核对地址族**。若 `ipFamilies` 已缩减，先同步 VIP 注解，确认已移除族的 Incus LB 已释放后再分配旧地址。
-- **回退前复核外部访问控制、地址族和遗留 LB**。旧版本可能重新开放入口，尤其是仅通过旧注解声明来源限制的 Service。
-
-旧字段 `services.watchNamespace` 会使新版启动失败。升级单 namespace 部署时先将其改为单元素列表，应用新版 RBAC 并滚动升级控制器。确认新版就绪后，可移除旧业务 namespace 中名为 `incus-lb-controller` 的 RoleBinding 和 Role。两种模式均使用一个控制器部署、一个 Lease、同一个 Incus 项目、网络和 VIP 地址范围。扩展范围时先授予新范围权限，再更新配置并滚动重启。
+1. 停止新增协作，按原协议核清外部映射、保留和未决写入。保存业务声明，在原权限下让旧控制器完成受影响 Service 的退出。核对旧 Finalizer、绑定和 Incus 上的 `user.incus-lb-controller.*` 标记已清理，再停止旧部署。无法核实时暂停切换。
+2. 使用同一版本的镜像与安装清单，配置 `services.watchNamespaces`、VIP 范围、入口节点 `incus-lb.clemon.icu/ingress` 标签和选择器。按[分族示例](services.md)将旧列表拆为每族一个来源，改用 `incus-lb.clemon.icu/ovn` 重建 Service。检查两处来源限制，任一非空都会停止转发。需要限制来源时先在网络层落实访问控制。
+3. 核对新 UID、正式绑定、监听和实际访问。验证管理员预留与准入后再授予外部写权限。协作端须切换到新 API、使用新 Claim UID 并获得本轮确认后才能创建映射。没有自动迁移、旧回执继承或跨版本接管。
 
 ### Incus 客户端证书
 
@@ -51,27 +54,25 @@ incus config trust add-certificate tls.crt --projects "$INCUS_PROJECT" --restric
 
 两种安装目录分别从各自的配置文件生成完整的 ConfigMap。切换模式时，将现用配置复制到上表中目标模式的配置文件，只调整 `services.watchNamespaces`。渲染目标目录，核对 Incus endpoint、项目、网络、`services.allowedVIPCIDRs` 和 `nodes.selector` 与当前部署一致，再按下述顺序切换权限和配置。
 
-收窄业务 namespace、VIP CIDR，或切换 Incus 项目、网络、服务器前，先在旧配置和权限下删除受影响的 Service，等其 finalizer 完成，确认新旧 VIP 的自有 LB 已清理，再调整配置并滚动重启。确认新配置就绪后，移除已退出 namespace 的应用 RoleBinding。由全集群切换到列表时先为保留的 namespace 建立 RoleBinding，再移除旧的应用 ClusterRoleBinding。仅执行 kubectl apply 不会删除旧授权。若已经误改，先恢复原配置、身份及权限并滚动重启，再继续清理。撤除部署时也应先清理 Service。管理员应在清理完成后再重新分配地址，Incus 按地址执行删除，归属读取与删除之间存在并发窗口。Kubernetes Lease 可协调副本接管，但旧副本已提交给 Incus 的请求仍可能执行；人工操作和其他地址分配器也须等待清理完成。
+收窄业务 namespace、VIP CIDR，或切换 Incus 项目、网络、服务器前，先在原配置和权限下执行以下步骤。
 
-Kubernetes 事件用于定位地址冲突、端口错误、无可用后端和外部 API 错误。应用状态可查看 `status.loadBalancer.ingress` 及 `incus-lb-controller.io/IPRequestSatisfied`。在 Local 策略下某族失去所有合格后端时，该族地址继续保留，控制器清空该族监听及后端。
+1. 核对受影响的 Service、Claim 和 Incus 对象，包括纯预留、候选、退役地址及原 Service 已消失的保护。外部消费者核清映射后请求释放，等本轮 `Released` 后移除自己的 Finalizer 并删除原 Claim。删除普通 Claim 时等待原部署完成清理。
+2. 删除受影响的 Service，等待绑定及 Finalizer 清理完毕，核实新旧 VIP 均无遗留责任和未决操作。Incus 按地址删除，读取归属与删除之间有并发窗口。Lease 不能撤回旧主已提交的请求。无法排除迟到写入或回滚时，暂停复用该地址。
+3. 调整配置前先授予新增范围权限。全集群切回列表时先建立保留范围的 RoleBinding。滚动重启并核实新配置后，移除退出范围的 RoleBinding 或旧应用 ClusterRoleBinding。仅执行 `kubectl apply` 不会移除旧授权。若已经误改，恢复原范围、身份及权限后再清理。
+
+**卸载和回退。** 单部署卸载只移除该部署的专属资源和授权，保留共享 CRD、准入策略、Binding 及其他部署依赖的 RBAC。不要对完整安装目录执行 `kubectl delete -k`。彻底卸载时，确认全部依赖方已退出且撤销了全部外部写权限，才能移除共享准入。CRD 默认保留，全局无遗留对象或责任后才能另行删除。回退前先按上述顺序清空新版本责任，再恢复旧标签、旧镜像与匹配的旧清单，按旧声明重建 Service。
+
+Kubernetes 事件用于定位地址冲突、端口错误、无可用后端和外部 API 错误。应用状态可查看 `status.loadBalancer.ingress` 及 `incus-lb.clemon.icu/IPRequestSatisfied`。在 Local 策略下某族失去所有合格后端时，该族地址继续保留，控制器清空该族监听及后端。
 
 换址时若 `services/status` 写入失败，ingress 和条件都可能停留在上次成功写入的值。检查控制器日志中的状态写入错误，核对新旧 VIP 的 Incus 监听、后端及实际连通性。恢复写权限后，等待控制器完成发布和旧入口清理。参见[现场接管记录](validation.md#2026-12-13-sea-调谐与恢复回归)。
 
 恢复旧绑定或删除 Service 时，尚未发布的候选 VIP 可能只存在于 Incus。正常调谐每分钟共享一次目标网络 LB 快照，以发现绑定和状态均已遗漏的入口。发现额外 VIP 后会重新读取归属，再执行清理。请保留控制器列出目标网络 LB 的权限。若 finalizer 等待归属确认，先恢复原有范围和读取权限，让控制器按 Service UID 重试。
 
-出现 `InventoryScanFailed` 或 `OwnershipUnknown` 时，检查目标网络及 LB 列表读取权限。清单不可用时控制器仍会核实绑定、已发布状态、共享 ingress 和请求中的已知地址。非法注解每族最多提供两个额外查询目标，只用于核实并关闭自有转发。超出上限或没有线索的地址须等待清单恢复。部分关闭成功不代表全部完成，请核对重试后的条件和实际预留。
+出现 `InventoryScanFailed` 或 `OwnershipUnknown` 时，检查目标网络及 LB 列表读取权限。清单不可用时控制器仍会核实绑定、已发布状态、共享 ingress 和请求中的已知地址。同族来源冲突时，分别核实合法直接地址和能安全解析的引用目标。逗号列表不拆分查询，线索不授予写权限。没有线索的地址须等待清单恢复。部分关闭成功不代表全部完成，请核对重试后的条件和实际预留。
 
-若看到 `missing or invalid Incus load balancer rules`，检查单址 GET 的同步响应和中间代理。规则比较要求 `ports` 和 `backends` 都存在，空数组和显式 null 均可表示空集合。缺字段或类型错误时控制器不覆盖规则，待正常读取恢复后重试。退出清理仍可依据完整身份删除并复核释放；无法确认归属或释放时保留 finalizer。
+若看到 `missing or invalid Incus load balancer rules`，检查单址 GET 的同步响应和中间代理。规则比较要求 `ports` 和 `backends` 都存在，空数组和显式 null 均可表示空集合。缺字段或类型错误时控制器不覆盖规则，待正常读取恢复后重试。仅在身份完整、没有其他使用者或保留、没有未决写入时，退出清理才可删除并复核释放。有保护时保留原 LB 和清理责任，直到核实旧转发已清空并安全解绑。
 
-如果绑定注解或 finalizer 丢失，而 Service 设置了来源网段限制或端口无效，控制器会按当前目标网络、允许的 CIDR、部署身份和 Service 身份重新核实预留，关闭匹配对象的监听。若报告 `OwnershipUnknown`，应检查 GitOps 或恢复流程是否覆盖了控制器维护的元数据。旧版本创建且缺少部署标记的 LB 需要根据原绑定核对归属。
-
-新建和恢复的绑定带有 `requireReservationIdentity`。旧格式绑定升级时，`legacyVIPs` 只记录升级前绑定中的地址。这些地址的 LB 在三个部署和 Service 名称标记均缺失时，可凭原有 UID 和地址族继续维护。完整标记指向他人的对象会保留，标记不完整时等待核实。地址退役后即失去这项兼容资格。若清理遇到同 UID、无完整标记且未记入旧绑定的 LB，管理员须在原目标网络核实归属。
-
-回退到只支持单 namespace 的版本前，先按上述步骤收窄至一个业务 namespace，并在旧版本的配置中恢复单值字段 `services.watchNamespace`。
-
-回退到无法读取当前绑定格式的版本（包括 `a5e17f4` 及更早版本）时，旧版会拒绝含未知字段的绑定。即使换址已经完成，绑定仍可含有持久字段 `requireReservationIdentity` 和 `legacyVIPs`。请保留受影响 Service 的声明，在当前版本删除这些 Service，确认 finalizer 已释放且其 Incus LB 已清理，再降级并按原声明重建。
-
-新建 VIP 时，控制器先在 Incus 创建无监听端口的对象，随后核对归属并配置转发。如果创建请求超时，且 Incus 在 Service 清理完成后才创建对象，获选副本会定期扫描目标网络。它只回收带有本部署标记、具有完整 Service 身份、属于当前观察范围且位于允许 CIDR 内的遗留对象，并从 Kubernetes API 直接核对 Service 的身份。部署标记使用控制器 namespace 的 UID，跨副本和滚动升级保持稳定。删除并重建该 namespace 前，应先确认遗留对象已清理。升级前缺少部署标记的对象仍由对应的 Service 按原绑定管理；其 Service 已消失时需要管理员核对归属。
+如果绑定注解或 finalizer 丢失，而 Service 设置了来源网段限制或端口无效，控制器会按当前目标网络、允许的 CIDR、部署身份和 Service 身份重新核实预留，关闭匹配对象的监听。若报告 `OwnershipUnknown`，应检查 GitOps 或恢复流程是否覆盖了控制器维护的元数据。控制器使用部署 namespace 的 UID 识别部署。同名重建 namespace 会获得新 UID，不能据此接管旧 LB 或移除原部署的 Claim 清理标记。旧域标记、共享 ingress 和描述字段均不能证明归属。清单只提供线索，写前须核实项目、网络、VIP、地址族、部署、使用者与每份保留。遇到归属缺失或不一致时请保留现场，按[归属核实说明](claims.md#核实-incus-归属)排查。
 
 ## 抓取控制器指标
 
@@ -100,7 +101,9 @@ sum(rate(incus_lb_controller_incus_api_errors_total[5m]))
 | 当前值 | 含义 |
 | --- | --- |
 | `incus_lb_controller_listeners_without_backends{family="IPv4"}`（另有 `IPv6`） | 每个 Service 的每个协议、端口在所属地址族只计一次。即使同族其他端口正常也会计入，换址时不会翻倍。 |
-| `incus_lb_controller_pending_cleanup_vips` | 已确认待清理的不同 VIP 数，包括旧地址及后台确认应回收的自有遗留地址。 |
+| `incus_lb_controller_pending_cleanup_vips` | 按目标网络的 VIP 去重，前台和后台对同址的清理重试只计一次。结果不明时保留待办，核实已释放、不存在、归他人或原 Service 安全解绑后移除对应待办。 |
+
+只有 Claim 持有且没有 Service 的空 LB 不计作无后端监听，也不因持续占址计入清理积压。两个指标均为零也不能推断该 VIP 可用。
 
 仅主副本在对应观察基线建立后输出当前值。备用副本省略这两个 Gauge。接管后，主副本先观察初始 Service；待清理 VIP 数还要等首次归属核查完成才会出现。零表示已完成观察且没有对应异常。查询时保留缺失状态，结合抓取目标的 `up` 和 Lease 判断。建立基线后的读取失败会保留最后确认的结果，可结合错误率判断数据是否滞后。
 

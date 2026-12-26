@@ -76,9 +76,6 @@ func (m *testLBStore) checkReservation(res incus.Reservation) error {
 	if obj.uid != res.Owner.UID {
 		return incus.ErrConflict
 	}
-	if res.AllowUnmarked && obj.name == "" && obj.namespace == "" && obj.deploymentUID == "" {
-		return nil
-	}
 	if obj.name == "" || obj.namespace == "" || obj.deploymentUID == "" {
 		return errors.New("incomplete reservation identity")
 	}
@@ -195,7 +192,7 @@ func newReconcileFixture(t *testing.T) *reconcileFixture {
 	if err := discoveryv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	s := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "apps", UID: "first-uid", Annotations: map[string]string{VIPsAnnotation: vipA.String()}}, Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer, LoadBalancerClass: ptr.To(LoadBalancerClass), IPFamilies: []corev1.IPFamily{corev1.IPv4Protocol}, ExternalTrafficPolicy: corev1.ServiceExternalTrafficPolicyCluster, Ports: []corev1.ServicePort{{Name: "http", Protocol: corev1.ProtocolTCP, Port: 80, NodePort: 31080}}}}
+	s := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "apps", UID: "first-uid", Annotations: map[string]string{VIP4Annotation: vipA.String()}}, Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer, LoadBalancerClass: ptr.To(LoadBalancerClass), IPFamilies: []corev1.IPFamily{corev1.IPv4Protocol}, ExternalTrafficPolicy: corev1.ServiceExternalTrafficPolicyCluster, Ports: []corev1.ServicePort{{Name: "http", Protocol: corev1.ProtocolTCP, Port: 80, NodePort: 31080}}}}
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker", Labels: map[string]string{"ingress": "yes"}}, Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}, Addresses: []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "10.20.0.8"}, {Type: corev1.NodeInternalIP, Address: "fd42::8"}}}}
 	k := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(s, node).WithObjects(s, node).Build()
 	store := &testLBStore{lbs: make(map[netip.Addr]storedLB), created: make(map[netip.Addr]int)}
@@ -220,7 +217,7 @@ func (f *reconcileFixture) edit(fn func(*corev1.Service)) {
 	}
 }
 func (f *reconcileFixture) request(vip netip.Addr) {
-	f.edit(func(s *corev1.Service) { s.Annotations[VIPsAnnotation] = vip.String() })
+	f.edit(func(s *corev1.Service) { s.Annotations[VIP4Annotation] = vip.String() })
 }
 func (f *reconcileFixture) step() error {
 	_, err := f.r.Reconcile(f.ctx, f.req)

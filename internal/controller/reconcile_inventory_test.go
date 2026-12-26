@@ -21,7 +21,7 @@ func TestInventoryFailureMaintainsPublishedListeners(t *testing.T) {
 	f.edit(func(s *corev1.Service) {
 		s.Spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyLocal
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIPsAnnotation] += "," + vip6.String()
+		s.Annotations[VIP6Annotation] = vip6.String()
 	})
 	ep := desiredTestSlice(discoveryv1.AddressTypeIPv6, "http", "worker")
 	ep.Name = "web-v6"
@@ -64,7 +64,8 @@ func TestInventoryFailureMaintainsPublishedListeners(t *testing.T) {
 	}
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = s.Spec.IPFamilies[:1]
-		s.Annotations[VIPsAnnotation] = vipA.String()
+		s.Annotations[VIP4Annotation] = vipA.String()
+		delete(s.Annotations, VIP6Annotation)
 	})
 	delete(f.store.lbs, vipA)
 	// An unavailable point read leaves the last publication intact.
@@ -292,7 +293,7 @@ func TestRotationConflictStopsListeners(t *testing.T) {
 		}
 		for _, ip := range []netip.Addr{vipA, vipB} {
 			if obj := f.store.lbs[ip]; obj.uid == "" || len(obj.rules.Ports)+len(obj.rules.Backends) != 0 {
-				t.Fatalf("rotation conflict kept %s open", ip)
+				t.Fatalf("rotation conflict: %s owned=%v ports=%d backends=%d", ip, obj.uid != "", len(obj.rules.Ports), len(obj.rules.Backends))
 			}
 		}
 	}
@@ -308,11 +309,11 @@ func TestRestoreWithUnpublishedCandidate(t *testing.T) {
 	old := f.get().Annotations[bindingKey]
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIPsAnnotation] += "," + vip6.String()
+		s.Annotations[VIP6Annotation] = vip6.String()
 	})
 	f.steps(4)
 	unpublished := netip.MustParseAddr("2001:db8::41")
-	f.edit(func(s *corev1.Service) { s.Annotations[VIPsAnnotation] = vipA.String() + "," + unpublished.String() })
+	f.edit(func(s *corev1.Service) { s.Annotations[VIP6Annotation] = unpublished.String() })
 	f.steps(1)
 	f.store.afterEnsure = func(ip netip.Addr) {
 		if ip == unpublished {
@@ -355,7 +356,8 @@ func TestDriftDiscoversCandidateAfterBindingAndRequestRestore(t *testing.T) {
 		if addr == vipB {
 			f.edit(func(s *corev1.Service) {
 				s.Annotations[bindingKey] = binding
-				s.Annotations[VIPsAnnotation] = vipA.String()
+				s.Annotations[VIP4Annotation] = vipA.String()
+				delete(s.Annotations, VIP6Annotation)
 				s.Spec.Ports[0].NodePort = 31222
 			})
 		}
@@ -394,7 +396,7 @@ func fixtureWithUnrecordedCandidate(t *testing.T) (*reconcileFixture, string) {
 		if addr == vipB {
 			f.edit(func(s *corev1.Service) {
 				s.Annotations[bindingKey] = checkpoint
-				s.Annotations[VIPsAnnotation] = vipC.String()
+				s.Annotations[VIP4Annotation] = vipC.String()
 				s.Spec.Ports[0].NodePort = 31123
 			})
 		}
@@ -492,7 +494,8 @@ func TestUnpublishedFamilyRequiresFreshInventory(t *testing.T) {
 			if missing {
 				f.edit(func(s *corev1.Service) {
 					s.Spec.IPFamilies = []corev1.IPFamily{corev1.IPv6Protocol}
-					s.Annotations[VIPsAnnotation] = vip6.String()
+					delete(s.Annotations, VIP4Annotation)
+					s.Annotations[VIP6Annotation] = vip6.String()
 				})
 				f.steps(4)
 			} else {
@@ -500,10 +503,10 @@ func TestUnpublishedFamilyRequiresFreshInventory(t *testing.T) {
 			}
 			checkpoint := f.get().Annotations[bindingKey]
 			request := func(s *corev1.Service, v4 netip.Addr) {
-				s.Annotations[VIPsAnnotation] = v4.String()
+				s.Annotations[VIP4Annotation] = v4.String()
 				if missing {
 					s.Spec.IPFamilies = []corev1.IPFamily{corev1.IPv6Protocol, corev1.IPv4Protocol}
-					s.Annotations[VIPsAnnotation] += "," + vip6.String()
+					s.Annotations[VIP6Annotation] = vip6.String()
 				}
 			}
 			f.edit(func(s *corev1.Service) { request(s, vipB) })

@@ -14,7 +14,7 @@ func TestLifecycleFirstBindAndPartialConflict(t *testing.T) {
 	f := newReconcileFixture(t)
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIPsAnnotation] += ", " + vip6.String()
+		s.Annotations[VIP6Annotation] = vip6.String()
 	})
 	f.store.lbs[vip6] = storedLB{uid: "someone-else"}
 	f.steps(1)
@@ -109,7 +109,7 @@ func TestLifecycleSourceRangeShutdownAndRecovery(t *testing.T) {
 	// listeners. Optimistic concurrency must reject publication of B.
 	f.store.afterEnsure = func(addr netip.Addr) {
 		if addr == vipB {
-			f.edit(func(s *corev1.Service) { restrict(s); s.Annotations[VIPsAnnotation] = "invalid" })
+			f.edit(func(s *corev1.Service) { restrict(s); s.Annotations[VIP4Annotation] = "invalid" })
 		}
 	}
 	if err := f.step(); !apierrors.IsConflict(err) {
@@ -138,7 +138,7 @@ func TestLifecycleSourceRangeShutdownAndRecovery(t *testing.T) {
 	f.edit(func(s *corev1.Service) {
 		s.Spec.LoadBalancerSourceRanges = nil
 		s.Spec.Ports[0].NodePort = 31222
-		s.Annotations[VIPsAnnotation] = vipB.String()
+		s.Annotations[VIP4Annotation] = vipB.String()
 	})
 	f.steps(4)
 	f.status(true, vipB)
@@ -157,10 +157,10 @@ func TestLifecycleShrinkFamilyAndDelete(t *testing.T) {
 	f := newReconcileFixture(t)
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIPsAnnotation] += "," + vip6.String()
+		s.Annotations[VIP6Annotation] = vip6.String()
 	})
 	f.steps(3)
-	f.request(vipA)
+	f.edit(func(s *corev1.Service) { delete(s.Annotations, VIP6Annotation) })
 	f.steps(1)
 	f.status(false, vipA, vip6)
 	f.edit(func(s *corev1.Service) { s.Spec.IPFamilies = s.Spec.IPFamilies[:1] })
@@ -284,7 +284,7 @@ func TestInvalidRequestClosesUnpublishedCandidate(t *testing.T) {
 	f.store.afterEnsure = func(address netip.Addr) {
 		if address == vipB {
 			f.edit(func(s *corev1.Service) {
-				delete(s.Annotations, VIPsAnnotation)
+				delete(s.Annotations, VIP4Annotation)
 				s.Spec.Ports[0].NodePort = 31111
 			})
 		}

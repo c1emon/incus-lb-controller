@@ -1,0 +1,122 @@
+package controller
+
+import (
+	"context"
+	v "github.com/c1emon/incus-lb-controller/api/v1alpha1"
+	core "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/dynamic/dynamicinformer"
+	"k8s.io/client-go/tools/cache"
+	"net/netip"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"time"
+)
+
+const interestIndex = v.Group + "/interest"
+
+func (r *Reconciler) interests(obj client.Object) []string {
+	s := obj.(*core.Service)
+	if !Managed(s, r.WatchNamespaces) {
+		return nil
+	}
+	out := []string{"service/" + s.Namespace + "/" + s.Name}
+	for _, k := range []string{VIP4Annotation, VIP6Annotation} {
+		if name := s.Annotations[k+"-claim"]; name != "" {
+			out = append(out, "claim/"+name)
+		}
+		if a, e := netip.ParseAddr(s.Annotations[k]); e == nil {
+			out = append(out, a.String())
+		}
+	}
+	if b, e := r.loadBinding(s); b != nil && e == nil {
+		for _, fb := range b.Families {
+			for _, a := range fb.addresses() {
+				out = append(out, a.String())
+			}
+		}
+	}
+	return out
+}
+func claimKeys(obj any) ([]string, error) {
+	if t, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+		obj = t.Obj
+	}
+	u, ok := obj.(*unstructured.Unstructured)
+	if !ok {
+		return nil, nil
+	}
+	var c claim
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, &c); err != nil {
+		return nil, err
+	}
+	out := []string{"claim/" + c.Name}
+	if ref := c.Spec.ServiceRef; ref != nil {
+		out = append(out, "service/"+ref.Namespace+"/"+ref.Name)
+	}
+	for _, raw := range []string{c.Spec.VIP, c.Status.CurrentVIP, c.Status.CandidateVIP, c.Status.RetiringVIP} {
+		if a, e := netip.ParseAddr(raw); e == nil {
+			out = append(out, a.String())
+		}
+	}
+	return out, nil
+}
+func (r *Reconciler) startClaimWatch(ctx context.Context, m ctrl.Manager, add func(ctrl.Request)) error {
+	if e := m.GetFieldIndexer().IndexField(ctx, &core.Service{}, interestIndex, r.interests); e != nil {
+		return e
+	}
+	d, e := dynamic.NewForConfig(m.GetConfig())
+	if e != nil {
+		return e
+	}
+	inf := dynamicinformer.NewDynamicSharedInformerFactory(d, 0).ForResource(v.GroupVersion.WithResource("vipreservationclaims")).Informer()
+	if e := inf.AddIndexers(cache.Indexers{interestIndex: claimKeys}); e != nil {
+		return e
+	}
+	r.watch = inf
+	r.notify = func(ctx context.Context, keys []string, skip client.ObjectKey) {
+		for _, key := range keys {
+			list, _ := inf.GetIndexer().ByIndex(interestIndex, key)
+			for _, o := range list {
+				add(ctrl.Request{NamespacedName: client.ObjectKey{Name: o.(*unstructured.Unstructured).GetName()}})
+			}
+			var svcs core.ServiceList
+			if err := r.Client.List(ctx, &svcs, client.MatchingFields{interestIndex: key}); err != nil {
+				continue
+			}
+			for i := range svcs.Items {
+				k := client.ObjectKeyFromObject(&svcs.Items[i])
+				if k != skip {
+					add(ctrl.Request{NamespacedName: k})
+				}
+			}
+		}
+	}
+	wake := func(o any) { keys, _ := claimKeys(o); r.notify(ctx, keys, client.ObjectKey{}) }
+	if _, e := inf.AddEventHandler(cache.ResourceEventHandlerFuncs{AddFunc: wake, DeleteFunc: wake, UpdateFunc: func(a, b any) { wake(a); wake(b) }}); e != nil {
+		return e
+	}
+	go inf.Run(ctx.Done())
+	go func() {
+		if cache.WaitForCacheSync(ctx.Done(), inf.HasSynced) {
+			add(ctrl.Request{})
+		}
+	}()
+	return nil
+}
+func (r *Reconciler) listClaims(ctx context.Context) (claimSet, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var list v.VIPReservationClaimList
+	if err := r.Reader.List(ctx, &list); err != nil {
+		return nil, err
+	}
+	set := claimSet{}
+	for i := range list.Items {
+		c := &list.Items[i]
+		set[c.Name] = c
+	}
+	return set, nil
+}

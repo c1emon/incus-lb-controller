@@ -26,7 +26,7 @@ func TestListenerMetricsPartialFailureAndRecovery(t *testing.T) {
 	f.r.metrics = m
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIPsAnnotation] = vipA.String() + "," + vip6.String()
+		s.Annotations[VIP4Annotation], s.Annotations[VIP6Annotation] = vipA.String(), vip6.String()
 		s.Spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyLocal
 		s.Spec.Ports = append(s.Spec.Ports, corev1.ServicePort{Name: "https", Protocol: corev1.ProtocolTCP, Port: 443, NodePort: 31443})
 	})
@@ -62,7 +62,9 @@ func TestListenerMetricsPartialFailureAndRecovery(t *testing.T) {
 	f.steps(2)
 	counts(1, 0)
 	f.assertEvent("NoEligibleBackends IPv4 TCP/443")
-	f.edit(func(s *corev1.Service) { s.Annotations[VIPsAnnotation] = vipB.String() + "," + vip6.String() })
+	f.edit(func(s *corev1.Service) {
+		s.Annotations[VIP4Annotation], s.Annotations[VIP6Annotation] = vipB.String(), vip6.String()
+	})
 	f.steps(4)
 	counts(1, 0)
 
@@ -131,7 +133,7 @@ func TestDiscoveryWarningsSurviveAggregation(t *testing.T) {
 	f := newReconcileFixture(t)
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIPsAnnotation] = vipA.String() + "," + vip6.String()
+		s.Annotations[VIP4Annotation], s.Annotations[VIP6Annotation] = vipA.String(), vip6.String()
 	})
 	f.steps(4)
 	f.edit(func(s *corev1.Service) {

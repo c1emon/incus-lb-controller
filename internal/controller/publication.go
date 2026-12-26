@@ -15,7 +15,7 @@ import (
 // Its status, reason, header and canonical per-family lines form a single
 // compatibility contract. Reject the entire message on any malformed line.
 const (
-	requestCondition = "incus-lb-controller.io/IPRequestSatisfied"
+	requestCondition = "incus-lb.clemon.icu/IPRequestSatisfied"
 	pendingMessage   = "Requested VIPs are not all published"
 	satisfiedMessage = "All requested VIPs are published"
 	pendingReason    = "RequestPending"

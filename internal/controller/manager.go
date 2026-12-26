@@ -21,25 +21,46 @@ import (
 )
 
 const LeaseName = "incus-lb-controller"
-const waitingVIPIndex = "incus-lb-controller.io/waiting-vip"
+const waitingVIPIndex = "incus-lb.clemon.icu/waiting-vip"
 
 func (r *Reconciler) SetupWithManager(m ctrl.Manager) error {
+	ready := make(chan struct{})
 	return ctrl.NewControllerManagedBy(m).
 		// Serialize reservation collection with Service ownership checkpoints.
 		WithOptions(runtimecontroller.Options{MaxConcurrentReconciles: 1, EnableWarmup: new(false)}).
 		For(&core.Service{}).
+		Watches(&core.Service{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, o client.Object) []ctrl.Request {
+			select {
+			case <-ready:
+			default:
+				return nil
+			}
+			if r.notify != nil {
+				r.notify(ctx, r.interests(o), client.ObjectKeyFromObject(o))
+			}
+			return nil
+		})).
 		WatchesRawSource(source.Func(func(ctx context.Context, queue workqueue.TypedRateLimitingInterface[ctrl.Request]) error {
 			// Register on the leader before workers start. Service retirements
 			// can then enqueue waiters even if their conflict retry is far off.
 			if err := m.GetFieldIndexer().IndexField(ctx, &core.Service{}, waitingVIPIndex, r.waitingVIPs); err != nil {
 				return err
 			}
+			if _, ok := r.Store.(SnapshotStore); ok {
+				if e := r.startClaimWatch(ctx, m, queue.Add); e != nil {
+					return e
+				}
+			}
 			r.vipReleased = func(ctx context.Context, owner client.ObjectKey, vip netip.Addr) {
 				r.enqueueVIPWaiters(ctx, owner, vip, queue.Add)
+				if r.notify != nil {
+					r.notify(ctx, []string{vip.String()}, owner)
+				}
 			}
 			if err := r.startMetrics(ctx, func(key client.ObjectKey) { queue.Add(ctrl.Request{NamespacedName: key}) }); err != nil {
 				return err
 			}
+			close(ready)
 			queue.Add(ctrl.Request{})
 			return nil
 		})).
@@ -53,7 +74,7 @@ func (r *Reconciler) waitingVIPs(obj client.Object) []string {
 	s := obj.(*core.Service)
 	input := classifyService(s, r.WatchNamespaces, r.Allowed)
 	requested := input.request
-	if input.leaving || input.shutdown() || input.requestErr != nil {
+	if input.leaving || input.shutdown() {
 		return nil
 	}
 	var waiting []string

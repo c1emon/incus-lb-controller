@@ -25,7 +25,8 @@ func TestEnqueueOnlyWaitersForReleasedVIP(t *testing.T) {
 		s.ResourceVersion = ""
 		s.Status = core.ServiceStatus{}
 		s.Spec.IPFamilies = []core.IPFamily{core.IPv6Protocol}
-		s.Annotations[VIPsAnnotation] = vip
+		delete(s.Annotations, VIP4Annotation)
+		s.Annotations[VIP6Annotation] = vip
 		return s
 	}
 	owner := request("owner", vip6.String())

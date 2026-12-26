@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	Finalizer  = "incus-lb-controller.io/cleanup"
-	bindingKey = "incus-lb-controller.io/binding"
+	Finalizer  = "incus-lb.clemon.icu/cleanup"
+	bindingKey = "incus-lb.clemon.icu/binding"
 )
 
 type binding struct {
@@ -166,7 +166,7 @@ func (p *reconcilePass) reconcileUnrecorded(ctx context.Context, shutdown bool) 
 		want := p.request[f]
 		// A valid request can adopt an unpublished candidate through the
 		// usual reservation path. Keep it closed until that path succeeds.
-		if p.request == nil || want.IsValid() && (shutdown || want == addr) {
+		if p.action(f) == maintainCurrent || p.action(f) == parkFamily || p.request == nil || want.IsValid() && (shutdown || want == addr) {
 			p.metrics.setCleanup(p.store.reservation(addr), slotCleanup, false)
 			result = errors.Join(result, p.disableAddress(ctx, f, addr))
 			continue

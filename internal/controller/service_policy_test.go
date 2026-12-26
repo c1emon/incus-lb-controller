@@ -16,7 +16,7 @@ func TestFamilyActionPrecedence(t *testing.T) {
 		v4, v6                       familyAction
 	}{
 		{"valid", false, false, false, reconcileFamily, releaseFamily},
-		{"inconsistent", true, false, false, maintainCurrent, parkFamily},
+		{"inconsistent", true, false, false, reconcileFamily, parkFamily},
 		{"restriction and mismatch", true, true, false, closeFamily, parkFamily},
 		{"restriction and removal", false, true, false, closeFamily, releaseFamily},
 		{"exit", true, true, true, exitService, exitService},
@@ -24,7 +24,7 @@ func TestFamilyActionPrecedence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := f.get()
 			if tc.invalid {
-				s.Annotations[VIPsAnnotation] += "," + vip6.String()
+				s.Annotations[VIP6Annotation] = vip6.String()
 			}
 			if tc.restricted {
 				s.Annotations[corev1.AnnotationLoadBalancerSourceRangesKey] = "invalid"
@@ -87,7 +87,7 @@ func TestPublicationWireFormat(t *testing.T) {
 		s := new(corev1.Service)
 		s.Spec.IPFamilies = []corev1.IPFamily{corev1.IPv6Protocol, corev1.IPv4Protocol}
 		setRequestCondition(s, publicationOrder(s), map[corev1.IPFamily]netip.Addr{corev1.IPv6Protocol: vip6, corev1.IPv4Protocol: tc.v4}, tc.ok)
-		c := meta.FindStatusCondition(s.Status.Conditions, "incus-lb-controller.io/IPRequestSatisfied")
+		c := meta.FindStatusCondition(s.Status.Conditions, "incus-lb.clemon.icu/IPRequestSatisfied")
 		if c == nil || c.Message != tc.message || !confirmedPublication(s, vip6) || confirmedPublication(s, vipA) != tc.ok {
 			t.Fatal("incompatible status", c)
 		}

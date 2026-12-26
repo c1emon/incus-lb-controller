@@ -25,7 +25,7 @@ func (p failedListProbe) DisableReservation(ctx context.Context, res incus.Reser
 }
 
 func TestShutdownAfterBindingRollback(t *testing.T) {
-	for _, request := range []string{vipB.String(), "invalid," + vipB.String(), vipB.String() + ",invalid", "192.0.2.40,198.51.100.1,192.0.2.41,192.0.2.41,192.0.2.42,192.0.2.43"} {
+	for _, request := range []string{vipB.String(), "conflict", "invalid," + vipB.String(), vipB.String() + ",invalid", "192.0.2.40,198.51.100.1,192.0.2.41,192.0.2.41,192.0.2.42,192.0.2.43"} {
 		t.Run(request, func(t *testing.T) {
 			f := newReconcileFixture(t)
 			f.steps(4)
@@ -36,7 +36,11 @@ func TestShutdownAfterBindingRollback(t *testing.T) {
 				if a == vipB {
 					f.edit(func(s *corev1.Service) {
 						s.Annotations[bindingKey] = old
-						s.Annotations[VIPsAnnotation] = request
+						s.Annotations[VIP4Annotation] = request
+						if request == "conflict" {
+							s.Annotations[VIP4Annotation] = vipB.String()
+							s.Annotations[VIP4Annotation+"-claim"] = "missing"
+						}
 						s.Spec.LoadBalancerSourceRanges = []string{"198.51.100.0/24"}
 					})
 				}
@@ -51,10 +55,14 @@ func TestShutdownAfterBindingRollback(t *testing.T) {
 			if !errors.Is(f.step(), context.DeadlineExceeded) {
 				t.Fatal("missing inventory failure")
 			}
-			if len(p.calls) > 3 || p.calls[vipA] != 1 || p.calls[vipB] != 1 || p.calls[vipC.Next()] != 0 || p.calls[netip.MustParseAddr("198.51.100.1")] != 0 {
+			wantB := 0
+			if request == vipB.String() || request == "conflict" {
+				wantB = 1
+			}
+			if len(p.calls) != 1+wantB || p.calls[vipA] != 1 || p.calls[vipB] != wantB {
 				t.Fatal(p.calls)
 			}
-			for _, a := range []netip.Addr{vipA, vipB} {
+			for _, a := range []netip.Addr{vipA, vipB}[:1+wantB] {
 				lb, ok := f.store.lbs[a]
 				if !ok || len(lb.rules.Ports)+len(lb.rules.Backends) != 0 {
 					t.Fatal("not parked", a)
@@ -66,8 +74,8 @@ func TestShutdownAfterBindingRollback(t *testing.T) {
 			}
 			f.r.Store = f.store
 			f.steps(3)
-			if len(f.store.lbs) != 2 || hasIngress(f.get(), vipB) {
-				t.Fatal("unexpected release or publication")
+			if len(f.store.lbs) != 2 || hasIngress(f.get(), vipB) || len(f.store.lbs[vipB].rules.Ports)+len(f.store.lbs[vipB].rules.Backends) != 0 {
+				t.Fatalf("unexpected release or publication count=%d ingress=%v ports=%d", len(f.store.lbs), hasIngress(f.get(), vipB), len(f.store.lbs[vipB].rules.Ports))
 			}
 		})
 	}
@@ -105,7 +113,7 @@ func pendingShrink(t *testing.T) *reconcileFixture {
 	f := newReconcileFixture(t)
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIPsAnnotation] += "," + vip6.String()
+		s.Annotations[VIP6Annotation] = vip6.String()
 	})
 	f.steps(4)
 	f.edit(func(s *corev1.Service) { s.Spec.IPFamilies = s.Spec.IPFamilies[:1]; s.Spec.Ports[0].NodePort = 31234 })
@@ -152,7 +160,7 @@ func TestPendingShrink(t *testing.T) {
 					t.Fatal("failed to restore")
 				}
 			} else {
-				f.request(vipA)
+				f.edit(func(s *corev1.Service) { delete(s.Annotations, VIP6Annotation) })
 				f.steps(3)
 				if _, ok := f.store.lbs[vip6]; ok {
 					t.Fatal("failed to release")
@@ -196,10 +204,14 @@ func TestUnboundShrinkOrdering(t *testing.T) {
 			t.Fatal("lost parked reservation")
 		}
 		f.edit(func(s *corev1.Service) {
-			s.Annotations[VIPsAnnotation] = vipA.String()
+			s.Annotations[VIP4Annotation] = vipA.String()
+			delete(s.Annotations, VIP6Annotation)
 			s.Annotations[corev1.AnnotationLoadBalancerSourceRangesKey] = "restricted"
 		})
 		collect()
+		if slices.Contains(f.get().Finalizers, Finalizer) {
+			f.steps(3)
+		}
 		if _, ok := f.store.lbs[vip6]; ok || !notified {
 			t.Fatal("did not release confirmed removed family")
 		}
@@ -249,7 +261,8 @@ func TestRemovedCandidateOnlyInMalformedRequest(t *testing.T) {
 	obj.uid = "another"
 	f.store.lbs[foreign] = obj
 	f.edit(func(s *corev1.Service) {
-		s.Annotations[VIPsAnnotation] = "bad," + candidate.String() + "," + foreign.String()
+		s.Annotations[VIP6Annotation] = candidate.String()
+		s.Annotations[VIP6Annotation+"-claim"] = "missing"
 	})
 	f.r.Store = inventoryReadFailure{f.store}
 	f.store.disableFailure = vip6
@@ -277,7 +290,8 @@ func TestUnboundLegacyRestrictionAndHints(t *testing.T) {
 		s.Finalizers = nil
 		delete(s.Annotations, bindingKey)
 		s.Annotations[corev1.AnnotationLoadBalancerSourceRangesKey] = "bad"
-		s.Annotations[VIPsAnnotation] = "invalid," + vipB.String()
+		s.Annotations[VIP4Annotation] = vipB.String()
+		s.Annotations[VIP4Annotation+"-claim"] = "missing"
 	})
 	f.store.lbs[vipB] = f.store.lbs[vipA]
 	f.store.disableFailure = vipA
@@ -344,7 +358,7 @@ func TestCollectorClosesRequestedButUncommittedCandidate(t *testing.T) {
 	f.edit(func(s *corev1.Service) {
 		delete(s.Annotations, bindingKey)
 		s.Finalizers = nil
-		s.Annotations[VIPsAnnotation] = vipB.String()
+		s.Annotations[VIP4Annotation] = vipB.String()
 	})
 	f.r.Store = ownershipReadFailure{f.store, vipA}
 	if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
@@ -370,7 +384,8 @@ func TestCollectorClosesRequestedButUncommittedCandidate(t *testing.T) {
 func TestParkUsesOneFreshInventoryAcrossFamilies(t *testing.T) {
 	f, _ := fixtureWithUnrecordedCandidate(t)
 	f.edit(func(s *corev1.Service) {
-		s.Annotations[VIPsAnnotation] = vipA.String() + "," + vip6.String()
+		s.Annotations[VIP4Annotation], s.Annotations[VIP6Annotation] = vipA.String(), vip6.String()
+		s.Annotations[VIP4Annotation+"-claim"] = "missing"
 	})
 	f.store.lbs[vip6] = f.store.lbs[vipA]
 	store := &previousObservation{testLBStore: f.store, observed: vipA}

@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -32,6 +33,10 @@ type LBStore interface {
 }
 
 type Reconciler struct {
+	watch                      cache.SharedIndexInformer
+	notify                     func(context.Context, []string, client.ObjectKey)
+	claims                     claimSet
+	snapshots                  SnapshotStore
 	Client                     client.Client
 	Reader                     client.Reader
 	Recorder                   events.EventRecorder
@@ -55,6 +60,13 @@ func (r *Reconciler) warn(s *corev1.Service, reason, message string) {
 // A direct Service read and resourceVersion-guarded writes prevent an older
 // request from publishing a candidate after an annotation or policy change.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	r, viewErr := r.view(ctx)
+	if req.Namespace == "" && viewErr != nil {
+		return ctrl.Result{}, errors.Join(viewErr, r.shrink(ctx))
+	}
+	if req.Namespace == "" && req.Name != "" {
+		return r.reconcileClaim(ctx, req.NamespacedName)
+	}
 	// The empty key schedules collection even when no Services are present.
 	if req == (ctrl.Request{}) {
 		if err := r.collectReservations(ctx); err != nil && ctx.Err() == nil {
@@ -74,7 +86,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	r.metrics.listenerIdentity(req.NamespacedName, s.UID)
+	pruneErr := r.prune(ctx, s)
+	if viewErr != nil {
+		return ctrl.Result{}, r.reportSyncError(ctx, s, errors.Join(viewErr, pruneErr))
+	}
 	result, err := r.reconcileService(ctx, s)
+	err = errors.Join(err, pruneErr)
 	if err != nil {
 		err = r.reportSyncError(ctx, s, err)
 	}
@@ -82,7 +99,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 }
 
 func (r *Reconciler) reconcileService(ctx context.Context, s *corev1.Service) (ctrl.Result, error) {
-	input := classifyService(s, r.WatchNamespaces, r.Allowed)
+	input := r.classify(s)
 	leaving, shutdown := input.leaving, input.shutdown()
 	portErr, restriction := input.portErr, input.restriction
 	restricted := restriction != ""

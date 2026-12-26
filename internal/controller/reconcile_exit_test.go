@@ -11,7 +11,7 @@ import (
 
 func TestRejectedServiceTypeExit(t *testing.T) {
 	f := newReconcileFixture(t)
-	f.edit(func(s *corev1.Service) { delete(s.Annotations, VIPsAnnotation) })
+	f.edit(func(s *corev1.Service) { delete(s.Annotations, VIP4Annotation) })
 	f.steps(1)
 	s := f.get()
 	if len(s.Finalizers) != 0 || meta.FindStatusCondition(s.Status.Conditions, requestCondition) == nil {
@@ -55,13 +55,14 @@ func verifyDisabledFamilyShrink(t *testing.T, configure func(*corev1.Service)) {
 	f := newReconcileFixture(t)
 	f.edit(func(s *corev1.Service) {
 		s.Spec.IPFamilies = append(s.Spec.IPFamilies, corev1.IPv6Protocol)
-		s.Annotations[VIPsAnnotation] += "," + vip6.String()
+		s.Annotations[VIP6Annotation] = vip6.String()
 	})
 	f.steps(4)
 	f.status(true, vipA, vip6)
 	f.edit(func(s *corev1.Service) {
 		configure(s)
-		s.Annotations[VIPsAnnotation] = vipA.String()
+		s.Annotations[VIP4Annotation] = vipA.String()
+		delete(s.Annotations, VIP6Annotation)
 	})
 	f.steps(1)
 	f.status(false, vipA, vip6) // VIP annotation alone is an invalid shrink.

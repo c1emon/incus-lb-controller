@@ -159,9 +159,9 @@ func TestRecoverConfirmedPublicationWithoutMetadata(t *testing.T) {
 			f.edit(func(s *corev1.Service) {
 				s.Finalizers = nil
 				delete(s.Annotations, bindingKey)
-				delete(s.Annotations, VIPsAnnotation)
+				delete(s.Annotations, VIP4Annotation)
 				if scenario == "replacement" {
-					s.Annotations[VIPsAnnotation] = vipB.String()
+					s.Annotations[VIP4Annotation] = vipB.String()
 				}
 				if scenario == "type exit" {
 					s.Spec.Type = corev1.ServiceTypeClusterIP
@@ -239,7 +239,7 @@ func TestRebindAfterLastPublicationLosesDeploymentOwnership(t *testing.T) {
 			f.edit(func(s *corev1.Service) {
 				s.Finalizers = nil
 				delete(s.Annotations, bindingKey)
-				s.Annotations[VIPsAnnotation] = requested.String()
+				s.Annotations[VIP4Annotation] = requested.String()
 				s.Spec.Ports[0].NodePort = 31222
 			})
 			f.steps(1)
@@ -267,7 +267,7 @@ func TestRebindAfterLastPublicationLosesDeploymentOwnership(t *testing.T) {
 	}
 }
 
-func TestLegacyBindingMaintainsListenerWithoutReservationMarkers(t *testing.T) {
+func TestLegacyBindingCannotAuthorizeUnmarkedListener(t *testing.T) {
 	f := newReconcileFixture(t)
 	f.steps(4)
 	s := f.get()
@@ -291,10 +291,11 @@ func TestLegacyBindingMaintainsListenerWithoutReservationMarkers(t *testing.T) {
 	old.deploymentUID, old.namespace, old.name = "", "", ""
 	f.store.lbs[vipA] = old
 	f.restart()
-	f.steps(2)
-	f.status(true, vipA)
-	if got := f.store.lbs[vipA]; len(got.rules.Backends) != 1 || got.rules.Backends[0].TargetPort != "31222" {
-		t.Fatal("old binding failed to update its UID-owned listener")
+	if first, second := f.step(), f.step(); first == nil && second == nil {
+		t.Fatal("unmarked listener accepted")
+	}
+	if got := f.store.lbs[vipA]; len(got.rules.Backends) != 1 || got.rules.Backends[0].TargetPort != "31080" || got.owner() != old.owner() {
+		t.Fatal("binding alone authorized a write to an unmarked listener")
 	}
 }
 
@@ -320,13 +321,26 @@ func TestLegacyBindingScopeAcrossRotationAndExit(t *testing.T) {
 		s.Annotations[bindingKey] = string(raw)
 		s.Spec.LoadBalancerSourceRanges = []string{"198.51.100.0/24"}
 	})
-	f.steps(1)
-	if len(f.store.lbs[vipA].rules.Ports) != 0 || len(f.store.lbs[vipB].rules.Ports) == 0 || len(f.store.lbs[vipC].rules.Ports) == 0 {
-		t.Fatal("legacy migration failed to close only the recorded listener")
+	if err := f.step(); err == nil {
+		t.Fatal("expected unverified listener")
 	}
+	for _, vip := range []netip.Addr{vipA, vipB, vipC} {
+		if len(f.store.lbs[vip].rules.Ports) == 0 {
+			t.Fatalf("unverified VIP %s modified", vip)
+		}
+	}
+	// Restore the verified current owner before testing the candidate.
+	f.store.lbs[vipA] = original
+	b.RequireReservationIdentity = true
+	raw, err = json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.edit(func(s *corev1.Service) { s.Annotations[bindingKey] = string(raw) })
+	f.steps(2)
 	f.edit(func(s *corev1.Service) {
 		s.Spec.LoadBalancerSourceRanges = nil
-		s.Annotations[VIPsAnnotation] = vipB.String()
+		s.Annotations[VIP4Annotation] = vipB.String()
 		s.Spec.Ports[0].NodePort = 31234
 	})
 	f.steps(1)

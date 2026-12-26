@@ -98,7 +98,7 @@ func TestManagerNamespaceWatch(t *testing.T) {
 	create := func(t *testing.T, ns, vip, node string) (*core.Service, *discovery.EndpointSlice) {
 		t.Helper()
 		s := &core.Service{
-			ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: ns, Annotations: map[string]string{controller.VIPsAnnotation: vip}},
+			ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: ns, Annotations: map[string]string{controller.VIP4Annotation: vip}},
 			Spec: core.ServiceSpec{
 				Type: core.ServiceTypeLoadBalancer, LoadBalancerClass: new(controller.LoadBalancerClass),
 				ExternalTrafficPolicy: core.ServiceExternalTrafficPolicyLocal,
@@ -121,7 +121,7 @@ func TestManagerNamespaceWatch(t *testing.T) {
 	}
 	waitBackend := func(t *testing.T, s *core.Service, ip string) {
 		t.Helper()
-		vip := s.Annotations[controller.VIPsAnnotation]
+		vip := s.Annotations[controller.VIP4Annotation]
 		err := wait.PollUntilContextTimeout(t.Context(), 50*time.Millisecond, 15*time.Second, true, func(ctx context.Context) (bool, error) {
 			var got core.Service
 			if err := api.Get(ctx, client.ObjectKeyFromObject(s), &got); err != nil {

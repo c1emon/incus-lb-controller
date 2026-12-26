@@ -1,0 +1,250 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"github.com/c1emon/incus-lb-controller/internal/incus"
+	core "k8s.io/api/core/v1"
+	"net/netip"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// A single pass owns a fresh view. Event indexes never authorize mutations.
+func (r *Reconciler) view(ctx context.Context) (*Reconciler, error) {
+	store, ok := r.Store.(SnapshotStore)
+	if !ok {
+		return r, nil
+	}
+	pass := *r
+	pass.snapshots = store
+	cs, e := r.listClaims(ctx)
+	if e != nil {
+		return &pass, e
+	}
+	pass.claims = cs.forScope(&pass)
+	if r.watch != nil && !r.watch.HasSynced() {
+		return &pass, errors.New("waiting for Claim ListWatch")
+	}
+	return &pass, nil
+}
+func (r *Reconciler) applyService(ctx context.Context, s *core.Service, ip netip.Addr, rules incus.Rules, create bool) error {
+	snap, e := r.authorize(ctx, s, ip)
+	if e != nil {
+		if b, _ := r.loadBinding(s); b != nil {
+			if fb := b.Families[addressFamily(ip)]; fb != nil && ip == fb.Candidate {
+				return errors.Join(e, r.closeVIP(ctx, r.serviceOwner(s), ip))
+			}
+		}
+		return e
+	}
+	if !snap.Exists || snap.Owner.UID == "" {
+		if !create {
+			return incus.ErrNotFound
+		}
+		next := snap.Clone()
+		next.Exists = true
+		next.Owner = r.serviceOwner(s)
+		next.Rules = incus.Rules{}
+		if e = r.snapshots.Commit(ctx, snap, next, ""); e != nil {
+			return e
+		}
+		snap, e = r.authorize(ctx, s, ip)
+		if e != nil {
+			return e
+		}
+	}
+	if snap.Owner != r.serviceOwner(s) {
+		return incus.ErrConflict
+	}
+	n := snap.Clone()
+	n.Rules = rules
+	return r.snapshots.Commit(ctx, snap, n, "")
+}
+func (r *Reconciler) checkPublication(ctx context.Context, s *core.Service, records map[core.IPFamily]netip.Addr) error {
+	if r.snapshots == nil {
+		return nil
+	}
+	b, e := r.loadBinding(s)
+	if e != nil || b == nil {
+		return e
+	}
+	for f, fb := range b.Families {
+		ip := fb.Candidate
+		if !ip.IsValid() || ip != records[f] {
+			continue
+		}
+		snap, err := r.authorize(ctx, s, ip)
+		if err != nil || snap.Owner != r.serviceOwner(s) {
+			return errors.Join(errors.New("candidate publication disputed"), err, r.closeVIP(ctx, r.serviceOwner(s), ip))
+		}
+	}
+	return nil
+}
+func (r *Reconciler) closeVIP(ctx context.Context, owner incus.ServiceOwner, ip netip.Addr) error {
+	snap, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
+	if e != nil || snap.Owner != owner || !snap.Exists {
+		return e
+	}
+	return r.reduce(ctx, snap, nil)
+}
+
+// Remove stale NodePorts even when discovering new backends fails.
+func retainedRules(s *core.Service, rules incus.Rules) incus.Rules {
+	var keep incus.Rules
+	if s == nil {
+		return keep
+	}
+	targets := map[string]string{}
+	for _, b := range rules.Backends {
+		if _, dup := targets[b.Name]; dup {
+			return keep
+		}
+		targets[b.Name] = b.TargetPort
+	}
+	used := map[string]bool{}
+	for _, p := range rules.Ports {
+		for _, port := range s.Spec.Ports {
+			if strings.ToLower(string(port.Protocol)) != p.Protocol || strconv.Itoa(int(port.Port)) != p.ListenPort {
+				continue
+			}
+			if len(p.TargetBackend) == 0 || slices.ContainsFunc(p.TargetBackend, func(name string) bool { return targets[name] != strconv.Itoa(int(port.NodePort)) }) {
+				break
+			}
+			keep.Ports = append(keep.Ports, p)
+			for _, name := range p.TargetBackend {
+				used[name] = true
+			}
+			break
+		}
+	}
+	for _, b := range rules.Backends {
+		if used[b.Name] {
+			keep.Backends = append(keep.Backends, b)
+		}
+	}
+	return keep
+}
+func (r *Reconciler) reduce(ctx context.Context, snap incus.Snapshot, s *core.Service) error {
+	if !snap.RulesKnown {
+		return errors.New("cannot verify forwarding rules")
+	}
+	keep := retainedRules(s, snap.Rules)
+	if incus.EqualRules(snap.Rules, keep) {
+		return nil
+	}
+	n := snap.Clone()
+	n.Rules = keep
+	return r.snapshots.Commit(ctx, snap, n, "")
+}
+func (r *Reconciler) prune(ctx context.Context, s *core.Service) error {
+	if r.snapshots == nil {
+		return nil
+	}
+	b, _ := r.loadBinding(s)
+	p := newReconcilePass(r, r.storeFor(s, b), s, b)
+	var err error
+	p.unrecorded, err = p.store.inventory(ctx)
+	input := r.classify(s)
+	for ip := range p.shutdownTargets(err != nil) {
+		if !r.allowedAddress(ip) {
+			continue
+		}
+		snap, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
+		if errors.Is(e, incus.ErrConflict) {
+			continue
+		}
+		if e != nil {
+			err = errors.Join(err, e)
+			continue
+		}
+		if snap.Owner != r.serviceOwner(s) {
+			continue
+		}
+		live := s
+		if b != nil && r.claims != nil && len(snap.Rules.Ports) > 0 {
+			if fb := b.Families[addressFamily(ip)]; fb != nil && fb.Candidate == ip {
+				if _, authErr := r.authorize(ctx, s, ip); authErr != nil {
+					live = nil
+				}
+			}
+		}
+		if input.leaving || input.shutdown() || removedFromSpec(s, addressFamily(ip)) {
+			live = nil
+		}
+		if snap.RulesKnown || live != nil || len(snap.Claims) > 0 {
+			err = errors.Join(err, r.reduce(ctx, snap, live))
+		}
+	}
+	return err
+}
+func (r *Reconciler) shrink(ctx context.Context) error {
+	entries, e := r.Store.Reservations(ctx, r.DeploymentUID)
+	for _, o := range entries {
+		if !r.allowedAddress(o.VIP) || o.Owner.UID != "" && !r.WatchNamespaces.Contains(o.Owner.Namespace) {
+			continue
+		}
+		snap, err := r.snapshots.ReadVIP(ctx, r.DeploymentUID, o.VIP)
+		if err != nil || snap.Owner != o.Owner {
+			e = errors.Join(e, err)
+			continue
+		}
+		var live *core.Service
+		if o.Owner.UID != "" {
+			var s core.Service
+			err = r.Reader.Get(ctx, client.ObjectKey{Namespace: o.Owner.Namespace, Name: o.Owner.Name}, &s)
+			if client.IgnoreNotFound(err) != nil {
+				e = errors.Join(e, err)
+				continue
+			}
+			if err == nil && r.serviceOwner(&s) == o.Owner && !r.classify(&s).leaving && !r.classify(&s).shutdown() && !removedFromSpec(&s, addressFamily(o.VIP)) {
+				live = &s
+			}
+		}
+		e = errors.Join(e, r.reduce(ctx, snap, live))
+	}
+	return e
+}
+
+// A committed status alone cannot promote a candidate across authorization
+// changes. The same test applies when part or all of the binding was lost.
+func (r *Reconciler) verifyRecovered(ctx context.Context, s *core.Service, ip netip.Addr) error {
+	if r.snapshots == nil {
+		return nil
+	}
+	snap, e := r.snapshots.ReadVIP(ctx, r.DeploymentUID, ip)
+	if e == nil && (!snap.Exists || snap.Owner != r.serviceOwner(s)) {
+		return incus.ErrConflict
+	}
+	if e != nil {
+		return e
+	}
+	cs, e := r.listClaims(ctx)
+	if e == nil {
+		req, _ := cs.forScope(r).resolve(s, r.Allowed)
+		if req[addressFamily(ip)] != ip {
+			e = incus.ErrConflict
+		} else {
+			e = r.access(ctx, snap, cs, s, nil)
+		}
+	}
+	if e != nil {
+		return errors.Join(e, r.closeVIP(ctx, r.serviceOwner(s), ip))
+	}
+	return nil
+}
+
+func (p *reconcilePass) verifyCandidates(ctx context.Context, s *core.Service, records map[core.IPFamily]netip.Addr) error {
+	if p.snapshots == nil {
+		return nil
+	}
+	candidates := map[core.IPFamily]netip.Addr{}
+	for f, ip := range records {
+		if !p.frozen[f] {
+			candidates[f] = ip
+		}
+	}
+	return p.checkPublication(ctx, s, candidates)
+}

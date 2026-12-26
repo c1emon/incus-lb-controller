@@ -25,7 +25,14 @@ func sourceRestriction(s *corev1.Service) string {
 // publish or retire an address. Inventory covers overflow beyond the slot pair.
 func (r *Reconciler) addRequestHints(s *corev1.Service, targets map[netip.Addr]bool) {
 	counts := map[corev1.IPFamily]int{}
-	for token := range strings.SplitSeq(s.Annotations[VIPsAnnotation], ",") {
+	for _, key := range []string{VIP4ClaimAnnotation, VIP6ClaimAnnotation} {
+		if c := r.claims[s.Annotations[key]]; c != nil {
+			if a, e := netip.ParseAddr(c.Spec.VIP); e == nil && r.allowedAddress(a) {
+				targets[a] = true
+			}
+		}
+	}
+	for _, token := range []string{s.Annotations[VIP4Annotation], s.Annotations[VIP6Annotation]} {
 		addr, err := netip.ParseAddr(strings.TrimSpace(token))
 		if err != nil || !r.allowedAddress(addr) || targets[addr] {
 			continue
