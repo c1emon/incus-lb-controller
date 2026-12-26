@@ -64,8 +64,8 @@ func TestLifecycleConsecutiveChangesAcrossRestart(t *testing.T) {
 		t.Fatal("old address dropped before switch checkpoint")
 	}
 	f.request(vipC)
-	f.store.deleteFailure = vipA
 	f.restart()
+	f.store.deleteFailure = vipA
 	f.steps(1)
 	if f.step() == nil {
 		t.Fatal("expected retire timeout")
@@ -75,6 +75,7 @@ func TestLifecycleConsecutiveChangesAcrossRestart(t *testing.T) {
 		t.Fatal("next candidate created before retiring A")
 	}
 	f.restart()
+	f.store.deleteFailure = vipA
 	f.edit(func(s *corev1.Service) { s.Spec.Ports[0].NodePort = 31111 })
 	if f.step() == nil {
 		t.Fatal("expected repeated timeout")

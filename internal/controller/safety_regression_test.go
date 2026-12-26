@@ -136,7 +136,6 @@ func TestMisdirectionAtConfirmationAndRepair(t *testing.T) {
 			}
 			_ = f.step()
 			f.restart()
-			f.r.Store = m
 			for range 4 {
 				c = attemptClaim(t, f, c)
 			}

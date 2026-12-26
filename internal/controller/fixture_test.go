@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -178,6 +179,7 @@ type reconcileFixture struct {
 	ctx    context.Context
 	k      client.WithWatch
 	store  *testLBStore
+	marks  map[netip.Addr][]incus.Mark
 	r      *Reconciler
 	req    ctrl.Request
 	events *events.FakeRecorder
@@ -231,7 +233,28 @@ func (f *reconcileFixture) steps(count int) {
 		}
 	}
 }
-func (f *reconcileFixture) restart() { r := *f.r; f.r = &r }
+
+// The fake API and LB objects belong to the servers. A new leader gets
+// fresh clients and no failed writes, event history, metrics or callbacks.
+func (f *reconcileFixture) restart() {
+	old := f.r
+	api := &struct{ client.WithWatch }{f.k}
+	f.store = &testLBStore{lbs: f.store.lbs, created: f.store.created}
+	var peer LBStore = f.store
+	if f.marks != nil {
+		peer = &claimStore{testLBStore: f.store, marks: f.marks}
+	}
+	f.events = events.NewFakeRecorder(256)
+	f.r = &Reconciler{
+		Client: api, Reader: api, Recorder: f.events, Store: peer,
+		Endpoint: old.Endpoint, Project: old.Project, Network: old.Network,
+		DeploymentUID: old.DeploymentUID, WatchNamespaces: slices.Clone(old.WatchNamespaces),
+		Allowed: slices.Clone(old.Allowed), Selector: maps.Clone(old.Selector), DriftInterval: old.DriftInterval,
+	}
+	if old.metrics != nil {
+		f.r.metrics = new(controllerMetrics)
+	}
+}
 func (f *reconcileFixture) status(satisfied bool, ips ...netip.Addr) {
 	f.t.Helper()
 	s := f.get()

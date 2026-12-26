@@ -182,11 +182,12 @@ func TestUnboundShrinkOrdering(t *testing.T) {
 		// Only the former IPv6 reservation has lost its checkpoint.
 		delete(f.store.lbs, vipA)
 		notified := false
-		f.r.vipReleased = func(_ context.Context, _ client.ObjectKey, a netip.Addr) {
+		observeRelease := func(_ context.Context, _ client.ObjectKey, a netip.Addr) {
 			if a == vip6 {
 				notified = true
 			}
 		}
+		f.r.vipReleased = observeRelease
 		collect := func() {
 			if err := f.r.collectReservations(f.ctx); err != nil {
 				t.Fatal(err)
@@ -198,6 +199,7 @@ func TestUnboundShrinkOrdering(t *testing.T) {
 			f.steps(1)
 		}
 		f.restart()
+		f.r.vipReleased = observeRelease
 		collect()
 		f.steps(1)
 		if lb, ok := f.store.lbs[vip6]; !ok || len(lb.rules.Ports) > 0 || notified {

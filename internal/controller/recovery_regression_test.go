@@ -16,21 +16,20 @@ func (offlineInventory) Reservations(context.Context, string) ([]incus.Reservati
 }
 
 func TestInventoryFailureWithdrawsSuccess(t *testing.T) {
-	f, m := claimFixture(t)
+	f, _ := claimFixture(t)
 	f.steps(5)
 	c := makeClaim(t, f, explicit("endpoint", f.get()))
 	if c.Status.Result != "Reserved" {
 		t.Fatal(c.Status)
 	}
-	f.r.Store = offlineInventory{failedVIPRead{m}}
 	for range 2 {
+		f.r.Store = offlineInventory{failedVIPRead{f.r.Store.(*claimStore)}}
 		c = attemptClaim(t, f, c)
 		if c.Status.Result != "Unknown" || c.Status.Reason != previous {
 			t.Fatal("stale receipt", c.Status)
 		}
 		f.restart()
 	}
-	f.r.Store = m
 	c = runClaim(t, f, c, 1)
 	if c.Status.Result != "Reserved" {
 		t.Fatal(c.Status)

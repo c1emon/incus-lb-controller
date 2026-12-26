@@ -143,6 +143,8 @@ func TestStaleBindingWithdrawsReassignedPublicationWithoutDiscovery(t *testing.T
 						t.Fatal("lost the switch evidence before the old slot could be recovered")
 					}
 					f.restart()
+					f.store.subnetErr = context.DeadlineExceeded
+					f.r.Store = ownershipReadFailure{f.store, vipA}
 				}
 				f.r.Store = f.store
 			}
@@ -157,6 +159,8 @@ func TestStaleBindingWithdrawsReassignedPublicationWithoutDiscovery(t *testing.T
 				f.status(true, vipB)
 				f.r.Client = f.k
 				f.restart()
+				f.store.subnetErr = context.DeadlineExceeded
+				f.r.Store = inventoryReadFailure{f.store}
 			}
 			err := f.step()
 			if tc.inventoryFails && !errors.Is(err, context.DeadlineExceeded) || !tc.inventoryFails && err != nil {
@@ -206,8 +210,8 @@ func TestInventoryFailureWithdrawsReassignedPublication(t *testing.T) {
 		foreign := f.store.lbs[vipB]
 		foreign.uid = "new-owner"
 		f.store.lbs[vipB] = foreign
-		f.r.Store = inventoryReadFailure{f.store}
 		for range 2 {
+			f.r.Store = inventoryReadFailure{f.store}
 			if err := f.step(); !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("expected inventory error, got %v", err)
 			}
@@ -628,8 +632,8 @@ func TestIncompleteInventoryResumesAfterRestrictionsLift(t *testing.T) {
 	f.edit(func(s *corev1.Service) { s.Spec.LoadBalancerSourceRanges = []string{"198.51.100.0/24"} })
 	f.steps(2)
 	f.edit(func(s *corev1.Service) { s.Spec.LoadBalancerSourceRanges = nil })
-	f.store.deleteFailure = vipC
 	f.restart()
+	f.store.deleteFailure = vipC
 	if f.step() == nil || len(f.store.lbs[vipC].rules.Ports) != 0 || len(f.store.lbs[vipA].rules.Ports) == 0 {
 		t.Fatal("expected retirement retry while recorded VIP resumes forwarding")
 	}

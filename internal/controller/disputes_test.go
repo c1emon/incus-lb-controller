@@ -32,7 +32,6 @@ func TestUncertainAcrossLeaderChange(t *testing.T) {
 		t.Fatal("lost ambiguity")
 	}
 	f.restart()
-	f.r.Store = m
 	if e := f.k.Delete(f.ctx, f.get()); e != nil {
 		t.Fatal(e)
 	}
@@ -163,5 +162,33 @@ func TestOrphanForwardingOnReservedAddress(t *testing.T) {
 	c = runClaim(t, f, c, 2)
 	if c.Status.Result != "Invalidated" {
 		t.Fatal(c.Status)
+	}
+}
+
+func TestRestartOnlySharesServerState(t *testing.T) {
+	f, m := claimFixture(t)
+	f.steps(5)
+	c := makeClaim(t, f, explicit("endpoint", f.get()))
+	old := f.r
+	old.pendingBindings[incus.Reservation{VIP: vipB}] = "DELETE"
+	old.earlyReleases = new(sync.Map)
+	old.earlyReleases.Store(c.UID, "early")
+	old.metrics = new(controllerMetrics)
+	m.blocked = vipC
+	m.after = func() { t.Fatal("inherited callback") }
+	f.restart()
+	r, e := f.r.view(f.ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if r.Client == old.Client || r.Store == old.Store || r.metrics == old.metrics || r.earlyReleases != nil || r.unresolved(vipB) || r.unresolved(vipC) {
+		t.Fatal("inherited process-local evidence")
+	}
+	if !confirmedPublication(f.get(), vipA) || len(r.claims) != 1 {
+		t.Fatal("lost Kubernetes state")
+	}
+	snap, e := r.snapshots.ReadVIP(f.ctx, r.DeploymentUID, vipA)
+	if e != nil || snap.Index(string(c.UID)) < 0 || snap.Owner != r.serviceOwner(f.get()) {
+		t.Fatal("lost Incus state", e)
 	}
 }

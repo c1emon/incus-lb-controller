@@ -70,6 +70,7 @@ func claimFixture(t *testing.T) (*reconcileFixture, *claimStore) {
 	}
 	f.k = fake.NewClientBuilder().WithScheme(f.k.Scheme()).WithStatusSubresource(&claim{}, &core.Service{}).WithObjects(f.get(), &nodes.Items[0]).Build()
 	m := &claimStore{testLBStore: f.store, marks: map[netip.Addr][]incus.Mark{}}
+	f.marks = m.marks
 	f.r.Client = f.k
 	f.r.Reader = f.k
 	f.r.Store = m
@@ -117,6 +118,7 @@ func TestOneFamilyAndStaleMapping(t *testing.T) {
 	})
 	f.steps(5)
 	f.restart()
+	m = f.r.Store.(*claimStore)
 	f.steps(2)
 	f.status(false, vipA)
 	if len(m.lbs[vipA].rules.Ports) == 0 {

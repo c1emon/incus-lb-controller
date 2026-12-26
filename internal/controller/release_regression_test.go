@@ -56,7 +56,6 @@ func TestExitDisputeOutsideSlots(t *testing.T) {
 		}
 	}
 	f.restart()
-	f.r.Store = m
 	pass, e := f.r.view(f.ctx)
 	if e != nil {
 		t.Fatal(e)
@@ -143,7 +142,6 @@ func TestRetryDisputeReceiptBeforeFailover(t *testing.T) {
 				t.Error("did not retry lost dispute receipt", c.Status)
 			}
 			f.restart()
-			f.r.Store = m
 			c = attemptClaim(t, f, c)
 			if c.Status.Result != "Unknown" || c.Status.Reason != releasing {
 				t.Fatal("premature release", c.Status)
@@ -199,7 +197,6 @@ func TestDisputeCheckpointAfterAPIRecovery(t *testing.T) {
 				t.Fatal("lost dispute on inventory failure", c.Status)
 			}
 			f.restart()
-			f.r.Store = m
 			c = attemptClaim(t, f, c)
 			if released(c) || len(c.Finalizers) == 0 {
 				t.Fatal("confirmed unverified cleanup")
@@ -235,7 +232,7 @@ func TestServiceCheckpointAfterPatchFailure(t *testing.T) {
 	}
 	f.restart()
 	m.lbs[vipB] = old
-	f.r.Store = failedList{&uncertainDelete{claimStore: m}}
+	f.r.Store = failedList{&uncertainDelete{claimStore: f.r.Store.(*claimStore)}}
 	_ = f.step()
 	if len(m.lbs[vipB].rules.Ports) != 0 || m.lbs[vipB].uid == "" {
 		t.Fatal("missed rollback during inventory failure")

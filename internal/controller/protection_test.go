@@ -62,7 +62,7 @@ func TestProtectionHistoryOnFailover(t *testing.T) {
 				t.Errorf("outage: %v", c.Status)
 			}
 			f.restart()
-			f.r.Store = m
+			m = f.r.Store.(*claimStore)
 			if mode == "PreviouslyReserved" {
 				if e := f.k.Delete(f.ctx, f.get()); e != nil {
 					t.Fatal(e)
@@ -146,7 +146,7 @@ func TestReleaseCheckpointsAndLostResponses(t *testing.T) {
 		t.Fatal("progress", c.Status)
 	}
 	f.restart()
-	f.r.Client = f.k
+	m = f.r.Store.(*claimStore)
 	m.blocked = vipA
 	c = attemptClaim(t, f, c)
 	if c.Status.Result != "Unknown" || c.Status.Reason != "ReleaseInProgress" || len(m.marks[vipA]) != 2 {
@@ -159,6 +159,7 @@ func TestReleaseCheckpointsAndLostResponses(t *testing.T) {
 		t.Fatal("partial cleanup", c.Status)
 	}
 	f.restart()
+	m = f.r.Store.(*claimStore)
 	f.r.Client = lostClaimResponse{f.k}
 	m.after = func() { t.Fatal("repeated cleanup after durable removal") }
 	c = runClaim(t, f, c, 3)
