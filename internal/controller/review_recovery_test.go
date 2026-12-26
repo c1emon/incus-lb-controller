@@ -623,3 +623,58 @@ func TestWithdrawSuccessAfterSlowScan(t *testing.T) {
 		t.Fatal("expired fallback write deadline", c.Status)
 	}
 }
+
+func TestRepeatedMoveCannotReusePreviousClaimPublication(t *testing.T) {
+	f, m := claimFixture(t)
+	f.steps(5)
+	historical := f.get().Annotations[bindingKey]
+	x := proposal("source", f.get())
+	x.Spec.VIP = vipB.String()
+	x = makeClaim(t, f, x)
+	f.edit(func(s *core.Service) {
+		delete(s.Annotations, VIP4Annotation)
+		s.Annotations[VIP4ClaimAnnotation] = x.Name
+	})
+	f.steps(6)
+	f.status(true, vipB)
+	move := func(ip netip.Addr, rounds int) {
+		x.Generation++
+		x.Spec.VIP = ip.String()
+		if err := f.k.Update(f.ctx, x); err != nil {
+			t.Fatal(err)
+		}
+		x = runClaim(t, f, x, rounds)
+	}
+	f.edit(func(s *core.Service) {
+		delete(s.Annotations, VIP4ClaimAnnotation)
+		s.Annotations[VIP4Annotation] = vipA.String()
+		s.Spec.ExternalTrafficPolicy = core.ServiceExternalTrafficPolicyLocal
+	})
+	move(vipA, 3)
+	f.steps(4)
+	if !confirmedPublication(f.get(), vipB) || m.lbs[vipA].uid == "" || len(m.lbs[vipA].rules.Ports) > 0 {
+		t.Fatal("expected unpublished candidate A", x.Status)
+	}
+	f.edit(func(s *core.Service) {
+		s.Annotations[bindingKey] = historical
+		delete(s.Annotations, VIP4Annotation)
+		s.Annotations[VIP4ClaimAnnotation] = x.Name
+	})
+	move(vipB, 1)
+	if x.Status.CurrentVIP != vipA.String() || x.Status.CandidateVIP != vipB.String() {
+		t.Fatal("unexpected move", x.Status)
+	}
+	x.Spec.ServiceRef.UID = "next"
+	x.Generation++
+	if err := f.k.Update(f.ctx, x); err != nil {
+		t.Fatal(err)
+	}
+	f.edit(func(s *core.Service) { s.Spec.ExternalTrafficPolicy = core.ServiceExternalTrafficPolicyCluster })
+	f.restart()
+	for range 3 {
+		_ = f.step()
+		if len(m.lbs[vipA].rules.Ports) > 0 {
+			t.Fatal("old B publication authorized a new A allocation")
+		}
+	}
+}

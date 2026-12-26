@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -15,16 +16,20 @@ import (
 // Its status, reason, header and canonical per-family lines form a single
 // compatibility contract. Reject the entire message on any malformed line.
 const (
-	requestCondition     = "incus-lb.clemon.icu/IPRequestSatisfied"
-	pendingMessage       = "Requested VIPs are not all published"
-	satisfiedMessage     = "All requested VIPs are published"
-	pendingReason        = "RequestPending"
-	satisfiedReason      = "Satisfied"
-	claimSourceSeparator = " via Claim UID "
-	versionSeparator     = " at Service version "
+	requestCondition         = "incus-lb.clemon.icu/IPRequestSatisfied"
+	pendingMessage           = "Requested VIPs are not all published"
+	satisfiedMessage         = "All requested VIPs are published"
+	pendingReason            = "RequestPending"
+	satisfiedReason          = "Satisfied"
+	claimSourceSeparator     = " via Claim UID "
+	claimGenerationSeparator = " at Claim generation "
+	versionSeparator         = " at Service version "
 )
 
-type publicationSource struct{ uid, version string }
+type publicationSource struct {
+	uid, version string
+	generation   int64
+}
 
 func publicationLine(addr netip.Addr) string {
 	return fmt.Sprintf("Published %s VIP: %s", addressFamily(addr), addr)
@@ -60,9 +65,18 @@ func readPublications(s *corev1.Service) (map[corev1.IPFamily]netip.Addr, map[ne
 		if versioned && (version == "" || strings.ContainsAny(version, " \r\t")) {
 			return nil, nil
 		}
+		line, rawGeneration, hasGeneration := strings.Cut(line, claimGenerationSeparator)
 		line, uid, viaClaim := strings.Cut(line, claimSourceSeparator)
 		if viaClaim && (uid == "" || strings.ContainsAny(uid, " \r\t")) {
 			return nil, nil
+		}
+		var generation int64
+		if hasGeneration {
+			n, e := strconv.ParseInt(rawGeneration, 10, 64)
+			if !viaClaim || !versioned || e != nil || n <= 0 || strconv.FormatInt(n, 10) != rawGeneration {
+				return nil, nil
+			}
+			generation = n
 		}
 		_, raw, ok := strings.Cut(line, ": ")
 		ip, err := netip.ParseAddr(raw)
@@ -74,7 +88,7 @@ func readPublications(s *corev1.Service) (map[corev1.IPFamily]netip.Addr, map[ne
 			return nil, nil
 		}
 		result[family] = ip
-		sources[ip] = publicationSource{uid: uid, version: version}
+		sources[ip] = publicationSource{uid: uid, version: version, generation: generation}
 	}
 	return result, sources
 }
@@ -106,6 +120,9 @@ func writePublications(s *corev1.Service, order []corev1.IPFamily, records map[c
 			condition.Message += "\n" + publicationLine(addr)
 			if uid := sources[addr].uid; uid != "" {
 				condition.Message += claimSourceSeparator + uid
+				if generation := sources[addr].generation; generation > 0 {
+					condition.Message += claimGenerationSeparator + strconv.FormatInt(generation, 10)
+				}
 			}
 			if version := sources[addr].version; version != "" {
 				condition.Message += versionSeparator + version

@@ -125,6 +125,7 @@ func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result,
 			source := publicationSource{version: s.ResourceVersion}
 			if c := p.claims[s.Annotations[directKey(f)+"-claim"]]; c != nil && p.request[f] == ip {
 				source.uid = string(c.UID)
+				source.generation = c.Generation
 			}
 			sources[ip] = source
 		}

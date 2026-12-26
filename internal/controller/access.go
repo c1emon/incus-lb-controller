@@ -215,6 +215,7 @@ func (r *Reconciler) access(ctx context.Context, snap incus.Snapshot, cs claimSe
 	}
 	return nil
 }
+
 // A historical Current can now be a new, unpublished candidate at the
 // same IP. Without a matching publication it cannot inherit an exemption
 // from a transferred reservation solely because the Service UID matches.
@@ -228,9 +229,12 @@ func (r *Reconciler) permitsPrevious(s *core.Service, snap incus.Snapshot, cs cl
 		}
 		// During a contested switch the Claim itself can still prove
 		// which allocation preceded the disputed status commit.
-		previous := c.Spec.ReleasePolicy == "OnDelete" && sources[published].uid == m.UID &&
+		// The same Claim can move back and forth. Its published
+		// destination must be newer than the mark on the old VIP.
+		source := sources[published]
+		previous := c.Spec.ReleasePolicy == "OnDelete" && source.uid == m.UID &&
 			address(c.Status.CurrentVIP) == snap.VIP && c.Status.CurrentVIPGeneration == m.Generation &&
-			address(c.Status.CandidateVIP) == published && m.Generation < c.Generation
+			address(c.Status.CandidateVIP) == published && m.Generation < source.generation && source.generation <= c.Generation
 		if !previous && !matches(c.Spec.ServiceRef, s) {
 			return false
 		}
