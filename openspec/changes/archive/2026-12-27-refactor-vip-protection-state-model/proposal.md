@@ -25,6 +25,6 @@
 
 ## Impact
 
-以 [add-vip-reservation-claims](../add-vip-reservation-claims/proposal.md) 已实现、尚未归档的契约为前置基线。按前置变更、本变更的顺序同步或归档，禁止直接用旧主规格覆盖前置要求。本提案不改前置材料。
+以 [add-vip-reservation-claims](../2026-12-27-add-vip-reservation-claims/proposal.md) 已实现、尚未归档的契约为前置基线。按前置变更、本变更的顺序同步或归档，禁止直接用旧主规格覆盖前置要求。本提案不改前置材料。
 
 涉及 API 类型、CRD、准入、消费者示例、Binding、控制器和 Incus 写入结果分类。External NAT 须协调创建协议和发布顺序，本仓库不改其实现。保留单 worker、Leader Election、现有队列、空 LB 占址、双栈轮转和无 TTL。无新增服务、CRD 种类或状态机框架。设计校验不代表代码完成或 M3 联验通过。

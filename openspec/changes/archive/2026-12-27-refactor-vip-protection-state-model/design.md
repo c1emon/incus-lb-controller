@@ -2,7 +2,7 @@
 
 ## Context
 
-基线为 `f551ac6` 与 [前置设计](../add-vip-reservation-claims/design.md)。[history 和 unknown](../../../internal/controller/claim_status.go) 结合公开回执、代次与 ManagedFields 推断历史，[observeIntent](../../../internal/controller/claim_watch.go) 在内存中保存提前释放证据。[commit](../../../internal/controller/vip_disputes.go) 在 Store 返回 ErrUncertain 后才尝试记录争议。[Incus Commit](../../../internal/incus/snapshot.go) 的 error 还可能来自发送前读取或成功响应后的复核。三类失败需要不同处置。
+基线为 `f551ac6` 与 [前置设计](../2026-12-27-add-vip-reservation-claims/design.md)。[history 和 unknown](../../../../internal/controller/claim_status.go) 结合公开回执、代次与 ManagedFields 推断历史，[observeIntent](../../../../internal/controller/claim_watch.go) 在内存中保存提前释放证据。[commit](../../../../internal/controller/vip_disputes.go) 在 Store 返回 ErrUncertain 后才尝试记录争议。[Incus Commit](../../../../internal/incus/snapshot.go) 的 error 还可能来自发送前读取或成功响应后的复核。三类失败需要不同处置。
 
 本文件描述目标协议，尚未部署。六项架构决策及五项评审结论均已纳入。字段名和分阶段写入为设计选择。前置变更未归档，新增的主资源写例外和孤儿回收限制在随附差异规格中显式列出。
 
@@ -22,7 +22,7 @@
 
 ### 1. D1、D2：按证据作用范围做决定
 
-保留现有 Reader、队列和 SnapshotStore 边界。把外部读取、纯判断、单步执行分开。沿用 [familyBinding](../../../internal/controller/reconcile_binding.go) 的发布轮转，避免为 Claim 建第二条发布流程。
+保留现有 Reader、队列和 SnapshotStore 边界。把外部读取、纯判断、单步执行分开。沿用 [familyBinding](../../../../internal/controller/reconcile_binding.go) 的发布轮转，避免为 Claim 建第二条发布流程。
 
 ```text
 直接读取、清单、持久记录
@@ -146,7 +146,7 @@ Service 分配、转发、换址和解绑用原 Service Binding。Claim 建立�
 
 当前 API 不假设可按客户端 ID 查询终态。迟到 POST 可能重新占址，PUT 可能恢复旧使用者或规则，DELETE 可能删到后继对象。三者对未证实终结的 Dispatching 默认均阻塞。GET 次数、固定等待时间、幂等、ETag 变化、重新选主或一次成功重试都不足以解阻。若需人工核实，报告地址、原主体、操作 ID、阶段及缺失证据。隔离旧执行者，核实服务端操作及回滚结束，复查实际归属、规则和保护后仅条件结清该常规记录，不连带解除紧急争议。无法核实继续阻塞，禁止批量清空。
 
-**停转范围。** 先核实本部署、原使用者、完整规则与具体危险。只有争议而无停转原因时不主动关闭。需要紧急停转且存在可能影响转发的未决写（含尚未核清的紧急停转）时，沿用 [reduce](../../../internal/controller/vip_forwarding.go) 和 [Incus 写入限制](../../../internal/incus/snapshot.go)，原地清空该 VIP 全部监听与后端，不改归属、保护成员、其他 VIP 或另一族。无法排除转发影响时按有风险处理。未获发送权的计划先尝试 CAS 撤销，不能因此推迟必要停转。无上述风险时仍优先精确裁剪。
+**停转范围。** 先核实本部署、原使用者、完整规则与具体危险。只有争议而无停转原因时不主动关闭。需要紧急停转且存在可能影响转发的未决写（含尚未核清的紧急停转）时，沿用 [reduce](../../../../internal/controller/vip_forwarding.go) 和 [Incus 写入限制](../../../../internal/incus/snapshot.go)，原地清空该 VIP 全部监听与后端，不改归属、保护成员、其他 VIP 或另一族。无法排除转发影响时按有风险处理。未获发送权的计划先尝试 CAS 撤销，不能因此推迟必要停转。无上述风险时仍优先精确裁剪。
 
 **事件归属。** 用停转前监听、后端和原 UID 区分误投、合法但连带停止、无法核实。若 TCP 误投而 UDP 合法，只对受影响 TCP 记录 Confirmed，UDP 保留原保护。可能受影响但证据不足的标记记 Unverified，不能降低已有 Confirmed。尽可能同 PUT 保存事件，缺标时尽可能直接报告。实际清空范围不证明全部端点失效。争议解除后重新核实来源、合法使用者、当前规则目标及待报事件，禁止直接重放旧规则。
 
