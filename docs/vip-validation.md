@@ -89,6 +89,24 @@
 
 `TestReleaseRechecksOtherSubjectsAfterWrite` 在旧主移标已落地、响应未返回时，让新主为同址失效端口执行一次结果不明的紧急停转，验证旧主无法确认释放。备用副本的续租冲突、延迟建 Lease 和写入丢响应使用本地 Kubernetes 客户端替身验证。
 
+### 跨入口回归
+
+以 `d6e442e` 为基线复现的九组故障和对应对照均用原测试重复三轮。仓库内保留了以下回归测试，可在仓库根目录独立运行。测试使用 Kubernetes 客户端和 Incus 存储替身，在读写边界同步切换执行者或注入故障。
+
+| 测试文件 | 注入位置与预期 |
+| --- | --- |
+| [emergency_checkpoint_test.go](../internal/controller/emergency_checkpoint_test.go) | 清单持续失败时通过原 UID 补记。普通申请改到范围外仍保留旧址争议。并发追加后旧响应不能解除新修订。追加已落盘但响应和回读均丢失时，仅同一任期可凭确切终结证据恢复。 |
+| [progress_gate_test.go](../internal/controller/progress_gate_test.go) | 写入标记、打开候选或延续确认期间，另一主体新增争议或准入不可核实，阻止成功回执和交接。延续确认对照组应为 Reserved，争议组应为 Unknown，两组历史均为 Confirmed。 |
+| [publication_gate_test.go](../internal/controller/publication_gate_test.go) | 发布前后 Service 点读超时和下轮点读失败时，保留能够核实的已开监听。恢复核实后、Binding 写入前转移 Claim 授权，保留旧入口并关闭失去授权的候选。 |
+| [stop_dispatch_test.go](../internal/controller/stop_dispatch_test.go) | 原使用者点读失败但清单能证明误投时仍停转。普通发送被拒后，保留刚发现的同址转发风险，在已证实危险时整址停转。 |
+| [observation_scope_test.go](../internal/controller/observation_scope_test.go) | 交换出队顺序、恢复旧快照、回退标记代次、交换命名空间读取顺序。核对整址失效、TCP 误投和合法 UDP 的各自结果。旧执行者在释放与接管后恢复时，后继监听必须保持。 |
+
+```sh
+go test -race -count=3 ./internal/controller -run 'Test(StopAppend|StopRetryFollows|ConcurrentStopAppend|ContinuationDoesNotConfirm|FirstReceiptRechecks|PublishedCandidateOnDegraded|PromotionRechecks|CandidatePointRead|BindingPromotionRechecks|PublicationRechecks|AddressLoss|StaleHoldCannot|StaleMarkDoesNotHide|KnownLegalSibling|StopUsesListed|RefusedDispatchRetains)'
+```
+
+保留候选监听要求能核实实际使用者和当前授权。未完成交接且 Claim 清单不可读时仍会暂停无法核实的候选。旧主彻底失去持久化机会时，内存中的未决证据不能跨进程恢复。上述模拟不覆盖真实 Incus 或 M3 联验。
+
 ## External NAT 仓库接入要求
 
 - External NAT 按[创建示例](vip-reservation.md)只在新建时提供 unstarted 注解，更新禁止补发。逐轮生成新请求 ID。切换和回退均先完成[在用版本清理](claims.md#旧测试协议切换与回退)。
