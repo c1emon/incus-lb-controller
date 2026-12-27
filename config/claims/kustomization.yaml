@@ -1,3 +1,3 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-resources: [crd/claim.yaml, admission.yaml, rbac.yaml]
+resources: [crd/claim.yaml, admission.yaml, services.yaml, rbac.yaml]

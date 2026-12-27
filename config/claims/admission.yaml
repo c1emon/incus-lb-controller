@@ -30,7 +30,23 @@ spec:
       expression: "''"
     - name: nat
       expression: "false"
+    - name: key
+      expression: "'incus-lb.clemon.icu/unstarted'"
+    - name: prior
+      expression: "oldObject != null && has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}"
+    - name: current
+      expression: "object != null && has(object.metadata.annotations) ? object.metadata.annotations : {}"
   validations:
+    - expression: >-
+        request.operation == 'DELETE' ||
+        (request.operation == 'CREATE' ?
+          (object.spec.releasePolicy == 'Explicit' ?
+            variables.current[?variables.key] == optional.of('v1') :
+            !(variables.key in variables.current)) :
+          (variables.lb && oldObject.spec.releasePolicy == 'Explicit' ?
+            variables.prior[?variables.key] == optional.of('v1') && !(variables.key in variables.current) :
+            variables.prior[?variables.key] == variables.current[?variables.key]))
+      message: Initial evidence is required only on Explicit creation and may only be consumed by the controller
     - expression: >-
         request.operation != "DELETE" || request.options == null ||
         ((!has(request.options.propagationPolicy) || request.options.propagationPolicy == "Background") &&
@@ -38,13 +54,32 @@ spec:
       message: Use background deletion to preserve the Claim finalizer protocol
     - expression: >-
         variables.lb ?
-          request.operation == 'UPDATE' && oldObject.spec.releasePolicy == 'OnDelete' &&
+          request.operation == 'UPDATE' &&
           object.spec == oldObject.spec &&
           object.metadata.?labels == oldObject.metadata.?labels &&
-          object.metadata.?annotations == oldObject.metadata.?annotations &&
           object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences &&
+          (oldObject.spec.releasePolicy == 'Explicit' ?
+          variables.before == variables.after &&
+          variables.current.size() + 1 == variables.prior.size() &&
+          variables.current.all(k, k in variables.prior && variables.prior[k] == variables.current[k]) &&
+          oldObject.status.observedGeneration == oldObject.metadata.generation &&
+          oldObject.status.requestID == oldObject.spec.requestID &&
+          oldObject.status.protection.version == 'v1' &&
+          oldObject.status.protection.claimUID == oldObject.metadata.uid &&
+          oldObject.status.protection.vip == oldObject.spec.vip &&
+          oldObject.status.protection.history == 'Unconfirmed' &&
+          !has(oldObject.status.protection.effective) && !has(oldObject.status.protection.previous) &&
+          (!has(oldObject.status.pendingOperations) || size(oldObject.status.pendingOperations) == 0) &&
+          (oldObject.spec.intent == 'Reserve' ?
+            oldObject.status.protection.requestID == oldObject.spec.requestID &&
+            oldObject.status.protection.generation == oldObject.metadata.generation &&
+            !has(oldObject.status.release) :
+            oldObject.status.release.requestID == oldObject.spec.requestID &&
+            oldObject.status.release.generation == oldObject.metadata.generation &&
+            oldObject.status.release.phase == 'Started') :
+          object.metadata.?annotations == oldObject.metadata.?annotations &&
           ((size(variables.before) == 0 && size(variables.after) == 1 && variables.after[0].matches('^incus-lb[.]clemon[.]icu/cleanup-[a-z0-9-]+$')) ||
-           (size(variables.after) == 0 && size(variables.before) == 1 && variables.before[0].startsWith('incus-lb.clemon.icu/cleanup-') && has(oldObject.metadata.deletionTimestamp))) :
+           (size(variables.after) == 0 && size(variables.before) == 1 && variables.before[0].startsWith('incus-lb.clemon.icu/cleanup-') && has(oldObject.metadata.deletionTimestamp)))) :
         variables.external ?
           has(variables.owner.spec.requester) && variables.owner.spec.requester == variables.user &&
           variables.owner.metadata.name.startsWith(variables.prefix) &&

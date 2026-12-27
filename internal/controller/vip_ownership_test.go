@@ -134,7 +134,7 @@ func TestMissingClaimDeploymentCannotBeReadopted(t *testing.T) {
 	for range 3 {
 		c = attemptClaim(t, f, c)
 	}
-	if len(c.Finalizers) > 0 || c.Status != old || m.lbs[vipA].deploymentUID == "replacement" {
+	if len(c.Finalizers) > 0 || !c.Status.Equal(old) || m.lbs[vipA].deploymentUID == "replacement" {
 		t.Fatal("readopted damaged claim", c.Status)
 	}
 }

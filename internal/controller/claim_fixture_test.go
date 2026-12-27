@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"net/netip"
-	"sync"
 	"testing"
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
@@ -55,6 +54,7 @@ func makeClaim(t *testing.T, f *reconcileFixture, c *claim) *claim {
 func explicit(name string, s *corev1.Service) *claim {
 	c := proposal(name, s)
 	c.Spec.ReleasePolicy = lbapi.ReleasePolicyExplicit
+	c.Annotations = map[string]string{lbapi.UnstartedAnnotation: "v1"}
 	c.Spec.Requester = "consumer"
 	c.Spec.Intent = lbapi.IntentReserve
 	c.Spec.RequestID = "one"
@@ -142,8 +142,6 @@ func TestRestartOnlySharesServerState(t *testing.T) {
 	c := makeClaim(t, f, explicit("endpoint", f.get()))
 	old := f.r
 	old.pendingBindings[incus.Reservation{VIP: vipB}] = "DELETE"
-	old.earlyReleases = new(sync.Map)
-	old.earlyReleases.Store(c.UID, "early")
 	old.metrics = new(controllerMetrics)
 	m.blocked = vipC
 	m.after = func() { t.Fatal("inherited callback") }
@@ -152,7 +150,7 @@ func TestRestartOnlySharesServerState(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if r.Client == old.Client || r.Store == old.Store || r.metrics == old.metrics || r.earlyReleases != nil || r.unresolved(vipB) || r.unresolved(vipC) {
+	if r.Client == old.Client || r.Store == old.Store || r.metrics == old.metrics || r.unresolved(vipB) || r.unresolved(vipC) {
 		t.Fatal("inherited process-local evidence")
 	}
 	if !confirmedPublication(f.get(), vipA) || len(r.claims) != 1 {

@@ -27,7 +27,7 @@
 | 显式 Release 期间切主，另一地址族残留相同 UID | 不改动异址对象，残留清除前不确认 Released。TestExplicitReleaseRequiresNoOtherMarkedAddress |
 | 首次 Reserve 单址和清单连续读取失败，或已确认后 Service 列表不可读 | 首次请求恢复后重新核实。已确认的请求按原使用者单独核实监听，保留合法规则并停止错误 NodePort。TestFirstReserveRetriesAfterPointAndInventoryFailure、TestServiceListFailureAfterClaimView |
 | 异族残留标记、误删被拒绝的首次请求、同族来源错误 | 不恢复或回收异族记录。无生效证据的已拒绝申请不参与竞争。错误信息指向对应注解。TestCrossFamilyMarkBlocksRecoveryAndDeletion、TestDeletingRejectedReserveDoesNotCompete、TestSourceErrorNamesActualAnnotation |
-| 首次确认前 Release，清单超时或监听落后于直接读取 | 同一进程保留已观察到的意图转换并重试。仅有历史不明回执不能确认释放。TestObservedCancellationBeforeFirstReconcile、TestCancellationWatchBehindDirectRead、TestLostReleaseHistoryRemainsUnknown |
+| 首次确认前 Release，清单超时或监听落后于直接读取 | 新主根据初始凭据和持久进度恢复。仅有历史不明回执不能确认释放。TestObservedCancellationBeforeFirstReconcile、TestCancellationWatchBehindDirectRead、TestLostReleaseHistoryRemainsUnknown |
 | 普通 Claim 换址后丢失状态，旧址仍有原 UID 或新归属无法核实 | HTTP 替身验证异属清单冲突。调谐测试验证保留 Finalizer，原 UID 清理且归属可核实后继续删除。TestClaimInventoryDetectsForeignMark、TestOrdinaryCleanupRetainsFinalizerForForeignMarkAfterStatusLoss、TestCleanupRequiresVerifiedForeignSnapshot、TestOrdinaryCleanupAfterForeignSuccession |
 | 同一 Claim 往返换址、恢复旧绑定再转交 | 仅为核实过的候选记录 Claim UID 与代次。恢复 Current 不推断原授权，早于本轮保留的发布记录不能授权新候选。TestRepeatedMoveCannotReusePreviousClaimPublication、TestTransferWhileSwitchAwaitingCheckpoint、TestRestoringCurrentDoesNotInventClaimSource |
 | 换回待退役地址、解绑失败和换址中转交 | 原地保留最新目标，清理未完成前不取得第三址，争议期间维持已核实的旧入口。TestReturnToRetiringAddressReusesObject、TestTransferUnpublishedCandidate、TestTransferWhileSwitchAwaitingCheckpoint |
@@ -64,6 +64,7 @@
 
 ## External NAT 仓库接入要求
 
+- External NAT 按[创建示例](vip-reservation.md)只在新建时提供 unstarted 注解，更新禁止补发。逐轮生成新请求 ID。切换和回退均先完成[在用版本清理](claims.md#旧测试协议切换与回退)。
 - 替换旧 VIPReservation 的类型、清单、监听、读取、创建和状态判据。配置负责方范围、允许的类、账号、前缀和消费者 Finalizer，使用[预检](../examples/consumer/preflight.go)。按规范化 VIP、协议、十进制端口组成的 `VIP/协议/端口` 计算 SHA-256，取前 28 字节小写十六进制，加 `ext-nat-`。同端点跨网关、命名空间和申请聚合责任。
 - 按原 Service UID、类名、完整端点、Claim UID、Reserve 请求 ID、当前代次核对 Reserved，进入删除后不再新增映射。Unknown 暂停新建与重建。Invalidated 撤销依赖映射，核实后用新 ID。不得把同名后继对象当成原确认。
 - 网关故障期间保留责任，核清全部网关、旧映射、状态和未决操作后，使用新 ID 请求不可撤销的 Release。重试沿用本轮 ID。匹配 Released 才先移除 Finalizer，再按 UID 及最新资源版本删除。恢复扫描包括已去掉 Finalizer 的待删对象。去掉旧删除确认注解、上一代回执特例。

@@ -38,7 +38,7 @@ func TestClaimStatusJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got lbapi.VIPReservationClaim
-	if err := json.Unmarshal(data, &got); err != nil || got.Status != c.Status {
+	if err := json.Unmarshal(data, &got); err != nil || !got.Status.Equal(c.Status) {
 		t.Fatalf("status round trip: %+v, %v", got.Status, err)
 	}
 }
@@ -75,5 +75,33 @@ func TestClaimDeepCopyIsolation(t *testing.T) {
 	copy.Items[0].Spec.ServiceRef.Name = "changed"
 	if remaining != 1 || list.Items[0].Labels["key"] != "original" || list.Items[0].Spec.ServiceRef.Name != "original" {
 		t.Fatal("list copy shares mutable state with original")
+	}
+}
+
+func TestProgressCopyAndRoundTrip(t *testing.T) {
+	now := metav1.Now().Rfc3339Copy()
+	c := lbapi.VIPReservationClaim{Status: lbapi.VIPReservationClaimStatus{
+		Protection:        &lbapi.Protection{Version: lbapi.ProtectionVersion, Previous: &lbapi.Marker{Generation: 1}},
+		Release:           &lbapi.ReleaseProgress{Original: &lbapi.Marker{Generation: 2}},
+		PendingOperations: map[string]lbapi.Pending{"192.0.2.1": {Operation: &lbapi.Operation{ID: "op", Marks: []lbapi.Marker{{Generation: 2}}, Listeners: []string{"tcp/80"}}, EmergencyStop: &lbapi.EmergencyStop{First: now, Last: now, Revision: "one"}}},
+	}}
+	data, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got lbapi.VIPReservationClaim
+	if err = json.Unmarshal(data, &got); err != nil || !got.Status.Equal(c.Status) {
+		t.Fatal(err, got.Status)
+	}
+	copy := c.DeepCopy()
+	copy.Status.Protection.Previous.Generation++
+	copy.Status.Release.Original.Generation++
+	p := copy.Status.PendingOperations["192.0.2.1"]
+	p.Operation.Marks[0].Generation++
+	p.Operation.Listeners[0] = "udp/80"
+	p.EmergencyStop.Revision = "two"
+	delete(copy.Status.PendingOperations, "192.0.2.1")
+	if !got.Status.Equal(c.Status) {
+		t.Fatal("shared progress")
 	}
 }

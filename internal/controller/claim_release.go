@@ -15,14 +15,8 @@ func (r *reconcileView) release(ctx context.Context, c *claim) error {
 	st := c.Status
 	ip := address(c.Spec.VIP)
 	done := sameRound(c) && st.Result == lbapi.ResultReleased
-	if st.Result == "" || st.Reason == lbapi.ReasonReleaseHistoryUnknown {
-		observed, err := r.observedCancellation(ctx, c)
-		if err != nil {
-			return err
-		}
-		if !observed {
-			return r.report(ctx, c, st, lbapi.ResultUnknown, lbapi.ReasonReleaseHistoryUnknown, "cannot establish previous release progress")
-		}
+	if !r.identified(c) {
+		return r.missingProgress(ctx, c)
 	}
 	if released(c) {
 		return nil
@@ -54,45 +48,13 @@ func (r *reconcileView) release(ctx context.Context, c *claim) error {
 	if len(locations) != 0 {
 		return r.unknown(ctx, c, errors.New("Claim mark remains in the VIP inventory"))
 	}
-	if e = r.report(ctx, c, receipt{}, lbapi.ResultReleased, lbapi.ReasonReleaseComplete, "protection removed"); e != nil {
+	if e = r.report(ctx, c, receipt{Protection: st.Protection, Release: st.Release}, lbapi.ResultReleased, lbapi.ReasonReleaseComplete, "protection removed"); e != nil {
 		return e
 	}
 	if r.notify != nil {
 		r.notify(ctx, []string{ip.String()}, client.ObjectKey{})
 	}
 	return nil
-}
-
-func (r *reconcileView) observedCancellation(ctx context.Context, c *claim) (bool, error) {
-	if r.earlyReleases == nil {
-		return false, nil
-	}
-	id, ok := r.earlyReleases.Load(c.UID)
-	if !ok || id != c.Spec.RequestID {
-		// The watch may still deliver the transition after this read.
-		return false, nil
-	}
-	verified := !r.unresolved(address(c.Spec.VIP))
-	if c.Status.Result == "" {
-		for _, field := range c.ManagedFields {
-			if field.Subresource == "status" {
-				verified = false
-			}
-		}
-	} else if !sameRound(c) {
-		verified = false
-	}
-	if verified {
-		locations, err := r.locations(ctx, c)
-		if err != nil {
-			return false, err
-		}
-		if len(locations) == 0 {
-			return true, nil
-		}
-	}
-	r.earlyReleases.CompareAndDelete(c.UID, id)
-	return false, nil
 }
 
 // A superseded address can still carry an earlier effective generation.

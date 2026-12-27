@@ -54,7 +54,10 @@ func (r *reconcileView) report(ctx context.Context, c *claim, st receipt, result
 }
 
 func (r *reconcileView) persistStatus(ctx context.Context, c *claim, st receipt) error {
-	if st == c.Status {
+	if st.Protection != nil && st.Protection.Version != lbapi.ProtectionVersion {
+		return errors.New("unsupported Claim protection protocol")
+	}
+	if st.Equal(c.Status) {
 		return nil
 	}
 	if e := r.fresh(ctx, c); e != nil {
@@ -64,7 +67,7 @@ func (r *reconcileView) persistStatus(ctx context.Context, c *claim, st receipt)
 	next.Status = st
 	if e := r.Client.Status().Update(ctx, next); e != nil {
 		var got claim
-		if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(c), &got); err != nil || got.UID != c.UID || got.Generation != c.Generation || got.Status != st {
+		if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(c), &got); err != nil || got.UID != c.UID || got.Generation != c.Generation || !got.Status.Equal(st) {
 			return e
 		}
 	}
@@ -132,7 +135,7 @@ func (r *reconcileView) unknown(ctx context.Context, c *claim, e error) error {
 	if c.Status.Result == "" {
 		locations, err := r.locations(ctx, c)
 		if err != nil && !errors.Is(err, incus.ErrConflict) && c.Spec.Intent == lbapi.IntentReserve &&
-			c.Status == (receipt{}) && reason == lbapi.ReasonReserveUnverified && !r.unresolved(address(c.Spec.VIP)) {
+			c.Status.Equal(receipt{}) && reason == lbapi.ReasonReserveUnverified && !r.unresolved(address(c.Spec.VIP)) {
 			// Preserve the first-read evidence until we can rule out a lost receipt.
 			return errors.Join(e, err)
 		}

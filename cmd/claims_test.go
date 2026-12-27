@@ -5,10 +5,12 @@ import (
 	"net/netip"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
+	"github.com/c1emon/incus-lb-controller/examples/consumer"
 	"github.com/c1emon/incus-lb-controller/internal/controller"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	admission "k8s.io/api/admissionregistration/v1"
@@ -60,6 +62,9 @@ func TestClaimAdmission(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	withKey := ordinary.DeepCopy()
+	withKey.Annotations = map[string]string{lbapi.UnstartedAnnotation: "v1"}
+	deny(admin.Create(ctx, withKey, client.DryRunAll))
 	must(admin.Create(ctx, ordinary))
 	if ordinary.UID == "" || ordinary.Generation != 1 || ordinary.Spec.RequireAllocated || ordinary.Spec.ReleasePolicy != lbapi.ReleasePolicyOnDelete {
 		t.Fatal("defaults")
@@ -103,7 +108,7 @@ func TestClaimAdmission(t *testing.T) {
 		return as(cc)
 	}
 	nat, other := external(natUser), external(otherUser)
-	c := &lbapi.VIPReservationClaim{ObjectMeta: metav1.ObjectMeta{Name: "ext-nat-test", Finalizers: []string{"external-nat.clemon.icu/protection"}}, Spec: lbapi.VIPReservationClaimSpec{VIP: "192.0.2.1", ServiceRef: ref, LoadBalancerClass: lbapi.LoadBalancerClass, Requester: natUser, RequireAllocated: true, Protocol: lbapi.ProtocolTCP, ServicePort: 443, ReleasePolicy: lbapi.ReleasePolicyExplicit, Intent: lbapi.IntentReserve, RequestID: "a"}}
+	c := &lbapi.VIPReservationClaim{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{lbapi.UnstartedAnnotation: "v1"}, Name: "ext-nat-test", Finalizers: []string{"external-nat.clemon.icu/protection"}}, Spec: lbapi.VIPReservationClaimSpec{VIP: "192.0.2.1", ServiceRef: ref, LoadBalancerClass: lbapi.LoadBalancerClass, Requester: natUser, RequireAllocated: true, Protocol: lbapi.ProtocolTCP, ServicePort: 443, ReleasePolicy: lbapi.ReleasePolicyExplicit, Intent: lbapi.IntentReserve, RequestID: "a"}}
 	second := c.DeepCopy()
 	second.Name = "ext-example-test"
 	second.Spec.Requester = otherUser
@@ -121,6 +126,56 @@ func TestClaimAdmission(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	must(other.Create(ctx, second))
+	t.Run("External NAT example", func(t *testing.T) {
+		doc, e := os.ReadFile("../docs/vip-reservation.md")
+		must(e)
+		for _, block := range strings.Split(string(doc), "```yaml\n")[1:] {
+			body, _, ok := strings.Cut(block, "```")
+			if !ok || !strings.Contains(body, "releasePolicy: Explicit") {
+				continue
+			}
+			var example lbapi.VIPReservationClaim
+			must(yaml.UnmarshalStrict([]byte(body), &example))
+			owners := []consumer.Deployment{{Class: lbapi.LoadBalancerClass, CIDRs: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}, Namespaces: []string{"git"}}}
+			must(consumer.CreateClaim(owners, &example, func(c *lbapi.VIPReservationClaim) error { return nat.Create(ctx, c, client.DryRunAll) }))
+			return
+		}
+		t.Fatal("missing Explicit example")
+	})
+	t.Run("initial proof", func(t *testing.T) {
+		for _, value := range []string{"", "wrong"} {
+			copy := c.DeepCopy()
+			copy.ObjectMeta = metav1.ObjectMeta{Name: "ext-nat-invalid", Finalizers: c.Finalizers}
+			if value != "" {
+				copy.Annotations = map[string]string{lbapi.UnstartedAnnotation: value}
+			}
+			deny(nat.Create(ctx, copy, client.DryRunAll))
+		}
+		remove := func(extra bool) error {
+			next := c.DeepCopy()
+			delete(next.Annotations, lbapi.UnstartedAnnotation)
+			if extra {
+				next.Labels = map[string]string{"other": "changed"}
+			}
+			return lb.Patch(ctx, next, client.MergeFromWithOptions(c, client.MergeFromWithOptimisticLock{}))
+		}
+		deny(remove(false))
+		copy := c.DeepCopy()
+		copy.Annotations[lbapi.UnstartedAnnotation] = "v2"
+		deny(nat.Update(ctx, copy))
+		copy.Annotations = nil
+		deny(nat.Update(ctx, copy))
+		c.Status = lbapi.VIPReservationClaimStatus{ObservedGeneration: c.Generation, RequestID: c.Spec.RequestID, Result: "Pending", LastTransitionTime: metav1.Now(),
+			Protection: &lbapi.Protection{Version: "v1", DeploymentUID: "first", ClaimUID: string(c.UID), Generation: c.Generation, RequestID: c.Spec.RequestID, VIP: c.Spec.VIP, History: "Unconfirmed"}}
+		must(lb.Status().Update(ctx, c))
+		deny(remove(true))
+		must(remove(false))
+		must(nat.Get(ctx, client.ObjectKeyFromObject(c), c))
+		copy = c.DeepCopy()
+		copy.Annotations = map[string]string{lbapi.UnstartedAnnotation: "v1"}
+		deny(nat.Update(ctx, copy))
+		deny(lb.Patch(ctx, copy, client.MergeFrom(c)))
+	})
 	deny(other.Delete(ctx, c))
 	deny(nat.Delete(ctx, second))
 	deny(other.Update(ctx, c.DeepCopy()))
@@ -134,7 +189,7 @@ func TestClaimAdmission(t *testing.T) {
 		func(a *lbapi.VIPReservationClaim) { a.Spec.ServiceRef.UID = "" },
 	} {
 		a := c.DeepCopy()
-		a.ObjectMeta = metav1.ObjectMeta{Name: "ext-nat-new", Finalizers: a.Finalizers}
+		a.ObjectMeta = metav1.ObjectMeta{Name: "ext-nat-new", Annotations: map[string]string{lbapi.UnstartedAnnotation: "v1"}, Finalizers: a.Finalizers}
 		change(a)
 		deny(nat.Create(ctx, a))
 	}
@@ -246,7 +301,7 @@ func verifyConsumerDeletion(t *testing.T, lb, consumer client.Client, c *lbapi.V
 		}
 	}
 	store := admissionLB{objects: map[netip.Addr]incus.Snapshot{}}
-	c = &lbapi.VIPReservationClaim{ObjectMeta: metav1.ObjectMeta{Name: "ext-example-normal", Finalizers: c.Finalizers}, Spec: c.Spec}
+	c = &lbapi.VIPReservationClaim{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{lbapi.UnstartedAnnotation: "v1"}, Name: "ext-example-normal", Finalizers: c.Finalizers}, Spec: c.Spec}
 	c.Spec.VIP = "192.0.2.50"
 	c.Spec.Intent = lbapi.IntentReserve
 	c.Spec.RequestID = "normal"
@@ -294,7 +349,7 @@ func verifyConsumerDeletion(t *testing.T, lb, consumer client.Client, c *lbapi.V
 		t.Fatalf("stale resourceVersion accepted: %v", e)
 	}
 	must(consumer.Delete(ctx, pending, client.Preconditions{UID: &uid, ResourceVersion: &pending.ResourceVersion}))
-	replacement := &lbapi.VIPReservationClaim{ObjectMeta: metav1.ObjectMeta{Name: c.Name, Finalizers: original.Finalizers}, Spec: original.Spec}
+	replacement := &lbapi.VIPReservationClaim{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{lbapi.UnstartedAnnotation: "v1"}, Name: c.Name, Finalizers: original.Finalizers}, Spec: original.Spec}
 	replacement.Spec.Intent = lbapi.IntentReserve
 	replacement.Spec.RequestID = "next"
 	must(consumer.Create(ctx, replacement))

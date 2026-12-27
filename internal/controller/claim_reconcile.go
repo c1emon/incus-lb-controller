@@ -33,5 +33,13 @@ func (r *reconcileView) reconcileClaim(ctx context.Context, key client.ObjectKey
 		c.Finalizers = []string{r.marker()}
 		return ctrl.Result{RequeueAfter: time.Millisecond}, r.Client.Patch(ctx, &c, client.MergeFromWithOptions(old, client.MergeFromWithOptimisticLock{}))
 	}
+	if c.Spec.ReleasePolicy == lbapi.ReleasePolicyExplicit {
+		if _, ok := c.Annotations[lbapi.UnstartedAnnotation]; ok {
+			return ctrl.Result{}, r.initializeExplicit(ctx, &c)
+		}
+		if !r.identified(&c) {
+			return ctrl.Result{}, r.missingProgress(ctx, &c)
+		}
+	}
 	return ctrl.Result{RequeueAfter: time.Minute}, r.reserve(ctx, &c)
 }

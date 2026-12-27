@@ -14,6 +14,8 @@ import (
 )
 
 type binding struct {
+	Version                    string                             `json:"version"`
+	PendingOperations          map[string]lbapi.Pending           `json:"pendingOperations,omitempty"`
 	UnresolvedWrites           map[netip.Addr]string              `json:"unresolvedWrites,omitempty"`
 	UID                        string                             `json:"uid"`
 	Endpoint                   string                             `json:"endpoint"`
@@ -81,7 +83,7 @@ func (r *Reconciler) allowedAddress(addr netip.Addr) bool {
 }
 
 func (r *Reconciler) newBinding(s *corev1.Service) *binding {
-	return &binding{RequireReservationIdentity: true, UID: string(s.UID), Endpoint: r.Endpoint, Project: r.Project, Network: r.Network, Families: make(map[corev1.IPFamily]*familyBinding)}
+	return &binding{Version: lbapi.ProtectionVersion, RequireReservationIdentity: true, UID: string(s.UID), Endpoint: r.Endpoint, Project: r.Project, Network: r.Network, Families: make(map[corev1.IPFamily]*familyBinding)}
 }
 
 func (r *Reconciler) loadBinding(s *corev1.Service) (*binding, error) {
@@ -93,7 +95,7 @@ func (r *Reconciler) loadBinding(s *corev1.Service) (*binding, error) {
 	b := new(binding)
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	if !marked || !finalized || !json.Valid([]byte(raw)) || decoder.Decode(b) != nil ||
+	if !marked || !finalized || !json.Valid([]byte(raw)) || decoder.Decode(b) != nil || b.Version != lbapi.ProtectionVersion ||
 		strings.TrimSuffix(b.Endpoint, "/") != strings.TrimSuffix(r.Endpoint, "/") ||
 		b.Project != r.Project || b.Network != r.Network || b.UID != string(s.UID) || b.UID == "" || len(b.Families) == 0 {
 		return nil, errors.New("incomplete binding or deployment target mismatch")

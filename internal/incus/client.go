@@ -453,3 +453,20 @@ func (c *Client) Reservations(ctx context.Context, deploymentUID string) ([]Rese
 	}
 	return result, nil
 }
+
+// CheckCutover inspects the entire shared network including objects whose
+// deployment identity changed. Never filter by current deployment here.
+func (c *Client) CheckCutover(ctx context.Context) error {
+	objects, err := c.listLoadBalancers(ctx)
+	if err != nil {
+		return err
+	}
+	for _, obj := range objects {
+		for _, key := range []string{deploymentKey, uidKey, namespaceKey, nameKey, familyKey, claimsKey} {
+			if _, ok := obj.Config[key]; ok {
+				return fmt.Errorf("controller evidence remains at %s (%s)", obj.ListenAddress, key)
+			}
+		}
+	}
+	return nil
+}

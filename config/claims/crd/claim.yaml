@@ -64,3 +64,74 @@ spec:
                 currentVIPGeneration: {type: integer, format: int64, minimum: 1}
                 candidateVIP: {type: string}
                 retiringVIP: {type: string}
+                protection:
+                  type: object
+                  required: [version, deploymentUID, claimUID, generation, history, vip]
+                  properties:
+                    version: {type: string, enum: [v1]}
+                    deploymentUID: &identity {type: string, minLength: 1}
+                    claimUID: *identity
+                    generation: &generation {type: integer, format: int64, minimum: 1}
+                    requestID: *identity
+                    history: {type: string, enum: [Unconfirmed, Confirmed, Invalidated, Unknown]}
+                    vip: *identity
+                    effective: *generation
+                    previous: &marker
+                      type: object
+                      required: [uid, generation]
+                      properties:
+                        uid: *identity
+                        requestID: *identity
+                        generation: *generation
+                release:
+                  type: object
+                  required: [requestID, generation, checkpoint, phase]
+                  properties:
+                    requestID: *identity
+                    generation: *generation
+                    checkpoint: *generation
+                    phase: {type: string, enum: [Checking, Started, Complete, Unknown]}
+                    original: *marker
+                pendingOperations:
+                  type: object
+                  additionalProperties:
+                    type: object
+                    required: [subject, uid, deploymentUID, endpoint, project, network, vip, family]
+                    anyOf:
+                      - required: [operation]
+                      - required: [emergencyStop]
+                    properties:
+                      subject: {type: string, enum: [Claim, Service]}
+                      uid: *identity
+                      deploymentUID: *identity
+                      endpoint: *identity
+                      project: *identity
+                      network: *identity
+                      vip: *identity
+                      family: {type: string, enum: [IPv4, IPv6]}
+                      operation:
+                        type: object
+                        required: [id, phase, action, method, sourceVersion, postcondition]
+                        properties:
+                          id: *identity
+                          phase: {type: string, enum: [Prepared, Dispatching, Settled]}
+                          outcome: {type: string, enum: [Succeeded, Rejected, Unsent]}
+                          method: {type: string, enum: [POST, PUT, DELETE]}
+                          action: *identity
+                          generation: *generation
+                          requestID: *identity
+                          sourceVersion: *identity
+                          originalOwner: *identity
+                          targetOwner: *identity
+                          marks: {type: array, items: *marker}
+                          listeners: {type: array, items: *identity}
+                          postcondition: *identity
+                      emergencyStop:
+                        type: object
+                        required: [batch, revision, first, last, prior]
+                        properties:
+                          batch: *identity
+                          revision: *identity
+                          first: {type: string, format: date-time}
+                          last: {type: string, format: date-time}
+                          prior: {type: boolean}

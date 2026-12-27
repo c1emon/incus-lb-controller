@@ -37,15 +37,17 @@ func init() {
 func main() {
 	path := flag.String("config", "/etc/incus-lb-controller/config.yaml", "deployment configuration file")
 	metricsAddress := flag.String("metrics-bind-address", defaultMetricsAddress, "metrics listener address (0 to disable)")
+	check := flag.Bool("check-cutover", false, "read-only shared protocol cutover check, do not start controller")
+	settled := flag.Bool("writers-settled", false, "operator verified all prior writes and rollbacks ended")
 	flag.Parse()
 	ctrl.SetLogger(logr.FromSlogHandler(slog.NewJSONHandler(os.Stderr, nil)))
-	if err := run(ctrl.SetupSignalHandler(), *path, os.Getenv("POD_NAMESPACE"), *metricsAddress); err != nil {
+	if err := run(ctrl.SetupSignalHandler(), *path, os.Getenv("POD_NAMESPACE"), *metricsAddress, *check, *settled); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, path, podNamespace, metricsAddress string) error {
+func run(ctx context.Context, path, podNamespace, metricsAddress string, check, settled bool) error {
 	c, allowed, transport, err := config.Load(path, config.TLSDirectory)
 	if err != nil {
 		return err
@@ -86,6 +88,20 @@ func run(ctx context.Context, path, podNamespace, metricsAddress string) error {
 		Store:           store,
 	}
 
+	if check {
+		return r.CheckCutover(ctx, settled, store.CheckCutover)
+	}
+	if settled {
+		return errors.New("--writers-settled requires --check-cutover")
+	}
+	guard, err := newPolicyGuard(r.Reader, r.Client, podNamespace)
+	if err != nil {
+		return err
+	}
+	r.CheckAdmission = guard.check
+	if err := guard.check(ctx); err != nil {
+		ctrl.Log.Error(err, "Service admission unverified, only emergency stops permitted")
+	}
 	if err := r.RegisterMetrics(metrics.Registry); err != nil {
 		return err
 	}

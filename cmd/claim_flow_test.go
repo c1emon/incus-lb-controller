@@ -149,7 +149,7 @@ func TestLocalProtectionFlow(t *testing.T) {
 	await("A allocated", func() bool { return live(a) })
 	var protections []*lbapi.VIPReservationClaim
 	for i, p := range []string{lbapi.ProtocolTCP, lbapi.ProtocolUDP} {
-		c := &lbapi.VIPReservationClaim{ObjectMeta: meta.ObjectMeta{Name: fmt.Sprintf("ext-nat-flow-%d", i), Finalizers: []string{"external-nat.clemon.icu/protection"}}, Spec: lbapi.VIPReservationClaimSpec{VIP: vip.String(), Protocol: p, ServicePort: 443, Requester: requester, LoadBalancerClass: lbapi.LoadBalancerClass, ServiceRef: &lbapi.ServiceReference{Namespace: ns, Name: "web", UID: a.UID}, RequireAllocated: true, ReleasePolicy: lbapi.ReleasePolicyExplicit, Intent: lbapi.IntentReserve, RequestID: "one"}}
+		c := &lbapi.VIPReservationClaim{ObjectMeta: meta.ObjectMeta{Annotations: map[string]string{lbapi.UnstartedAnnotation: "v1"}, Name: fmt.Sprintf("ext-nat-flow-%d", i), Finalizers: []string{"external-nat.clemon.icu/protection"}}, Spec: lbapi.VIPReservationClaimSpec{VIP: vip.String(), Protocol: p, ServicePort: 443, Requester: requester, LoadBalancerClass: lbapi.LoadBalancerClass, ServiceRef: &lbapi.ServiceReference{Namespace: ns, Name: "web", UID: a.UID}, RequireAllocated: true, ReleasePolicy: lbapi.ReleasePolicyExplicit, Intent: lbapi.IntentReserve, RequestID: "one"}}
 		must(nat.Create(ctx, c))
 		await(p+" Reserved", func() bool { return receipt(c, "Reserved") })
 		protections = append(protections, c)

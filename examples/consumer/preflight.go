@@ -16,6 +16,14 @@ type Deployment struct {
 }
 
 func CreateClaim(owners []Deployment, c *lbapi.VIPReservationClaim, create func(*lbapi.VIPReservationClaim) error) error {
+	proof, present := c.Annotations[lbapi.UnstartedAnnotation]
+	if c.Spec.ReleasePolicy == lbapi.ReleasePolicyExplicit {
+		if proof != "v1" || c.Spec.Intent != lbapi.IntentReserve || c.Spec.RequestID == "" || c.UID != "" || c.ResourceVersion != "" {
+			return fmt.Errorf("expected a new Explicit Reserve with request ID and initial evidence")
+		}
+	} else if present {
+		return fmt.Errorf("initial evidence only applies to Explicit requests")
+	}
 	ip, err := netip.ParseAddr(c.Spec.VIP)
 	if err != nil {
 		return err

@@ -27,7 +27,7 @@ func TestFirstReserveRetriesAfterPointAndInventoryFailure(t *testing.T) {
 	}
 	f.r.Store = failedFirstVerification{failedVIPRead{m}}
 	c = attemptClaim(t, f, c)
-	if c.Status != (receipt{}) {
+	if !c.Status.Equal(receipt{}) {
 		t.Fatal("invented confirmation history", c.Status)
 	}
 	f.restart()

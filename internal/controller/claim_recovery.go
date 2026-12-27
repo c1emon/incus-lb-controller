@@ -285,7 +285,7 @@ func (r *reconcileView) restoreLocations(ctx context.Context, c *claim) (bool, e
 	if g := known[address(st.CurrentVIP)]; g > 0 && (st.CurrentVIP != c.Status.CurrentVIP || st.CurrentVIPGeneration == 0) {
 		st.CurrentVIPGeneration = g
 	}
-	if st != c.Status {
+	if !st.Equal(c.Status) {
 		return true, r.report(ctx, c, st, lbapi.ResultPending, lbapi.ReasonRecovered, "checking recovered protection")
 	}
 	return false, nil

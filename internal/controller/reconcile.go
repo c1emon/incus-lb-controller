@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/netip"
-	"sync"
 	"time"
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
@@ -20,10 +19,9 @@ import (
 )
 
 // leaderState lives for one manager leadership term. Only the worker
-// changes pending checkpoints. Watch callbacks use earlyReleases concurrently.
+// changes pending checkpoints.
 type leaderState struct {
 	watch           cache.SharedIndexInformer
-	earlyReleases   *sync.Map
 	notify          func(context.Context, []string, client.ObjectKey)
 	pendingBindings map[incus.Reservation]string // single worker, until the Service patch succeeds
 	pendingClaims   map[types.UID]claimWrite
@@ -32,6 +30,7 @@ type leaderState struct {
 
 // Reconciler holds the deployment dependencies shared across queue items.
 type Reconciler struct {
+	CheckAdmission func(context.Context) error
 	leaderState
 	Client                     client.Client
 	Reader                     client.Reader
@@ -56,6 +55,12 @@ func (r *Reconciler) warn(s *corev1.Service, reason, message string) {
 // request from publishing a candidate after an annotation or policy change.
 func (controller *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	r, viewErr := controller.view(ctx)
+	if controller.CheckAdmission != nil {
+		if err := controller.CheckAdmission(ctx); err != nil {
+			r.incompleteView = true
+			return ctrl.Result{}, errors.Join(err, viewErr, r.shrink(ctx))
+		}
+	}
 	claimCtx := ctx
 	var hint *claim
 	if viewErr != nil {

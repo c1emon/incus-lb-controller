@@ -4,16 +4,12 @@ import (
 	"context"
 	"errors"
 	"net/netip"
-	"sync"
 	"testing"
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -407,79 +403,42 @@ func (failedClaimLookup) ClaimVIPs(context.Context, string, string) (map[netip.A
 	return nil, context.DeadlineExceeded
 }
 
-func cancellationEvents(t *testing.T, f *reconcileFixture) (*claim, *unstructured.Unstructured, *unstructured.Unstructured) {
-	t.Helper()
+func cancellationEvents(t *testing.T, f *reconcileFixture) *claim {
 	c := explicit("cancel", f.get())
 	if e := f.k.Create(f.ctx, c); e != nil {
 		t.Fatal(e)
 	}
-	f.r.earlyReleases = new(sync.Map)
-	event := func() *unstructured.Unstructured {
-		obj, e := runtime.DefaultUnstructuredConverter.ToUnstructured(c)
-		if e != nil {
-			t.Fatal(e)
-		}
-		return &unstructured.Unstructured{Object: obj}
-	}
-	old := event()
 	c.Spec.Intent = lbapi.IntentRelease
 	c.Spec.RequestID = "new"
 	c.Generation++
 	if e := f.k.Update(f.ctx, c); e != nil {
 		t.Fatal(e)
 	}
-	return c, old, event()
+	return c
 }
-
 func TestCancellationWatchBehindDirectRead(t *testing.T) {
 	f, _ := claimFixture(t)
-	c, reserve, release := cancellationEvents(t, f)
-	// The Add event already queued the Claim. The worker sees Release first.
+	c := cancellationEvents(t, f)
+	f.restart()
 	c = runClaim(t, f, c, 1)
-	if c.Status.Reason != lbapi.ReasonReleaseHistoryUnknown {
+	if c.Status.Release == nil || c.Status.Release.Phase != "Started" || c.Annotations[lbapi.UnstartedAnnotation] != "" {
 		t.Fatal(c.Status)
 	}
-	c.ManagedFields = []metav1.ManagedFieldsEntry{{Subresource: "status"}}
-	obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	unknown := &unstructured.Unstructured{Object: obj}
-	cold := &Reconciler{earlyReleases: new(sync.Map)}
-	cold.observeIntent(release, unknown)
-	if _, ok := cold.earlyReleases.Load(c.UID); ok {
-		t.Fatal("unknown receipt alone invented a transition")
-	}
-	f.r.observeIntent(reserve, release)
-	f.r.observeIntent(release, unknown)
-	c = runClaim(t, f, c, 1)
-	if c.Status.Reason != lbapi.ReasonReleaseInProgress {
-		t.Fatal(c.Status)
-	}
-	progress, err := runtime.DefaultUnstructuredConverter.ToUnstructured(c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.r.observeIntent(unknown, &unstructured.Unstructured{Object: progress})
-	if _, ok := f.r.earlyReleases.Load(c.UID); ok {
-		t.Fatal("release progress did not retire the transition")
-	}
+	f.restart()
 	if c = runClaim(t, f, c, 1); !released(c) {
 		t.Fatal(c.Status)
 	}
 }
-
 func TestObservedCancellationBeforeFirstReconcile(t *testing.T) {
 	f, _ := claimFixture(t)
-	c, old, next := cancellationEvents(t, f)
-	f.r.observeIntent(old, next)
+	c := cancellationEvents(t, f)
 	f.r.Store = failedClaimLookup{f.store}
 	key := client.ObjectKeyFromObject(c)
 	if _, err := f.r.Reconcile(f.ctx, ctrl.Request{NamespacedName: key}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected retry after inventory timeout, got %v", err)
 	}
 	var live claim
-	if err := f.k.Get(f.ctx, key, &live); err != nil || live.Status != (receipt{}) || len(live.Finalizers) != 1 {
+	if err := f.k.Get(f.ctx, key, &live); err != nil || !live.Status.Equal(receipt{}) || len(live.Finalizers) != 1 {
 		t.Fatal("failed lookup changed release state", live.Status, live.Finalizers, err)
 	}
 	f.r.Store = f.store
@@ -496,16 +455,13 @@ func TestObservedCancellationBeforeFirstReconcile(t *testing.T) {
 func TestLostReleaseHistoryRemainsUnknown(t *testing.T) {
 	f, _ := claimFixture(t)
 	c := explicit("lost", f.get())
+	c.Annotations = nil
 	c.Spec.Intent = lbapi.IntentRelease
 	c.Spec.RequestID = "new"
 	c.Generation++
 	if e := f.k.Create(f.ctx, c); e != nil {
 		t.Fatal(e)
 	}
-	f.r.earlyReleases = new(sync.Map)
-	f.r.earlyReleases.Store(c.UID, c.Spec.RequestID)
-	// The fake client discards managed fields on create. Supply the live API evidence to the first pass.
-	c.ManagedFields = []metav1.ManagedFieldsEntry{{Subresource: "status"}}
 	r, e := f.r.view(f.ctx)
 	if e != nil {
 		t.Fatal(e)
@@ -515,6 +471,64 @@ func TestLostReleaseHistoryRemainsUnknown(t *testing.T) {
 	}
 	c = runClaim(t, f, c, 3)
 	if c.Status.Result != "Unknown" || c.Status.Reason != "ReleaseHistoryUnknown" {
+		t.Fatal(c.Status)
+	}
+}
+
+type interruptedProof struct {
+	client.Client
+	applied bool
+}
+
+func (w interruptedProof) Patch(ctx context.Context, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
+	if _, ok := obj.(*claim); !ok {
+		return w.Client.Patch(ctx, obj, p, opts...)
+	}
+	if w.applied {
+		if err := w.Client.Patch(ctx, obj, p, opts...); err != nil {
+			return err
+		}
+	}
+	return context.DeadlineExceeded
+}
+
+func TestReleaseProofInterruption(t *testing.T) {
+	for _, applied := range []bool{false, true} {
+		f, m := claimFixture(t)
+		c := cancellationEvents(t, f)
+		f.r.Client = interruptedProof{f.k, applied}
+		c = attemptClaim(t, f, c)
+		if c.Status.Release == nil || c.Status.Release.Phase != "Started" || (c.Annotations[lbapi.UnstartedAnnotation] == "v1") == applied || len(m.lbs) != 0 {
+			t.Fatal("unexpected checkpoint", applied, c.Status)
+		}
+		f.restart()
+		c = runClaim(t, f, c, 3)
+		if !released(c) || len(m.lbs) != 0 {
+			t.Fatal(applied, c.Status)
+		}
+	}
+}
+
+func TestIntentChangeWithInitialCheckpoint(t *testing.T) {
+	f, m := claimFixture(t)
+	c := explicit("before-consume", f.get())
+	if err := f.k.Create(f.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	f.r.Client = interruptedProof{f.k, false}
+	c = attemptClaim(t, f, c)
+	if c.Status.Protection == nil || c.Annotations[lbapi.UnstartedAnnotation] != "v1" {
+		t.Fatal("missing initial proof")
+	}
+	c.Spec.Intent = lbapi.IntentRelease
+	c.Spec.RequestID = "release"
+	c.Generation++
+	if err := f.k.Update(f.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	f.restart()
+	c = runClaim(t, f, c, 3)
+	if !released(c) || len(m.lbs) != 0 {
 		t.Fatal(c.Status)
 	}
 }

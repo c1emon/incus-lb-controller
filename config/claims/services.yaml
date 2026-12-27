@@ -1,0 +1,34 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: services.incus-lb.clemon.icu}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [services, services/status]
+        scope: Namespaced
+  variables:
+    - name: controllers
+      expression: '["system:serviceaccount:incus-lb-system:incus-lb-controller"]'
+    - name: binding
+      expression: "'incus-lb.clemon.icu/binding'"
+    - name: cleanup
+      expression: "'incus-lb.clemon.icu/cleanup'"
+  validations:
+    - expression: >-
+        request.userInfo.username in variables.controllers ||
+        ((oldObject == null ? optional.none() : oldObject.metadata.?annotations[?variables.binding]) ==
+           object.metadata.?annotations[?variables.binding] &&
+         (oldObject != null && has(oldObject.metadata.finalizers) && variables.cleanup in oldObject.metadata.finalizers) ==
+           (has(object.metadata.finalizers) && variables.cleanup in object.metadata.finalizers))
+      message: Only trusted LB controllers may change the Service binding or cleanup finalizer
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: services.incus-lb.clemon.icu}
+spec:
+  policyName: services.incus-lb.clemon.icu
+  validationActions: [Deny]

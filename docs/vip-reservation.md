@@ -148,7 +148,7 @@ spec:
 | 授权管理员 | 管理普通预留。省略 `requester` 的 Claim 由授权管理员提交和管理，LB 可按问题 4.4 维护自己的清理标记。删除请求不能绕过 `Explicit` 释放协议。 |
 | 受信外部控制器 | 每个独立消费者使用独立的 ServiceAccount，只能创建、修改、请求释放和删除归属于自己的申请。不给予 `deletecollection` 或状态写权限。 |
 | 普通业务用户 | 通过 Service 注解直接申请 VIP 或引用获准使用的 Claim。无需 Claim 写权限，也不能自行预留。 |
-| LB Controller | 读取申请、核实分配并执行保护。独占 `vipreservationclaims/status` 写权限。对 Claim 主资源只允许增删 `OnDelete` 申请中 LB 自己的 Finalizer，不修改 `spec`、其他 Finalizer 或删除 Claim。 |
+| LB Controller | 读取申请、核实分配并执行保护。独占 `vipreservationclaims/status` 写权限。对 Claim 主资源只允许按协议单向消耗显式申请的初始注解，或增删 `OnDelete` 申请中 LB 自己的 Finalizer，不修改 `spec`、其他 Finalizer 或删除 Claim。 |
 
 **API Server 执行写入校验。** RBAC 限定可操作资源和动作。准入策略对所有 Claim 主资源写入生效，按请求的认证身份判断，不依赖可由调用者改写的标签。
 
@@ -250,6 +250,8 @@ spec:
 
 ### 需要延续的协议保证
 
+新建 Explicit 时一次性提供 `incus-lb.clemon.icu/unstarted: v1`。后续更新以最新对象为准，保留尚未消耗的键，消耗后不得补发。每轮 Reserve 或 Release 生成新 ID，同轮重试沿用原 ID。切换和回退均须先由在用版本完成清理，见[切换预检](claims.md#旧测试协议切换与回退)。
+
 下例为已经取得 IPv4 的 Service 增加独立保护。业务无需引用这份保护申请。名称沿用 External NAT 对 `192.0.2.10/TCP/443` 的端点摘要，改用专属前缀 `ext-nat-`。示例中的 ServiceAccount、UID 和请求 ID 仅供说明。
 
 ```yaml
@@ -257,6 +259,8 @@ apiVersion: incus-lb.clemon.icu/v1alpha1
 kind: VIPReservationClaim
 metadata:
   name: ext-nat-631b71ced4ed8c9c028f48a8467be54f6abaad2f44da2755a7770c6e
+  annotations:
+    incus-lb.clemon.icu/unstarted: v1
   finalizers:
     - external-nat.clemon.icu/protection
 spec:

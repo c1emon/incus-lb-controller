@@ -6,6 +6,8 @@
 
 ## 单独接入消费者
 
+创建 Explicit Reserve 时一次性提供 `incus-lb.clemon.icu/unstarted: v1`，Go 使用 `lbapi.UnstartedAnnotation`。普通申请禁用此键。消费者不得改删或补发，更新前重读对象，避免用创建模板覆盖。每轮生成新 requestID，重试沿用本轮 ID。消费者只按公开回执授权，内部进度供恢复和诊断。
+
 1. 默认策略没有受信消费者。按实际账号调整 [策略补丁](../config/examples/consumer-patch.yaml) 和 [单独授权](../config/examples/consumer-rbac.yaml)，删除不需要的示例账号。前缀不得交叉。示例的 ext-nat- 账号须绑定原 UID 和完整端点，ext-example- 可提前预留。二者均须声明 incus-lb.clemon.icu/ovn。
 2. 在部署源的 Kustomize patches 中按 kind ValidatingAdmissionPolicy 和名称 claims.incus-lb.clemon.icu 应用补丁，保持共享策略一致。核实变量顺序、策略编译、Binding 生效和越权 dry-run 确实被拒，再授予消费者权限。授权允许集群级读取，禁止批量删除和状态写入。
 3. 消费者在创建前从已知部署配置筛选类名相等、CIDR 包含规范化 VIP、业务 Namespace 在范围内的负责方。仅当恰好匹配一个时创建。无匹配或多匹配都报配置错误，不自动降级。身份、前缀、类名或字段错误先检查 API 拒绝信息。更换 Reserve ID 必须有同代次原请求的 Invalidated 回执，显式释放必须换 ID，之后不可撤销。收到本轮 Released 后才能移除保护标记。
@@ -50,7 +52,7 @@ Service 的 `IPRequestSatisfied` 按族记录发布所用的 Service `resourceVe
 - PreviouslyReserved 按连续保护核实，ReserveUnverified 需要重新核对首次分配，ReserveHistoryUnknown 需要人工查明历史。Invalidated 要求消费者撤销依赖映射，旧 ID 不得复用。Confirmed 待补报，Unverified 不足以断言某协议的端点已失效。遇到不明误投保留记录并核查 Incus、Service 端口及网关日志。
 - 首次 Reserve 尚无回执、历史写入痕迹或未决操作时，若单址回读和清单查询连续失败，控制器会保留空状态并重试。消费者须等待本轮有效回执。若已确认的保护遇到 Service 列表读取失败，控制器会尝试单独读取原使用者，保留可核实的合法监听并撤销过时的 NodePort。
 - 误删的显式 Reserve 若已明确被拒绝，且没有保留标记、地址记录或未决操作，不会阻塞其他合法申请。消费者仍须完成 Release。已生效或历史不明的保护继续阻止接管。
-- 首次确认前可以发起 Release。直接读取比监听事件先看到 Release 时，可能短暂出现 `ReleaseHistoryUnknown`。同一进程随后观察到同一 UID 从 Reserve 切换为本轮 Release，可继续核查。读取保留清单暂时失败时保留观察记录并重试，排除旧操作风险后才写入 `ReleaseInProgress`。若在此之前切主，新主仅凭空 status 或 `ReleaseHistoryUnknown` 无法区分首次处理和回执丢失，须核实原请求与清理历史。
+- 首次确认前可请求 Release。控制器凭受保护的初始注解和持久化检查点接续，切主无需重放监听。凭据已消耗且进度丢失时保留责任并等待核实。
 - 删除普通 Claim 时，控制器按 UID 检查 Incus 清单，包括换址后已不在 spec 和 status 中的旧址。若其他部署的 LB 上仍有该 UID，或待清理地址的新归属无法核实，控制器保留 Finalizer，不修改其他部署的 LB。请核实部署归属和原保留记录，待负责方完成清理后由控制器重新核验。
 - 同一 UID 出现在另一地址族，或禁止换址的 Claim 出现在其他 VIP 上时，先核对原始申请和 Incus 归属。控制器不会把不符合换址规则的地址当作历史地址自动回收。
 - 显式 Release 在确认前还会按 UID 查询整个目标网络的清单。异址残留或清单查询失败会阻止 `Released` 回执。请保留原请求和 Finalizer，核清残留归属后等待重试。
@@ -72,3 +74,18 @@ Service 的 `IPRequestSatisfied` 按族记录发布所用的 Service `resourceVe
 - 首次超时保留未确认。曾确认后超时保留互斥，明确中断则永久失效。A@1、B@2 依次失效后，A@3 必须独立核实首次资格。仅删除推进观察代次时沿用已核实的原轮。提前 Release 已有启动检查点时可接续，已完成时只补回执。
 - 只有 OnDelete 且 requireAllocated 为 false 时，才允许同部署范围内同族换址。异主、跨族、代次超前或显式多地址均阻止清理。兄弟保护有事件时可独立移除符合条件的标记，不能抹去事件归属或删除 LB。
 - Service LIST 失败时，若直读和完整规则证明 TCP 443 已撤销、UDP 443 合法，且可安全裁剪、无转发风险未决写，只撤 TCP 和不再使用的后端。确有危险且可能有迟到转发写时整址停转，UDP 连带停止不构成失效。仅有争议不触发停转。未核实归属或规则时禁止盲写。
+
+## 旧测试协议切换与回退
+
+1. 暂停全部共享方的新申请和重新分配。由旧消费者解除依赖，按旧协议 Release，核实匹配的 Released 后移除各自的 Finalizer。普通申请、受影响的 Service 由旧控制器完成退出。禁止强删、直接移除保障、补注解或清除争议。
+2. 核清原责任、历史和操作终态，停止所有旧写入者。只有独立确认不再有迟到执行和回滚风险后，才可用新二进制和对应部署的配置、身份运行一次 `incus-lb-controller --check-cutover --writers-settled`。后一个参数是操作者的明确确认。历史不明或仍有未决操作时不得给出确认。此模式只读，退出后不启动调谐。
+3. 对每个部署和网络分别检查。预检要求共享 CRD 的 Claim 清空、部署可见的 Service 无 Binding 或清理保障、整个目标网络无控制器归属或保护键，包括异主残留。清单读取失败、预检非零退出或覆盖不全均停止切换。无关资源保持原样。通过后安装配套 CRD、准入和权限，验证字段回读和拒绝行为，再启动新版和适配后的消费者，以新 UID 重建。禁止混跑。
+4. 回退同样先由当前版本完成退出、停止写入并复核，再协调恢复整套配套版本。无法清空时保留当前版本。日常重启不执行清空预检。
+
+## 共享 Service 准入
+
+两套标准安装都通过 `config/claims` 安装 `services.incus-lb.clemon.icu` 策略及同名 Deny 绑定。保留完整的 Service 与 status 匹配范围，禁止按业务标签筛选。业务方更新、替换对象时应原样保留 binding 注解和 cleanup Finalizer。删除使用正常 DELETE。
+
+多部署由同一管理方维护 Service 策略首个变量的 JSON 字符串数组、Claim 策略的 LB 身份列表及两个共享 ClusterRoleBinding 的 subjects。每个身份形如 `system:serviceaccount:<部署命名空间>:incus-lb-controller`。退出前先完成本部署清理，停止写入，仅移除该账号，保留共享策略、绑定和其他账号。复核剩余部署的策略读权限与正常写入。
+
+控制器通过 SelfSubjectReview 核实自身身份，启动和接管后逐轮直读 Service 策略及拒绝绑定。要求类型检查已观察当前代次且无警告。读取失败、匹配范围或表达式改变、身份缺失时仅保留必要的紧急停转。恢复前核查缺口期间可能改动的 Binding、Finalizer、原 UID 和未决操作，排除迟到及回滚风险后恢复准入并重新核对责任清单。策略当前有效不能证明此前无人绕过。
