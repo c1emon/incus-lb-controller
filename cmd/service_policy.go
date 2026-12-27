@@ -127,6 +127,17 @@ func (g *policyGuard) check(ctx context.Context) error {
 	return g.checkLease(ctx, g.inspect(ctx))
 }
 
+func checkCutoverLease(ctx context.Context, reader client.Reader, key client.ObjectKey) error {
+	var lease coord.Lease
+	if err := reader.Get(ctx, key, &lease); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if _, ok := lease.Annotations[gapAnnotation]; ok {
+		return errAdmissionGap
+	}
+	return nil
+}
+
 // The existing Lease survives manager replacement. A successful policy
 // check cannot release this fence. Only an operator may remove the event.
 func (g *policyGuard) checkLease(ctx context.Context, inspection error) error {
@@ -140,17 +151,28 @@ func (g *policyGuard) checkLease(ctx context.Context, inspection error) error {
 	if err := g.reader.Get(ctx, g.lease, &lease); err != nil {
 		return errors.Join(inspection, fmt.Errorf("check admission gap on election Lease: %w", err))
 	}
-	if event, ok := lease.Annotations[gapAnnotation]; ok {
+	event, exists := lease.Annotations[gapAnnotation]
+	next := event
+	switch {
+	case g.pendingGap != "":
+		// Once a previous interval reached review, another outage must
+		// invalidate its approval even if the Lease was never cleared.
+		if !strings.HasPrefix(event, "open-") {
+			next = "open-" + g.pendingGap
+		}
+	case !exists:
+		return inspection
+	case inspection == nil && strings.HasPrefix(event, "open-"):
+		next = "review-" + strings.TrimPrefix(event, "open-")
+	}
+	if next == event {
 		g.pendingGap = ""
 		return errors.Join(inspection, fmt.Errorf("%w on Lease %s event %s", errAdmissionGap, g.lease, event))
-	}
-	if g.pendingGap == "" {
-		return inspection
 	}
 	if lease.Annotations == nil {
 		lease.Annotations = map[string]string{}
 	}
-	lease.Annotations[gapAnnotation] = g.pendingGap
+	lease.Annotations[gapAnnotation] = next
 	if err := g.writer.Update(ctx, &lease); err != nil {
 		return errors.Join(inspection, errAdmissionGap, err)
 	}

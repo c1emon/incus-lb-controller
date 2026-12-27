@@ -61,10 +61,7 @@ func (controller *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if r.inventoryErr != nil {
 		ctrl.LoggerFrom(ctx).Error(r.inventoryErr, "cannot localize Service operations")
 	}
-	if admissionErr != nil {
-		r.incompleteView = true
-		return ctrl.Result{}, errors.Join(admissionErr, viewErr, r.shrink(ctx))
-	}
+	viewErr = errors.Join(viewErr, admissionErr)
 	if viewErr == nil && r.inventoryErr == nil && (r.flushStops(ctx) || r.resume(ctx)) {
 		r, viewErr = controller.view(ctx)
 	}
@@ -98,16 +95,15 @@ func (controller *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		}
 	}
 	r.initiator = c
-	if req.Namespace == "" && viewErr != nil {
+	if viewErr != nil && (req.Namespace == "" || admissionErr != nil) {
 		// Inventory failure blocks allocation, but a scoped Claim read can
 		// still revoke a stale success while the Kubernetes API is healthy.
 		stopErr := r.shrink(ctx)
-		if c != nil && sameRound(c) && (c.Status.Result == lbapi.ResultReserved && c.Spec.Intent != lbapi.IntentRelease ||
-			c.Spec.Intent == lbapi.IntentRelease && releaseStarted(c)) {
+		if c != nil && sameRound(c) {
 			// The Incus scan may have consumed the entire read budget.
-			writeCtx, cancel := context.WithTimeout(ctx, time.Second)
+			writeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			defer cancel()
-			viewErr = r.unknown(writeCtx, c, viewErr)
+			viewErr = errors.Join(viewErr, r.withdrawReceipt(writeCtx, c, viewErr))
 		}
 		return ctrl.Result{}, errors.Join(viewErr, stopErr)
 	}

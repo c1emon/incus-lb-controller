@@ -89,6 +89,9 @@ func run(ctx context.Context, path, podNamespace, metricsAddress string, check, 
 	}
 
 	if check {
+		if err := checkCutoverLease(ctx, r.Reader, client.ObjectKey{Name: controller.LeaseName, Namespace: podNamespace}); err != nil {
+			return err
+		}
 		return r.CheckCutover(ctx, settled, store.CheckCutover)
 	}
 	if settled {

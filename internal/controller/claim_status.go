@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"time"
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
@@ -104,6 +105,25 @@ func (r *reconcileView) claimFailure(ctx context.Context, c *claim, e error) err
 		return errors.Join(e, err)
 	}
 	return err
+}
+
+// Incomplete views can withdraw success, never confirm or clear an event.
+func (r *reconcileView) withdrawReceipt(ctx context.Context, c *claim, cause error) error {
+	if c.Spec.Intent == lbapi.IntentReserve && r.identified(c) && c.Status.Protection.History == "Confirmed" && c.Status.Protection.Effective == protectionGeneration(c) {
+		ip := address(c.Spec.VIP)
+		readCtx, cancel := context.WithTimeout(ctx, time.Second)
+		s, err := r.Store.ReadVIP(readCtx, r.DeploymentUID, ip)
+		cancel()
+		if err == nil && s.Exists && s.VIP == ip && s.Owner.DeploymentUID == r.DeploymentUID {
+			if i := s.Index(string(c.UID)); i >= 0 && s.Claims[i].Generation == protectionGeneration(c) && s.Claims[i].InvalidationPending == "Confirmed" {
+				return r.invalid(ctx, c)
+			}
+		}
+	}
+	if c.Status.Result == lbapi.ResultReserved && c.Spec.Intent != lbapi.IntentRelease || releaseStarted(c) {
+		return r.unknown(ctx, c, cause)
+	}
+	return nil
 }
 
 func (r *reconcileView) unknown(ctx context.Context, c *claim, e error) error {

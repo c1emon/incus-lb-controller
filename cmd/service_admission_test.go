@@ -148,6 +148,7 @@ func TestServiceAdmission(t *testing.T) {
 	if successor.check(ctx) == nil {
 		t.Fatal("gap cleared on takeover")
 	}
+	must(admin.Get(ctx, g.lease, lease))
 	stale := lease.DeepCopy()
 	lease.Spec.HolderIdentity = new("new-leader")
 	must(admin.Update(ctx, lease))
