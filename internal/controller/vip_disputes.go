@@ -54,6 +54,9 @@ func (r *reconcileView) recoverDisputes(ctx context.Context, all claimSet) error
 }
 
 func (r *reconcileView) resume(ctx context.Context) bool {
+	// Only evidence still tied to a live attempt survives a complete inventory.
+	previous := r.terminal
+	r.terminal = nil
 	changed := false
 	for ip, entries := range r.operations {
 		for _, held := range entries {
@@ -65,22 +68,31 @@ func (r *reconcileView) resume(ctx context.Context) bool {
 			if p.DeploymentUID != r.DeploymentUID || !r.allowedAddress(ip) {
 				continue
 			}
-			if p.EmergencyStop != nil {
-				ctrl.LoggerFrom(ctx).Error(incus.ErrUncertain, "verify all emergency attempts and rollback", "subject", p.UID, "vip", ip.String(), "batch", p.EmergencyStop.Batch, "revision", p.EmergencyStop.Revision)
+			if stop := p.EmergencyStop; stop != nil {
+				key := stopIdentity(p)
+				if outcome, ok := previous[key]; ok && !stop.Prior {
+					if err := r.retrySettlement(ctx, ip, held, key, outcome); err != nil {
+						r.remember(key, outcome)
+						ctrl.LoggerFrom(ctx).Error(err, "cannot acknowledge emergency stop", "vip", ip.String())
+					} else {
+						changed = true
+					}
+				} else {
+					ctrl.LoggerFrom(ctx).Error(incus.ErrUncertain, "verify all emergency attempts and rollback", "subject", p.UID, "vip", ip.String(), "batch", p.EmergencyStop.Batch, "revision", p.EmergencyStop.Revision)
+				}
 			}
 			op := p.Operation
 			if op == nil {
 				continue
 			}
 			key := terminalIdentity(p)
-			if op.Phase == "Settled" {
-				delete(r.terminal, key)
-			}
 			if op.Phase == "Dispatching" {
-				if outcome, ok := r.terminal[key]; ok {
-					if err := r.retrySettlement(ctx, ip, held, outcome); err == nil {
-						delete(r.terminal, key)
+				if outcome, ok := previous[key]; ok {
+					if err := r.retrySettlement(ctx, ip, held, key, outcome); err == nil {
 						changed = true
+					} else {
+						r.remember(key, outcome)
+						ctrl.LoggerFrom(ctx).Error(err, "cannot settle operation", "vip", ip.String())
 					}
 					continue
 				}
@@ -148,16 +160,29 @@ func pendingMethod(m map[string]lbapi.Pending, ip netip.Addr) string {
 }
 
 type terminalKey struct {
-	subject lbapi.Pending
-	id      string
+	subject             lbapi.Pending
+	id, batch, revision string
 }
 
 func terminalIdentity(p lbapi.Pending) terminalKey {
 	id := p.Operation.ID
 	p.Operation, p.EmergencyStop = nil, nil
-	return terminalKey{p, id}
+	return terminalKey{subject: p, id: id}
 }
-func (r *reconcileView) retrySettlement(ctx context.Context, ip netip.Addr, h heldOperation, outcome incus.Outcome) error {
+
+func stopIdentity(p lbapi.Pending) terminalKey {
+	e := p.EmergencyStop
+	p.Operation, p.EmergencyStop = nil, nil
+	return terminalKey{subject: p, batch: e.Batch, revision: e.Revision}
+}
+
+func (r *reconcileView) remember(key terminalKey, outcome incus.Outcome) {
+	if r.terminal == nil {
+		r.terminal = map[terminalKey]incus.Outcome{}
+	}
+	r.terminal[key] = outcome
+}
+func (r *reconcileView) retrySettlement(ctx context.Context, ip netip.Addr, h heldOperation, key terminalKey, outcome incus.Outcome) error {
 	var s operationSubject
 	switch obj := h.object.(type) {
 	case *claim:
@@ -171,6 +196,20 @@ func (r *reconcileView) retrySettlement(ctx context.Context, ip netip.Addr, h he
 	if err != nil {
 		return err
 	}
-	_, err = r.advance(ctx, live, ip, h.record.Operation.ID, "Dispatching", "Settled", outcome)
+	if key.subject != r.pendingFor(live, ip) {
+		return incus.ErrConflict
+	}
+	if key.batch != "" {
+		actual, e := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
+		if e != nil {
+			return e
+		}
+		if actual.VIP != ip || actual.Exists && (!actual.RulesKnown || actual.Owner.DeploymentUID != r.DeploymentUID || live.service != nil && actual.Owner != r.serviceOwner(live.service) || live.claim != nil && actual.Owner.UID != "") {
+			return incus.ErrConflict
+		}
+		_, err = r.saveStop(ctx, live, ip, *h.record.EmergencyStop, true)
+		return err
+	}
+	_, err = r.advance(ctx, live, ip, key.id, "Dispatching", "Settled", outcome)
 	return err
 }

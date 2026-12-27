@@ -143,6 +143,7 @@ func (r *reconcileView) emergencyFor(ctx context.Context, old, n incus.Snapshot,
 	if err == nil {
 		clean, clearErr := r.saveStop(ctx, s, ip, e, true)
 		if clearErr != nil {
+			r.remember(stopIdentity(s.records()[ip.String()]), outcome)
 			return clearErr
 		}
 		if refresh {

@@ -170,11 +170,8 @@ func (r *reconcileView) execute(ctx context.Context, old, next incus.Snapshot, o
 	}
 	settled, e := r.advance(ctx, sending, ip, op.ID, "Dispatching", "Settled", outcome)
 	if e != nil {
-		if r.terminal == nil {
-			r.terminal = map[terminalKey]incus.Outcome{}
-		}
 		key := terminalIdentity(sending.records()[ip.String()])
-		r.terminal[key] = outcome
+		r.remember(key, outcome)
 		// A concurrent intent change invalidates this pass, but does not
 		// invalidate terminal evidence for the exact operation we sent.
 		live, readErr := sending.reload(ctx, r)
@@ -300,6 +297,8 @@ func (r *reconcileView) authorizeMutation(s operationSubject, old, next incus.Sn
 
 // This executor has not called Incus. Never cancel a different attempt.
 func (r *reconcileView) cancelUnsent(ctx context.Context, s operationSubject, ip netip.Addr, id string) {
+	key := terminalIdentity(s.records()[ip.String()])
+	r.remember(key, incus.Unsent)
 	live, err := s.reload(ctx, r)
 	if err != nil {
 		return
@@ -311,6 +310,8 @@ func (r *reconcileView) cancelUnsent(ctx context.Context, s operationSubject, ip
 	switch p.Operation.Phase {
 	case "Prepared":
 		_, err = r.advance(ctx, live, ip, id, "Prepared", "", "")
+	case "Dispatching":
+		_, err = r.advance(ctx, live, ip, id, "Dispatching", "Settled", incus.Unsent)
 	case "Settled":
 		if p.Operation.Outcome != "Unsent" {
 			return
@@ -319,6 +320,7 @@ func (r *reconcileView) cancelUnsent(ctx context.Context, s operationSubject, ip
 		return
 	}
 	if err == nil {
+		delete(r.terminal, key)
 		delete(r.disputed, ip)
 	}
 }
