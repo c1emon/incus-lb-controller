@@ -2,14 +2,14 @@
 
 ## Context
 
-[提案](proposal.md)和[需求讨论稿](../../../docs/vip-reservation.md)确定了两种使用方式。下面以 `main@de31c8c` 为基线，说明怎样在同一份 Incus LB 上分别维护**部署归属、当前使用者、保留责任**。协作端基线为 External NAT `2fac573`。本设计尚未实施。
+[提案](proposal.md)和[需求讨论稿](../../../../docs/vip-reservation.md)确定了两种使用方式。下面以 `main@de31c8c` 为基线，说明怎样在同一份 Incus LB 上分别维护**部署归属、当前使用者、保留责任**。协作端基线为 External NAT `2fac573`。本设计尚未实施。
 
 | 现状 | 必须改变的判断 |
 | --- | --- |
-| [manager.go](../../../internal/controller/manager.go) 用单 worker 串行处理 Service 和空键巡检，等待索引只认识直接 IP | 同一队列接收 Claim。先看同址合格申请的全集，避免调谐顺序决定赢家。 |
-| [service_policy.go](../../../internal/controller/service_policy.go) 用整个请求是否为 nil 决定保旧或暂留 | 需区分每族的来源、解析失败和实际移除，保留全局停转发的优先级。 |
-| [client.go](../../../internal/incus/client.go) 要求 Service 身份，清单跳过无 UID 的 LB，规则相同即跳过更新 | 空 LB 必须可见，只有保留标记变化也必须写入。 |
-| [清理](../../../internal/controller/reconcile_cleanup.go)与[后台回收](../../../internal/controller/reservations.go)分别直接删除，成功后通知等待者 | 两处都须先判定能否解除使用者、是否还要占址、是否可通知接管。 |
+| [manager.go](../../../../internal/controller/manager.go) 用单 worker 串行处理 Service 和空键巡检，等待索引只认识直接 IP | 同一队列接收 Claim。先看同址合格申请的全集，避免调谐顺序决定赢家。 |
+| [service_policy.go](../../../../internal/controller/service_policy.go) 用整个请求是否为 nil 决定保旧或暂留 | 需区分每族的来源、解析失败和实际移除，保留全局停转发的优先级。 |
+| [client.go](../../../../internal/incus/client.go) 要求 Service 身份，清单跳过无 UID 的 LB，规则相同即跳过更新 | 空 LB 必须可见，只有保留标记变化也必须写入。 |
+| [清理](../../../../internal/controller/reconcile_cleanup.go)与[后台回收](../../../../internal/controller/reservations.go)分别直接删除，成功后通知等待者 | 两处都须先判定能否解除使用者、是否还要占址、是否可通知接管。 |
 
 ## Goals / Non-Goals
 
@@ -26,7 +26,7 @@
 | Service 的 UID、绑定及同次写入 ingress 的按族发布记录 | 最后正式使用的地址，候选与退役进度 | 更新或删除 Incus 对象的权限 |
 | 指定项目和网络内按 VIP 回读的 LB | 部署、使用者、保留 UID 集合和实际转发 | 哪个 Release 已完成，或保护从未中断 |
 
-保留[现有绑定](../../../internal/controller/reconcile_binding.go)的目标与按族槽位，继续将条件中的[发布记录](../../../internal/controller/publication.go)与 ingress 同次提交。改用新域名，移除旧标识和 `AllowUnmarked` 对新路径的授权。使用者绑定不能替代 Claim，Service 消失后由 Claim 和 Incus 的持久记录维持保护。
+保留[现有绑定](../../../../internal/controller/reconcile_binding.go)的目标与按族槽位，继续将条件中的[发布记录](../../../../internal/controller/publication.go)与 ingress 同次提交。改用新域名，移除旧标识和 `AllowUnmarked` 对新路径的授权。使用者绑定不能替代 Claim，Service 消失后由 Claim 和 Incus 的持久记录维持保护。
 
 Incus 配置统一以 `user.incus-lb.clemon.icu.` 开头。项目与网络由请求目标核对，VIP 用 `netip.Addr` 比较。对象有三种可写形态。
 
@@ -60,7 +60,7 @@ Incus 配置统一以 `user.incus-lb.clemon.icu.` 开头。项目与网络由请
 
 ### 3. 分族解析和统一的地址判断
 
-[输入解析](../../../internal/controller/desired.go)分为读取声明和解析来源。每族分别记录是否为实际族、直接 IP 或引用名、解析后的地址和错误。按名解析附带当前 Claim UID 和代次，不能持久化为直接 IP。缺失或无权引用仅影响对应族。实际族已移除且声明未同步时继续停转发并暂留。来源限制、端口无效和退出管理仍优先于开通。前台、后台和等待索引共用相同的分类规则。
+[输入解析](../../../../internal/controller/desired.go)分为读取声明和解析来源。每族分别记录是否为实际族、直接 IP 或引用名、解析后的地址和错误。按名解析附带当前 Claim UID 和代次，不能持久化为直接 IP。缺失或无权引用仅影响对应族。实际族已移除且声明未同步时继续停转发并暂留。来源限制、端口无效和退出管理仍优先于开通。前台、后台和等待索引共用相同的分类规则。
 
 `reconcile_status.go` 的正常与恢复写入共用一个聚合判断。逐一遍历实际 `spec.ipFamilies`，每族来源有效、已解析且目标与核实的发布结果一致才可报告 `IPRequestSatisfied=True`。未同步的多余族声明仍报告输入错误。缺失的引用不能因未进入成功地址表而被漏算。保留合法旧 ingress 与满足本次请求分开判断。
 
@@ -77,7 +77,7 @@ Incus 配置统一以 `user.incus-lb.clemon.icu.` 开头。项目与网络由请
 
 ### 4. Incus 写入与 Service 退出
 
-在 [LBStore](../../../internal/controller/reconcile.go) 增加可表达仅保留对象的快照和条件变更。保留现有可比较的 Service 归属键给清理计数使用，变长的 Claim 集合只放快照内。Incus 客户端负责准确读取、校验写入前提和执行 I/O，控制器负责判断授权。前台 [serviceStore](../../../internal/controller/reservation_identity.go) 和后台回收走同一组操作。
+在 [LBStore](../../../../internal/controller/reconcile.go) 增加可表达仅保留对象的快照和条件变更。保留现有可比较的 Service 归属键给清理计数使用，变长的 Claim 集合只放快照内。Incus 客户端负责准确读取、校验写入前提和执行 I/O，控制器负责判断授权。前台 [serviceStore](../../../../internal/controller/reservation_identity.go) 和后台回收走同一组操作。
 
 | 操作 | 写入约束 |
 | --- | --- |
@@ -94,7 +94,7 @@ Service 退出时保留原有逐地址清理线索和对自有 ingress 的撤回
 
 **结果不明的写入。** Incus v7.7.0 在 `network_load_balancers.go` 先检查 ETag，`driver_ovn.go` 的 `LoadBalancerUpdate` 随后更新 OVN 与数据库，通知或 BGP 刷新失败仍可回滚。PUT 超时后一次 GET 看见空规则、重试成功或等过固定时长，都不能排除旧写稍后恢复转发。对已知仍可能改写归属、恢复旧规则或删除对象的 PUT、POST、DELETE，继续尝试安全关闭，暂停该 VIP 的安全解绑、Finalizer 移除、成功回执与接管。保留现有绑定、保护和未决进度，能写状态时记录受影响地址及操作。切主先核查这些线索。只在原操作已明确结束并复核实际状态后继续，无法排除时告警，由管理员核实。
 
-换址复用 [familyBinding.checkpoint 和 decideSlot](../../../internal/controller/family_transition.go)。按第 3 节复核后的正式发布结果轮转，发布前重新读来源和保护。旧授权失效时关闭并核实未发布的候选转发，撤销候选绑定，保留仍有责任的 LB。提交不明先核实，最多保留当前加一个候选或退役地址。Claim 的三个地址字段记录进度，不另建切换流程。
+换址复用 [familyBinding.checkpoint 和 decideSlot](../../../../internal/controller/family_transition.go)。按第 3 节复核后的正式发布结果轮转，发布前重新读来源和保护。旧授权失效时关闭并核实未发布的候选转发，撤销候选绑定，保留仍有责任的 LB。提交不明先核实，最多保留当前加一个候选或退役地址。Claim 的三个地址字段记录进度，不另建切换流程。
 
 ### 5. 每份 Claim 的写入顺序
 
@@ -143,7 +143,7 @@ Service 退出时保留原有逐地址清理线索和对自有 ingress 的撤回
 
 ### 7. 安装与权限
 
-复用 [config/default](../../../config/default/kustomization.yaml)、[config/cluster-wide](../../../config/cluster-wide/kustomization.yaml) 的共用资源。集群级 API 和策略安装一份，各部署身份单独授权。保留受限版的 Service 和 EndpointSlice 观察边界。CRD 支持结构校验、默认值、status 子资源和新旧值比较。选择声明式准入，避免额外 Webhook 服务和证书生命周期。
+复用 [config/default](../../../../config/default/kustomization.yaml)、[config/cluster-wide](../../../../config/cluster-wide/kustomization.yaml) 的共用资源。集群级 API 和策略安装一份，各部署身份单独授权。保留受限版的 Service 和 EndpointSlice 观察边界。CRD 支持结构校验、默认值、status 子资源和新旧值比较。选择声明式准入，避免额外 Webhook 服务和证书生命周期。
 
 | 层次 | 责任 |
 | --- | --- |
@@ -175,4 +175,4 @@ Service 退出时保留原有逐地址清理线索和对自有 ingress 的撤回
 3. 安装新 CRD、准入与 LB，更新入口节点标签、选择器、Service 声明及外部类名规则。按新类名重建 Service。验证普通预留后才配置外部授权，使用新 Claim UID 取得新确认，再运行隔离 M3。
 4. 回退时先停止新增协作，保留当前控制器和权限直到外部清理、释放、Service 退出均完成。核实无遗留责任后恢复旧清单和旧声明并重建。不能让旧二进制直接接管新标记，不能通过删除 CRD 回退。
 
-验收以[六组场景](../../../docs/vip-reservation.md#后续验收重点)为准。本地模拟、隔离 Incus 端点互斥及真实 M3 流量分别记录，不能互相代替。
+验收以[六组场景](../../../../docs/vip-reservation.md#后续验收重点)为准。本地模拟、隔离 Incus 端点互斥及真实 M3 流量分别记录，不能互相代替。

@@ -25,4 +25,4 @@ v0.3.0 把 VIP 的存续绑在 Service UID 上。网关失联时，删除 A 会�
 
 ## Impact
 
-范围为本仓库 API、`cmd`、`internal/controller`、`internal/incus`、安装材料、测试和使用文档。依据见[需求讨论稿](../../../docs/vip-reservation.md)。External NAT 的协议切换需要另一仓库同步，M3 须使用隔离环境。旧版清理和新建须分开进行。无自动迁移、共享 VIP、地址池、额外存储或跨集群锁。
+范围为本仓库 API、`cmd`、`internal/controller`、`internal/incus`、安装材料、测试和使用文档。依据见[需求讨论稿](../../../../docs/vip-reservation.md)。External NAT 的协议切换需要另一仓库同步，M3 须使用隔离环境。旧版清理和新建须分开进行。无自动迁移、共享 VIP、地址池、额外存储或跨集群锁。
