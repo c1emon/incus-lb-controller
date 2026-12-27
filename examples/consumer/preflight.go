@@ -20,6 +20,9 @@ func CreateClaim(owners []Deployment, c *lbapi.VIPReservationClaim, create func(
 	if err != nil {
 		return err
 	}
+	if ip.Is4In6() || ip.Zone() != "" {
+		return fmt.Errorf("VIP must be a plain IPv4 or IPv6 address")
+	}
 	matches := 0
 	for _, o := range owners {
 		if o.Class != c.Spec.LoadBalancerClass || !slices.ContainsFunc(o.CIDRs, func(p netip.Prefix) bool { return p.Contains(ip) }) {

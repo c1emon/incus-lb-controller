@@ -111,7 +111,10 @@ sequenceDiagram
 | --- | --- |
 | `VIPConflict` | 地址已有使用者、存在互斥的新申请或保留授权不匹配。 |
 | `InvalidVIPRequest` | 检查 VIP 格式、允许网段、实际地址族、每族来源和引用资格。 |
+| `InvalidPorts` | 检查 `spec.ports` 是否非空，每项的 `port` 和 `nodePort` 都须在 1–65535 范围内，协议须为 TCP 或 UDP。 |
+| `AwaitingPublication` | 请求的 VIP 尚未全部发布。按地址族核对 ingress 和后端就绪情况。 |
 | `UnsupportedLoadBalancerSourceRanges` | 检查 spec 和旧注解。任一非空都会阻止转发，详见[来源限制](#来源限制)。 |
 | `OwnershipUnknown` | 绑定、权限或归属查询仍需核实。 |
 | `CleanupPending` | 自有旧入口尚待清理，控制器会继续重试。 |
+| `ReconcileFailed` | 其他调谐错误。查看条件的 message、Service 事件和控制器日志定位失败步骤。 |
 | `Succeeded` | 已按当前 Service 配置完成调谐。Local 模式下某族无合格端点时，停止该族转发也属于预期结果。 |

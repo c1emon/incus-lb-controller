@@ -49,7 +49,7 @@ type VIPReservationClaim struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 	Spec              VIPReservationClaimSpec   `json:"spec"`
-	Status            VIPReservationClaimStatus `json:"status,omitempty"`
+	Status            VIPReservationClaimStatus `json:"status,omitempty,omitzero"`
 }
 type VIPReservationClaimList struct {
 	metav1.TypeMeta `json:",inline"`
@@ -57,25 +57,54 @@ type VIPReservationClaimList struct {
 	Items           []VIPReservationClaim `json:"items"`
 }
 
-func (c *VIPReservationClaim) DeepCopy() *VIPReservationClaim {
-	if c == nil {
-		return nil
-	}
-	out := *c
+func (c *VIPReservationClaim) DeepCopyInto(out *VIPReservationClaim) {
+	*out = *c
 	c.ObjectMeta.DeepCopyInto(&out.ObjectMeta)
 	if c.Spec.ServiceRef != nil {
 		ref := *c.Spec.ServiceRef
 		out.Spec.ServiceRef = &ref
 	}
-	return &out
 }
-func (c *VIPReservationClaim) DeepCopyObject() runtime.Object { return c.DeepCopy() }
-func (l *VIPReservationClaimList) DeepCopyObject() runtime.Object {
-	out := *l
-	l.ListMeta.DeepCopyInto(&out.ListMeta)
-	out.Items = make([]VIPReservationClaim, len(l.Items))
-	for i := range l.Items {
-		out.Items[i] = *l.Items[i].DeepCopy()
+
+func (c *VIPReservationClaim) DeepCopy() *VIPReservationClaim {
+	if c == nil {
+		return nil
 	}
-	return &out
+	out := new(VIPReservationClaim)
+	c.DeepCopyInto(out)
+	return out
+}
+
+func (c *VIPReservationClaim) DeepCopyObject() runtime.Object {
+	if c == nil {
+		return nil
+	}
+	return c.DeepCopy()
+}
+
+func (l *VIPReservationClaimList) DeepCopyInto(out *VIPReservationClaimList) {
+	*out = *l
+	l.ListMeta.DeepCopyInto(&out.ListMeta)
+	if l.Items != nil {
+		out.Items = make([]VIPReservationClaim, len(l.Items))
+		for i := range l.Items {
+			l.Items[i].DeepCopyInto(&out.Items[i])
+		}
+	}
+}
+
+func (l *VIPReservationClaimList) DeepCopy() *VIPReservationClaimList {
+	if l == nil {
+		return nil
+	}
+	out := new(VIPReservationClaimList)
+	l.DeepCopyInto(out)
+	return out
+}
+
+func (l *VIPReservationClaimList) DeepCopyObject() runtime.Object {
+	if l == nil {
+		return nil
+	}
+	return l.DeepCopy()
 }

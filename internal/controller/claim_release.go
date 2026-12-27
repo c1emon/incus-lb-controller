@@ -21,14 +21,19 @@ func (r *reconcileView) release(ctx context.Context, c *claim) error {
 		observed = ok && id == c.Spec.RequestID
 	}
 	if observed && (st.Result == "" || st.Reason == lbapi.ReasonReleaseHistoryUnknown) {
-		locations, e := r.locations(ctx, c)
-		if e != nil || len(locations) > 0 || r.unresolved(ip) {
-			observed = false
-		}
+		observed = !r.unresolved(ip)
 		for _, field := range c.ManagedFields {
 			if field.Subresource == "status" && st.Result == "" {
 				observed = false
 			}
+		}
+		if observed {
+			locations, err := r.locations(ctx, c)
+			if err != nil {
+				// Retry without writing status: the watch would discard the observed transition.
+				return err
+			}
+			observed = len(locations) == 0
 		}
 	}
 	if !observed && (st.Result == "" || st.Reason == lbapi.ReasonReleaseHistoryUnknown) {
@@ -84,14 +89,15 @@ func (r *reconcileView) drop(ctx context.Context, c *claim, ip netip.Addr) error
 		return errors.New("cleanup address unverified")
 	}
 	s, e := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
+	uid := string(c.UID)
 	cleaning := c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete || c.Spec.Intent == lbapi.IntentRelease && sameRound(c) && c.Status.Reason == lbapi.ReasonReleaseInProgress
-	if errors.Is(e, incus.ErrConflict) && (!refers(c, ip) || cleaning && r.verifiedSuccessor(s, c, ip)) {
+	// A foreign snapshot can still prove this UID is present even after status loss.
+	if errors.Is(e, incus.ErrConflict) && s.Index(uid) < 0 && (!refers(c, ip) || cleaning && r.verifiedSuccessor(s, c, ip)) {
 		return nil
 	}
 	if e != nil {
 		return e
 	}
-	uid := string(c.UID)
 	if s.Unmarked() {
 		return errors.New("cannot verify cleanup of unmarked VIP")
 	}

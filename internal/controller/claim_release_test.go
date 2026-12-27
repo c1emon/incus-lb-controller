@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"sync"
 	"testing"
@@ -259,6 +260,39 @@ func TestOrdinaryCleanupAfterForeignSuccession(t *testing.T) {
 	}
 }
 
+func TestOrdinaryCleanupRetainsFinalizerForForeignMarkAfterStatusLoss(t *testing.T) {
+	f, m := claimFixture(t)
+	f.request(vipC)
+	c := makeClaim(t, f, proposal("ordinary", nil))
+	c.Status = receipt{}
+	if err := f.k.Status().Update(f.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.k.Delete(f.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	m.lbs[vipA] = foreignLB("new")
+	f.restart()
+	key := client.ObjectKeyFromObject(c)
+	if _, err := f.r.Reconcile(f.ctx, ctrl.Request{NamespacedName: key}); !errors.Is(err, incus.ErrConflict) {
+		t.Fatalf("expected conflict with remaining mark, got %v", err)
+	}
+	var live claim
+	if err := f.k.Get(f.ctx, key, &live); err != nil || len(live.Finalizers) != 1 || live.Finalizers[0] != c.Finalizers[0] {
+		t.Fatal("lost cleanup responsibility", live.Finalizers, err)
+	}
+	if m.lbs[vipA].uid != "new" || len(m.marks[vipA]) != 1 || m.marks[vipA][0].UID != string(c.UID) {
+		t.Fatal("foreign reservation changed")
+	}
+	delete(m.marks, vipA)
+	if _, err := f.r.Reconcile(f.ctx, ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.k.Get(f.ctx, key, &live); !apierrors.IsNotFound(err) {
+		t.Fatal("cleanup did not resume", err)
+	}
+}
+
 func TestCleanupRejectsFutureMarker(t *testing.T) {
 	for _, p := range []string{lbapi.ReleasePolicyExplicit, lbapi.ReleasePolicyOnDelete} {
 		t.Run(p, func(t *testing.T) {
@@ -313,6 +347,12 @@ func TestReleasePendingSiblings(t *testing.T) {
 	}
 }
 
+type failedClaimLookup struct{ *testLBStore }
+
+func (failedClaimLookup) ClaimVIPs(context.Context, string, string) (map[netip.Addr]int64, error) {
+	return nil, context.DeadlineExceeded
+}
+
 func TestObservedCancellationBeforeFirstReconcile(t *testing.T) {
 	f, _ := claimFixture(t)
 	c := explicit("cancel", f.get())
@@ -335,7 +375,21 @@ func TestObservedCancellationBeforeFirstReconcile(t *testing.T) {
 		t.Fatal(e)
 	}
 	f.r.observeIntent(old, event())
-	c = runClaim(t, f, c, 3)
+	f.r.Store = failedClaimLookup{f.store}
+	key := client.ObjectKeyFromObject(c)
+	if _, err := f.r.Reconcile(f.ctx, ctrl.Request{NamespacedName: key}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected retry after inventory timeout, got %v", err)
+	}
+	var live claim
+	if err := f.k.Get(f.ctx, key, &live); err != nil || live.Status != (receipt{}) || len(live.Finalizers) != 1 {
+		t.Fatal("failed lookup changed release state", live.Status, live.Finalizers, err)
+	}
+	f.r.Store = f.store
+	c = runClaim(t, f, c, 1)
+	if c.Status.Reason != lbapi.ReasonReleaseInProgress {
+		t.Fatal(c.Status)
+	}
+	c = runClaim(t, f, c, 2)
 	if !released(c) {
 		t.Fatal(c.Status)
 	}

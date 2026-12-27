@@ -10,11 +10,13 @@
 2. 在部署源的 Kustomize patches 中按 kind ValidatingAdmissionPolicy 和名称 claims.incus-lb.clemon.icu 应用补丁，保持共享策略一致。核实变量顺序、策略编译、Binding 生效和越权 dry-run 确实被拒，再授予消费者权限。授权允许集群级读取，禁止批量删除和状态写入。
 3. 消费者在创建前从已知部署配置筛选类名相等、CIDR 包含规范化 VIP、业务 Namespace 在范围内的负责方。仅当恰好匹配一个时创建。无匹配或多匹配都报配置错误，不自动降级。身份、前缀、类名或字段错误先检查 API 拒绝信息。更换 Reserve ID 必须有同代次原请求的 Invalidated 回执，显式释放必须换 ID，之后不可撤销。收到本轮 Released 后才能移除保护标记。
 
-参考 [Go 接入示例](../examples/consumer/preflight.go)。删除使用默认或 Background 策略，避免引入其他级联删除标记。
+参考 [Go 接入示例](../examples/consumer/preflight.go)。VIP 使用普通 IPv4 或 IPv6 地址。即使 CIDR 包含 `::/0`，也不能使用 IPv4 映射地址（如 `::ffff:192.0.2.1`）或带区域标识的地址（如 `fe80::1%eth0`）。预检失败时不会调用创建函数。删除使用默认或 Background 策略，避免引入其他级联删除标记。
 
 ### Go 公共接口
 
 消费者可导入 `github.com/c1emon/incus-lb-controller/api/v1alpha1`，以下使用别名 `lbapi`。通过 `lbapi.AddToScheme` 注册 Claim 和列表类型。动态客户端使用 `lbapi.GroupVersion.WithResource(lbapi.VIPReservationClaimResource)`。
+
+创建 Claim 时将 `Status` 留为零值，JSON 和 Kubernetes 非结构化转换会省略 `status`，已填充的回执仍按原字段序列化。修改缓存对象前对 Claim 或列表调用 `DeepCopy()`，副本中的元数据和 `serviceRef` 可独立修改。空指针调用 `DeepCopy()` 或 `DeepCopyObject()` 返回 `nil`，列表副本保留 `nil` 与空切片的区别。
 
 申请、释放和核对回执时使用 [Claim 常量](../api/v1alpha1/constants.go)。例如，显式保护使用 `lbapi.ReleasePolicyExplicit` 和 `lbapi.IntentReserve`。只有核实对象身份、请求内容、`requestID` 和 `observedGeneration` 后，才能将 `lbapi.ResultReserved` 作为本轮成功回执。遇到未知的 `reason` 时保留原值，不能据此推断成功或释放。
 
@@ -46,5 +48,7 @@ Service 的 `IPRequestSatisfied` 按族记录发布所用的 Service `resourceVe
 
 - Claim API 不可用时先恢复 CRD、权限和 ListWatch。用 Service、绑定和 Incus 单址回读确认已移除的端口不再转发。等待全局读取恢复再确认解绑。不要靠移除 Finalizer 消除告警。
 - PreviouslyReserved 按连续保护核实，ReserveUnverified 需要重新核对首次分配，ReserveHistoryUnknown 需要人工查明历史。Invalidated 要求消费者撤销依赖映射，旧 ID 不得复用。Confirmed 待补报，Unverified 不足以断言某协议的端点已失效。遇到不明误投保留记录并核查 Incus、Service 端口及网关日志。
-- 首次确认前可以发起 Release。若 LB 观察到意图切换且没有旧操作风险，可先持久化进度。冷启动只看到空 status 的 Release 时，无法区分首次处理和回执丢失，报告 ReleaseHistoryUnknown，须核实原请求与清理历史。未决写入在 Service binding 的 unresolvedWrites 或 Claim message 的 UnresolvedIncusWrite 中记录。逐址核查服务端最终操作及回滚，保留证据，未能排除迟到写入前禁止交接。原进程仍持有争议记录时须在核实后重启，重新核对持久状态。未留下任何证据的在途写入无法由新主完整识别。
+- 首次确认前可以发起 Release。若 LB 观察到 Reserve 切换为 Release，核查保留清单时遇到暂时性读取错误，当前进程会保留观察记录并重试。排除旧操作风险后才写入 ReleaseInProgress。若在此之前切主，新主只看到空 status 的 Release，无法区分首次处理和回执丢失，会报告 ReleaseHistoryUnknown，须核实原请求与清理历史。
+- 删除普通 Claim 时，即使 status 丢失，若其他部署的 LB 上仍有该 Claim UID，控制器也会保留 Finalizer，不修改其他部署的 LB。请核实部署归属和原保留记录，待负责方完成清理后由控制器重新核验。
+- 未决写入在 Service binding 的 unresolvedWrites 或 Claim message 的 UnresolvedIncusWrite 中记录。逐址核查服务端最终操作及回滚，保留证据，未能排除迟到写入前禁止交接。原进程仍持有争议记录时须在核实后重启，重新核对持久状态。未留下任何证据的在途写入无法由新主完整识别。
 - 收窄范围、卸载和回退遵循[运维说明](operations.md)。先在原配置处理全部责任，保留共享 CRD、策略、Binding 和其他部署的权限。不要删除整个安装目录。只有全局清理完成并撤销全部外部写权限后才可单独移除共享准入和 CRD。
