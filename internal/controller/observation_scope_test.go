@@ -4,8 +4,10 @@ import (
 	"context"
 	"testing"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/protection"
 	core "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func TestAddressLossInvalidatesConfirmedSiblings(t *testing.T) {
@@ -58,6 +60,74 @@ func TestAddressLossInvalidatesConfirmedSiblings(t *testing.T) {
 			}
 			if a.Status.Result != "Invalidated" || b.Status.Result != "Invalidated" {
 				t.Errorf("after restart with original snapshot: A=%s B=%s", a.Status.Result, b.Status.Result)
+			}
+		})
+	}
+}
+
+// Pause after the old worker has read its object, before it can observe
+// Incus. The successor completes a real release and switch in that gap.
+type ownershipReadBarrier struct {
+	client.Reader
+	onClaim bool
+	after   func()
+}
+
+func (k *ownershipReadBarrier) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if err := k.Reader.Get(ctx, key, obj, opts...); err != nil {
+		return err
+	}
+	_, isClaim := obj.(*claim)
+	if k.after != nil && isClaim == k.onClaim {
+		f := k.after
+		k.after = nil
+		f()
+	}
+	return nil
+}
+
+func TestStaleHoldCannotStopReleasedSuccessor(t *testing.T) {
+	for _, key := range []string{"service", "claim"} {
+		t.Run(key, func(t *testing.T) {
+			f, m := claimFixture(t)
+			second := f.get().DeepCopy()
+			second.Name, second.UID, second.ResourceVersion = "second", "second", ""
+			second.Spec.Ports[0].NodePort = 31082
+			f.steps(5)
+			c := makeClaim(t, f, explicit("held", f.get()))
+			old := f.r
+			req := f.req
+			if key == "claim" {
+				req.NamespacedName = client.ObjectKeyFromObject(c)
+			}
+			barrier := &ownershipReadBarrier{Reader: f.k, onClaim: key == "claim", after: func() {
+				f.restart()
+				c.Spec.Intent, c.Spec.RequestID = lbapi.IntentRelease, "release"
+				c.Generation++
+				if err := f.k.Update(f.ctx, c); err != nil {
+					t.Fatal(err)
+				}
+				c = runClaim(t, f, c, 4)
+				if !released(c) {
+					t.Fatal("release incomplete", c.Status.Result)
+				}
+				f.request(vipB)
+				f.steps(7)
+				if e := f.k.Create(f.ctx, second); e != nil {
+					t.Fatal(e)
+				}
+				orig := f.req
+				f.req.NamespacedName = client.ObjectKeyFromObject(second)
+				f.steps(6)
+				f.req = orig
+				if m.lbs[vipA].uid != "second" || len(m.lbs[vipA].rules.Ports) != 1 {
+					t.Fatal("successor not established")
+				}
+			}}
+			old.Reader = barrier
+			_, _ = old.Reconcile(f.ctx, req)
+			if barrier.after != nil || m.lbs[vipA].uid != "second" || len(m.lbs[vipA].rules.Ports) != 1 {
+				t.Fatal("missing handoff or stale view stopped successor")
 			}
 		})
 	}

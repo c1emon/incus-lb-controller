@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 
-	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	"github.com/c1emon/incus-lb-controller/internal/protection"
 	corev1 "k8s.io/api/core/v1"
@@ -204,7 +203,7 @@ func (r *reconcileView) prune(ctx context.Context, s *corev1.Service) error {
 			// A different same-deployment owner is not a successor
 			// while an explicit hold excludes that user. Reduce only
 			// under the actual Incus identity, never the queued Service.
-			if r.excludedOwner(snap) {
+			if r.excludedOwner(ctx, snap) {
 				err = errors.Join(err, r.reduce(ctx, snap, nil))
 			}
 			continue
@@ -217,16 +216,9 @@ func (r *reconcileView) prune(ctx context.Context, s *corev1.Service) error {
 	return err
 }
 
-func (r *reconcileView) excludedOwner(snap incus.Snapshot) bool {
-	if snap.Owner.DeploymentUID != r.DeploymentUID || snap.Owner.UID == "" || !r.WatchNamespaces.Contains(snap.Owner.Namespace) {
-		return false
-	}
+func (r *reconcileView) excludedOwner(ctx context.Context, snap incus.Snapshot) bool {
 	for _, c := range r.stopClaims(snap.VIP) {
-		if c.Spec.Intent != lbapi.IntentReserve || address(c.Spec.VIP) != snap.VIP || !r.identified(c) || !sameRound(c) || ownerMatches(c, snap.Owner) {
-			continue
-		}
-		state := requestFacts(c).Derive()
-		if state.History == protection.Confirmed || state.History == protection.Invalidated {
+		if r.excludes(ctx, c, snap) {
 			return true
 		}
 	}
@@ -246,7 +238,7 @@ func (r *reconcileView) forwardingService(ctx context.Context, s *corev1.Service
 		r.metrics.setCleanup(snap.Reservation, source, true)
 		return nil
 	}
-	if in.shutdown() || removedFromSpec(s, f) || r.excludedOwner(snap) {
+	if in.shutdown() || removedFromSpec(s, f) || r.excludedOwner(ctx, snap) {
 		return nil
 	}
 	records, sources := readPublications(s)

@@ -96,18 +96,41 @@ func (r *reconcileView) stopClaims(ip netip.Addr) claimSet {
 	return r.claims
 }
 
-// A checkpoint may have changed resourceVersion. Attest the original
-// request again and retain all current operation records in the status CAS.
-func (r *reconcileView) persistInterruption(ctx context.Context, original *claim) error {
+// A checkpoint can change the version. A release, a replacement or
+// another request invalidates authority derived from the old observation.
+func (r *reconcileView) liveReserve(ctx context.Context, original *claim) (*claim, error) {
 	var live claim
 	if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(original), &live); err != nil {
+		return nil, err
+	}
+	if live.UID != original.UID || !r.scope(&live) || live.Spec.Intent != lbapi.IntentReserve || !r.identified(&live) ||
+		!sameRound(&live) || requestFacts(&live).Reserve != requestFacts(original).Reserve {
+		return nil, incus.ErrConflict
+	}
+	return &live, nil
+}
+
+func (r *reconcileView) persistInterruption(ctx context.Context, original *claim) error {
+	live, err := r.liveReserve(ctx, original)
+	if err != nil {
 		return err
 	}
-	if live.UID != original.UID || live.Spec.Intent != lbapi.IntentReserve || !r.identified(&live) ||
-		!sameRound(&live) || requestFacts(&live).Reserve != requestFacts(original).Reserve {
-		return incus.ErrConflict
+	return r.invalid(ctx, live)
+}
+
+// A different owner can be a legitimate successor. The exclusion must
+// still be in force after reading the actual Incus owner.
+func (r *reconcileView) excludes(ctx context.Context, c *claim, s incus.Snapshot) bool {
+	if c.Spec.Intent != lbapi.IntentReserve || address(c.Spec.VIP) != s.VIP || !r.identified(c) || !sameRound(c) || ownerMatches(c, s.Owner) ||
+		s.Owner.DeploymentUID != r.DeploymentUID || s.Owner.UID == "" || !r.WatchNamespaces.Contains(s.Owner.Namespace) {
+		return false
 	}
-	return r.invalid(ctx, &live)
+	live, err := r.liveReserve(ctx, c)
+	if err != nil || address(live.Spec.VIP) != s.VIP || ownerMatches(live, s.Owner) {
+		return false
+	}
+	state := requestFacts(live).Derive()
+	return state.History == protection.Confirmed || state.History == protection.Invalidated
 }
 
 // confirm is the sole writer of explicit Reserved receipts. First eligibility

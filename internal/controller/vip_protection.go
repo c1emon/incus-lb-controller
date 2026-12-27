@@ -101,6 +101,9 @@ func (r *Reconciler) stopEvidence(c *claim, s incus.Snapshot, services []corev1.
 // A Claim can run before the Service key. Apply the same NodePort pruning
 // so that a removed TCP listener cannot take down an unrelated UDP port.
 func (r *reconcileView) stopAffected(ctx context.Context, c *claim, snap incus.Snapshot, services []corev1.Service) error {
+	if snap.Owner.UID != "" && !ownerMatches(c, snap.Owner) && !r.excludes(ctx, c, snap) {
+		return incus.ErrConflict
+	}
 	for i := range services {
 		s := &services[i]
 		if r.serviceOwner(s) != snap.Owner || !ownerMatches(c, snap.Owner) {
