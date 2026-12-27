@@ -53,15 +53,17 @@ func (r *Reconciler) warn(s *corev1.Service, reason, message string) {
 // A direct Service read and resourceVersion-guarded writes prevent an older
 // request from publishing a candidate after an annotation or policy change.
 func (controller *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var admissionErr error
+	if controller.CheckAdmission != nil {
+		admissionErr = controller.CheckAdmission(ctx)
+	}
 	r, viewErr := controller.view(ctx)
 	if r.inventoryErr != nil {
 		ctrl.LoggerFrom(ctx).Error(r.inventoryErr, "cannot localize Service operations")
 	}
-	if controller.CheckAdmission != nil {
-		if err := controller.CheckAdmission(ctx); err != nil {
-			r.incompleteView = true
-			return ctrl.Result{}, errors.Join(err, viewErr, r.shrink(ctx))
-		}
+	if admissionErr != nil {
+		r.incompleteView = true
+		return ctrl.Result{}, errors.Join(admissionErr, viewErr, r.shrink(ctx))
 	}
 	if viewErr == nil && r.inventoryErr == nil && (r.flushStops(ctx) || r.resume(ctx)) {
 		r, viewErr = controller.view(ctx)

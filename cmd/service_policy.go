@@ -9,24 +9,30 @@ import (
 	"strings"
 
 	"github.com/c1emon/incus-lb-controller/config/claims"
+	"github.com/c1emon/incus-lb-controller/internal/controller"
 	admission "k8s.io/api/admissionregistration/v1"
 	auth "k8s.io/api/authentication/v1"
+	coord "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 )
 
 type policyGuard struct {
-	reader   client.Reader
-	writer   client.Writer
-	expected admission.ValidatingAdmissionPolicy
-	username string
-	verified bool
+	reader     client.Reader
+	writer     client.Writer
+	expected   admission.ValidatingAdmissionPolicy
+	username   string
+	verified   bool
+	lease      client.ObjectKey
+	pendingGap string
 }
 
 func newPolicyGuard(reader client.Reader, writer client.Writer, namespace string) (*policyGuard, error) {
-	g := &policyGuard{reader: reader, writer: writer, username: "system:serviceaccount:" + namespace + ":incus-lb-controller"}
+	g := &policyGuard{lease: client.ObjectKey{Name: controller.LeaseName, Namespace: namespace}, reader: reader, writer: writer, username: "system:serviceaccount:" + namespace + ":incus-lb-controller"}
 	raw, _, _ := strings.Cut(claims.ServicePolicy, "\n---")
 	if e := yaml.UnmarshalStrict([]byte(raw), &g.expected); e != nil {
 		return nil, e
@@ -36,7 +42,7 @@ func newPolicyGuard(reader client.Reader, writer client.Writer, namespace string
 
 // Called before starting the manager, then by its single worker on takeover
 // and on every new view. Do not cache service policy or binding results.
-func (g *policyGuard) check(ctx context.Context) error {
+func (g *policyGuard) inspect(ctx context.Context) error {
 	if !g.verified {
 		var review auth.SelfSubjectReview
 		if err := g.writer.Create(ctx, &review); err != nil {
@@ -51,19 +57,31 @@ func (g *policyGuard) check(ctx context.Context) error {
 	var b admission.ValidatingAdmissionPolicyBinding
 	key := client.ObjectKey{Name: g.expected.Name}
 	if err := g.reader.Get(ctx, key, &p); err != nil {
+		if apierrors.IsNotFound(err) {
+			return errors.Join(errAdmissionGap, err)
+		}
 		return fmt.Errorf("read Service policy: %w", err)
 	}
 	if err := g.reader.Get(ctx, key, &b); err != nil {
+		if apierrors.IsNotFound(err) {
+			return errors.Join(errAdmissionGap, err)
+		}
 		return fmt.Errorf("read Service policy binding: %w", err)
 	}
-	return g.validate(&p, &b)
+	if err := g.validate(&p, &b); err != nil {
+		if errors.Is(err, errAwaitingTypeCheck) {
+			return err
+		}
+		return errors.Join(errAdmissionGap, err)
+	}
+	return nil
 }
 func (g *policyGuard) validate(p *admission.ValidatingAdmissionPolicy, b *admission.ValidatingAdmissionPolicyBinding) error {
 	if p.DeletionTimestamp != nil || b.DeletionTimestamp != nil || b.Spec.PolicyName != g.expected.Name || b.Spec.MatchResources != nil || b.Spec.ParamRef != nil || !slices.Contains(b.Spec.ValidationActions, admission.Deny) {
 		return errors.New("Service admission Deny binding inactive or restricted")
 	}
-	if p.Generation < 1 || p.Status.ObservedGeneration != p.Generation || p.Status.TypeChecking == nil || len(p.Status.TypeChecking.ExpressionWarnings) != 0 {
-		return errors.New("Service policy type checking incomplete or failed")
+	if p.Status.TypeChecking != nil && len(p.Status.TypeChecking.ExpressionWarnings) > 0 {
+		return errors.New("Service policy type checking failed")
 	}
 	spec := p.Spec.DeepCopy()
 	if len(spec.Variables) == 0 || spec.MatchConstraints == nil {
@@ -94,5 +112,48 @@ func (g *policyGuard) validate(p *admission.ValidatingAdmissionPolicy, b *admiss
 	if !equality.Semantic.DeepEqual(*spec, g.expected.Spec) {
 		return errors.New("unexpected Service admission scope or validation")
 	}
+	if p.Generation < 1 || p.Status.ObservedGeneration != p.Generation || p.Status.TypeChecking == nil {
+		return errAwaitingTypeCheck
+	}
 	return nil
+}
+
+const gapAnnotation = "incus-lb.clemon.icu/admission-gap"
+
+var errAdmissionGap = errors.New("Service admission gap requires manual verification")
+var errAwaitingTypeCheck = errors.New("awaiting Service policy type checking")
+
+func (g *policyGuard) check(ctx context.Context) error {
+	return g.checkLease(ctx, g.inspect(ctx))
+}
+
+// The existing Lease survives manager replacement. A successful policy
+// check cannot release this fence. Only an operator may remove the event.
+func (g *policyGuard) checkLease(ctx context.Context, inspection error) error {
+	if errors.Is(inspection, errAdmissionGap) && g.pendingGap == "" {
+		g.pendingGap = string(uuid.NewUUID())
+	}
+	if inspection != nil && g.pendingGap == "" {
+		return inspection
+	}
+	var lease coord.Lease
+	if err := g.reader.Get(ctx, g.lease, &lease); err != nil {
+		return errors.Join(inspection, fmt.Errorf("check admission gap on election Lease: %w", err))
+	}
+	if event, ok := lease.Annotations[gapAnnotation]; ok {
+		g.pendingGap = ""
+		return errors.Join(inspection, fmt.Errorf("%w on Lease %s event %s", errAdmissionGap, g.lease, event))
+	}
+	if g.pendingGap == "" {
+		return inspection
+	}
+	if lease.Annotations == nil {
+		lease.Annotations = map[string]string{}
+	}
+	lease.Annotations[gapAnnotation] = g.pendingGap
+	if err := g.writer.Update(ctx, &lease); err != nil {
+		return errors.Join(inspection, errAdmissionGap, err)
+	}
+	g.pendingGap = ""
+	return errors.Join(inspection, errAdmissionGap)
 }

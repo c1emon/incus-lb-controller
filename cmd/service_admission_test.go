@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	coord "k8s.io/api/coordination/v1"
 	"os"
 	"testing"
 	"time"
@@ -105,6 +107,11 @@ func TestServiceAdmission(t *testing.T) {
 	policy.Status.ObservedGeneration = policy.Generation
 	policy.Status.TypeChecking = &admission.TypeChecking{}
 	must(admin.Status().Update(ctx, &policy))
+	lease := &coord.Lease{ObjectMeta: metav1.ObjectMeta{Name: g.lease.Name, Namespace: g.lease.Namespace}}
+	must(admin.Create(ctx, lease))
+	if g.checkLease(ctx, context.DeadlineExceeded) == nil {
+		t.Fatal("read timeout ignored")
+	}
 	must(g.check(ctx))
 	var binding admission.ValidatingAdmissionPolicyBinding
 	must(admin.Get(ctx, key, &binding))
@@ -130,4 +137,25 @@ func TestServiceAdmission(t *testing.T) {
 	if g.check(ctx) == nil {
 		t.Fatal("missing binding")
 	}
+	must(admin.Get(ctx, g.lease, lease))
+	if lease.Annotations[gapAnnotation] == "" {
+		t.Fatal("gap missing")
+	}
+	binding.ObjectMeta = metav1.ObjectMeta{Name: key.Name}
+	must(admin.Create(ctx, &binding))
+	successor, err := newPolicyGuard(lb, lb, "incus-lb-system")
+	must(err)
+	if successor.check(ctx) == nil {
+		t.Fatal("gap cleared on takeover")
+	}
+	stale := lease.DeepCopy()
+	lease.Spec.HolderIdentity = new("new-leader")
+	must(admin.Update(ctx, lease))
+	delete(stale.Annotations, gapAnnotation)
+	if !apierrors.IsConflict(admin.Update(ctx, stale)) {
+		t.Fatal("stale release")
+	}
+	delete(lease.Annotations, gapAnnotation)
+	must(admin.Update(ctx, lease))
+	must(successor.check(ctx))
 }
