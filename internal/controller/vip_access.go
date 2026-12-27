@@ -23,7 +23,7 @@ func (r *reconcileView) services(ctx context.Context) ([]corev1.Service, error) 
 	return services, nil
 }
 
-// Only dispute collection may consume a partially listed namespace set.
+// Partial results can prove a risk or a specific UID match, never absence.
 func (r *reconcileView) serviceInventory(ctx context.Context) ([]corev1.Service, error) {
 	ns := []string(r.WatchNamespaces)
 	if len(ns) == 0 {

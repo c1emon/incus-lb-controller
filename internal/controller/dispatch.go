@@ -167,20 +167,18 @@ func (r *reconcileView) verifyLocation(ctx context.Context, c *claim, ip netip.A
 	if c == nil || !r.scope(c) || !r.protectionAddress(c, ip) {
 		return incus.ErrConflict
 	}
-	if c.Spec.ReleasePolicy != lbapi.ReleasePolicyExplicit {
-		return nil
-	}
-	if !r.identified(c) {
+	if c.Spec.ReleasePolicy == lbapi.ReleasePolicyExplicit && !r.identified(c) {
 		return incus.ErrConflict
 	}
-	locations, err := r.locations(ctx, c)
+	known, err := r.locations(ctx, c)
 	if err != nil {
 		return err
 	}
-	if generation == 0 && len(locations) == 0 || generation > 0 && len(locations) == 1 && locations[ip] == generation {
-		return nil
+	positions, err := r.collectPositions(c, known, ip)
+	if err != nil || positions[ip] != generation {
+		return errors.Join(incus.ErrConflict, err)
 	}
-	return incus.ErrConflict
+	return nil
 }
 
 func (r *reconcileView) authorizeMark(ctx context.Context, f protection.Facts, s operationSubject, old incus.Snapshot, change markChange, cs claimSet, services []core.Service, resolved string) error {

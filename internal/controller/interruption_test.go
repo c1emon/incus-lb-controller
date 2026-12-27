@@ -4,9 +4,56 @@ import (
 	"context"
 	"testing"
 
+	"github.com/c1emon/incus-lb-controller/internal/incus"
+
 	core "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+type missingReservations struct{ *testLBStore }
+
+func (missingReservations) Reservations(context.Context, string) ([]incus.Reservation, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func TestServiceStopWhenAdmissionAndIncusInventoryFail(t *testing.T) {
+	f, m := claimFixture(t)
+	f.steps(5)
+	f.edit(func(s *core.Service) { s.Spec.Ports[0].NodePort++ })
+	f.r.CheckAdmission = func(context.Context) error { return context.DeadlineExceeded }
+	f.r.Store = missingReservations{m}
+	if f.step() == nil || len(m.lbs[vipA].rules.Ports) != 0 || m.lbs[vipA].uid == "" {
+		t.Fatal("did not stop revoked Service listener using its Binding")
+	}
+}
+
+func TestDirectStopWhenIncusInventoryFails(t *testing.T) {
+	for _, failWrite := range []bool{false, true} {
+		f, m := claimFixture(t)
+		f.steps(5)
+		c := makeClaim(t, f, explicit("x", f.get()))
+		original := m.lbs[vipA].rules.Backends[0].TargetPort
+		misroute(t, f, m)
+		f.r.Store = missingReservations{m}
+		if failWrite {
+			m.disableFailure = vipA
+		}
+		c = attemptClaim(t, f, c)
+		if c.Status.Result != "Invalidated" || !failWrite && len(m.lbs[vipA].rules.Ports) != 0 {
+			t.Errorf("missed direct evidence, stop failure=%t result=%s", failWrite, c.Status.Result)
+		}
+		if len(m.lbs[vipA].rules.Ports) > 0 {
+			m.lbs[vipA].rules.Backends[0].TargetPort = original
+		}
+		f.restart()
+		for range 3 {
+			c = attemptClaim(t, f, c)
+		}
+		if c.Status.Result != "Invalidated" {
+			t.Error("misrouting forgotten after restart", c.Status.Result)
+		}
+	}
+}
 
 type failedSecondNamespace struct{ client.Reader }
 

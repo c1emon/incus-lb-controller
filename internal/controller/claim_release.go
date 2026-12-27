@@ -149,22 +149,20 @@ func (r *reconcileView) drop(ctx context.Context, c *claim, ip netip.Addr) error
 }
 
 func (r *reconcileView) deleteClaim(ctx context.Context, c *claim) error {
-	entries, e := r.locations(ctx, c)
+	known, e := r.locations(ctx, c)
 	if e != nil {
 		return e
 	}
-	for a, generation := range entries {
-		if !r.validProtection(c, a, generation) {
-			return errors.New("invalid protection scope or generation")
-		}
+	entries, e := r.collectPositions(c, known)
+	if e != nil {
+		return e
 	}
-	for _, raw := range []string{c.Spec.VIP, c.Status.CurrentVIP, c.Status.CandidateVIP, c.Status.RetiringVIP} {
-		if raw != "" {
-			a := address(raw)
-			entries[a] = 0
-			if !r.protectionAddress(c, a) || r.unresolved(a) {
-				return incus.ErrUncertain
-			}
+	// A third desired address may still be unallocated. It is a blocker
+	// for finalization but does not grant ownership of any existing LB.
+	entries[address(c.Spec.VIP)] = 0
+	for ip := range entries {
+		if !r.protectionAddress(c, ip) || r.unresolved(ip) {
+			return incus.ErrUncertain
 		}
 	}
 	for a := range entries {

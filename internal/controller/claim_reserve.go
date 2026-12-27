@@ -131,7 +131,8 @@ func (r *reconcileView) reserve(ctx context.Context, c *claim) error {
 	if st.Result == lbapi.ResultInvalidated && st.RequestID == c.Spec.RequestID {
 		return nil
 	}
-	if !c.Spec.RequireAllocated && c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete && (st.CurrentVIP == "" || st.ObservedGeneration != c.Generation) {
+	lostSlot := st.Protection != nil && !refers(c, address(st.Protection.VIP))
+	if c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete && (lostSlot || !c.Spec.RequireAllocated && (st.CurrentVIP == "" || st.ObservedGeneration != c.Generation)) {
 		if changed, e := r.restoreLocations(ctx, c); e != nil || changed {
 			return e
 		}
@@ -159,6 +160,9 @@ func (r *reconcileView) reserve(ctx context.Context, c *claim) error {
 		}
 		if e := r.drop(ctx, c, address(old)); e != nil {
 			return e
+		}
+		if p := st.Protection; c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete && p != nil && address(p.VIP) == address(old) {
+			st.Protection = nil
 		}
 		if old == st.RetiringVIP {
 			st.RetiringVIP = ""

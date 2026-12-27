@@ -53,3 +53,22 @@ func TestDispatchChecksEntireMarkTransition(t *testing.T) {
 		})
 	}
 }
+
+func TestOrdinaryDispatchRejectsNewForeignFamily(t *testing.T) {
+	f, m := claimFixture(t)
+	c := emptyProtection(t, f, lbapi.ReleasePolicyOnDelete)
+	injected := false
+	f.r.CheckAdmission = func(context.Context) error {
+		if op := runClaim(t, f, c, 0).Status.PendingOperations[vipA.String()].Operation; op != nil && op.Phase == "Dispatching" {
+			injected = true
+			m.lbs[vip6] = storedLB{deploymentUID: f.r.DeploymentUID}
+			m.marks[vip6] = slices.Clone(m.marks[vipA])
+		}
+		return nil
+	}
+	f.r.Store = observingStore{m, func(a, b incus.Snapshot) { t.Error("ordinary deletion bypassed scope recheck") }}
+	c = attemptClaim(t, f, c)
+	if !injected || len(c.Finalizers) != 1 || len(m.marks[vipA]) != 1 || len(m.marks[vip6]) != 1 {
+		t.Fatal("cross-family conflict at dispatch changed protection")
+	}
+}

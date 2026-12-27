@@ -24,6 +24,7 @@ type reconcilePass struct {
 	candidateRules            map[corev1.IPFamily]incus.Rules
 	acknowledged              map[corev1.IPFamily]netip.Addr
 	unrecorded                []netip.Addr
+	retired                   []netip.Addr // retain addresses until the finalizer CAS
 	lostPublications          []netip.Addr
 	inputReason, inputMessage string
 	frozen                    map[corev1.IPFamily]bool
@@ -80,7 +81,7 @@ func (p *reconcilePass) saveBinding(ctx context.Context) (bool, error) {
 		if _, bound := s.Annotations[lbapi.BindingAnnotation]; !bound && !slices.Contains(s.Finalizers, lbapi.ServiceFinalizer) {
 			return false, nil
 		}
-		if err := p.authorizeFinish(ctx, operationSubject{service: s, binding: p.b}, len(p.unrecorded) == 0); err != nil {
+		if err := p.authorizeFinish(ctx, operationSubject{service: s, binding: p.b}, len(p.unrecorded) == 0, p.retired...); err != nil {
 			return false, err
 		}
 		delete(s.Annotations, lbapi.BindingAnnotation)

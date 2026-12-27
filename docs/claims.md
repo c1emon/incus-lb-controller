@@ -73,7 +73,9 @@ Service 的 `IPRequestSatisfied` 按族记录发布所用的 Service `resourceVe
 
 - 首次超时保留未确认。曾确认后超时保留互斥，明确中断则永久失效。A@1、B@2 依次失效后，A@3 必须独立核实首次资格。仅删除推进观察代次时沿用已核实的原轮。提前 Release 已有启动检查点时可接续，已完成时只补回执。
 - 只有 OnDelete 且 requireAllocated 为 false 时，才允许同部署范围内同族换址。异主、跨族、代次超前或显式多地址均阻止清理。兄弟保护有事件时可独立移除符合条件的标记，不能抹去事件归属或删除 LB。
+- 地址槽和标记丢失时，有效的 `status.protection` 仍阻止其他主体接管和回收。普通 Claim 只有在原 UID、部署、地址、代次与完整清单相符，且能唯一确定原地址时才恢复槽位。提交释放成功或移除清理保障前，再读取同一网络上的 Claim 和 Service 未决记录。
 - Service LIST 失败时，若直读和完整规则证明 TCP 443 已撤销、UDP 443 合法，且可安全裁剪、无转发风险未决写，只撤 TCP 和不再使用的后端。确有危险且可能有迟到转发写时整址停转，UDP 连带停止不构成失效。仅有争议不触发停转。未核实归属或规则时禁止盲写。
+- Incus 清单读取失败时，仍可按已知 VIP 单独核实危险。其他命名空间不可读、停转失败或准入暂停，都不能抹掉已确认的 LB 消失、归属冲突或端点误投。证据只适用于原请求实例及受影响的端点。
 
 ## 旧测试协议切换与回退
 
@@ -95,6 +97,8 @@ Service 的 `IPRequestSatisfied` 按族记录发布所用的 Service `resourceVe
 ## 未决操作人工核实
 
 从日志按 subject、vip、operation 和 phase 定位原 UID，再核对部署 UID、Incus endpoint、项目和网络。Prepared 无发送权，可由控制器按原版本撤销。Settled 等待实际状态复核。Dispatching 缺少终结证据，即使当前规则符合预期也不能重发。不得以等待时长、连续 GET、ETag 变化或重启解阻。
+
+Claim 发起并能核实归属的停转记录在原 Claim 上，即使 Service 尚在。单次紧急停转的调用已明确终结，后置读取或清除检查点失败时，原任期可按同一主体、网络、VIP、批次、修订号和原使用者复查。切主、增加尝试或更换使用者后，原终结证据不能单独解除争议。
 
 1. 隔离旧执行者，核实对应服务端调用、全部迟到执行与回滚已结束。无法核实就保留阻塞。核对当前归属、使用者、规则、标记、其他主体和待报事件。
 2. 例如，已证明指定 PUT 成功终结，重新直读原主体，检查 UID、resourceVersion、网络、VIP、operation.id 及 Dispatching 阶段仍与核实时一致。使用受信身份按该 resourceVersion 条件更新，仅将该 operation 的 phase 改为 Settled、outcome 改为 Succeeded。Claim 使用 status 子资源，Service 只改 Binding 内该记录。明确拒绝或已证明未发送时分别使用 Rejected 或 Unsent。冲突后重新核实，交由控制器复查后置条件及清除记录。

@@ -243,29 +243,41 @@ func (r *reconcileView) forwardingService(ctx context.Context, s *corev1.Service
 }
 
 func (r *reconcileView) shrink(ctx context.Context) error {
+	// Check the queue item's addresses independently of the network
+	// inventory. LIST can fail even when ReadVIP and the owner are readable.
+	seen, err := r.shrinkClaim(ctx, r.initiator, false)
 	entries, e := r.Store.Reservations(ctx, r.DeploymentUID)
 	for _, o := range entries {
-		if !r.allowedAddress(o.VIP) || o.Owner.UID != "" && !r.WatchNamespaces.Contains(o.Owner.Namespace) {
+		if seen[o.VIP] || !r.allowedAddress(o.VIP) || o.Owner.UID != "" && !r.WatchNamespaces.Contains(o.Owner.Namespace) {
 			continue
 		}
-		e = errors.Join(e, r.shrinkVIP(ctx, o.VIP, &o.Owner))
+		seen[o.VIP] = true
+		err = errors.Join(err, r.shrinkVIP(ctx, o.VIP, &o.Owner))
 	}
-	return e
+	return errors.Join(err, e)
 }
 
-// A pending write prevents progress on the Claim, but never prevents
-// checking its own addresses for forwarding that must stop.
-func (r *reconcileView) blockedClaim(ctx context.Context, c *claim) error {
+func (r *reconcileView) shrinkClaim(ctx context.Context, c *claim, disputedOnly bool) (map[netip.Addr]bool, error) {
+	seen := map[netip.Addr]bool{}
+	if c == nil {
+		return seen, nil
+	}
 	var err error
 	for ip := range claimVIPs(c) {
 		if !r.protectionAddress(c, ip) {
 			continue
 		}
 		r.observeStopRisk(ip, claimSet{c.Name: c}, nil)
-		if r.unresolved(ip) {
+		if !disputedOnly || r.unresolved(ip) {
+			seen[ip] = true
 			err = errors.Join(err, r.shrinkVIP(ctx, ip, nil))
 		}
 	}
+	return seen, err
+}
+
+func (r *reconcileView) blockedClaim(ctx context.Context, c *claim) error {
+	_, err := r.shrinkClaim(ctx, c, true)
 	return errors.Join(incus.ErrUncertain, err, r.withdrawReceipt(ctx, c, incus.ErrUncertain))
 }
 

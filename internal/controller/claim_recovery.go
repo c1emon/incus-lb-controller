@@ -247,25 +247,25 @@ func (r *reconcileView) restoreLocations(ctx context.Context, c *claim) (bool, e
 	if e != nil {
 		return false, e
 	}
+	if _, err := r.collectPositions(c, known); err != nil {
+		return false, err
+	}
 	st := c.Status
-	var slots []netip.Addr
-	for _, raw := range []string{st.CurrentVIP, st.CandidateVIP, st.RetiringVIP} {
-		if raw != "" {
-			slots = append(slots, address(raw))
+	// A single verified ordinary hold can restore a lost slot. Do not
+	// infer which side of a move was current when evidence is ambiguous.
+	if p := st.Protection; p != nil && !refers(c, address(p.VIP)) {
+		if st.CurrentVIP != "" || st.CandidateVIP != "" || st.RetiringVIP != "" ||
+			st.CurrentVIPGeneration != 0 && st.CurrentVIPGeneration != p.Generation ||
+			len(known) > 0 && (len(known) != 1 || known[address(p.VIP)] != p.Generation) {
+			return false, errors.New("ambiguous ordinary hold")
 		}
-	}
-	var marks []protection.Location
-	for ip, g := range known {
-		marks = append(marks, protection.Location{Deployment: r.DeploymentUID, VIP: ip, Generation: g})
-	}
-	if _, ok := r.claimScope(c).Collect(slots, marks, true); !ok {
-		return false, errors.New("ambiguous Claim inventory")
+		st.CurrentVIP, st.CurrentVIPGeneration = p.VIP, p.Generation
 	}
 	for a, g := range known {
 		if !r.validProtection(c, a, g) {
 			return false, errors.New("invalid protection scope or generation")
 		}
-		if refers(c, a) {
+		if address(st.CurrentVIP) == a || refers(c, a) {
 			continue
 		}
 		if st.CurrentVIP == "" {

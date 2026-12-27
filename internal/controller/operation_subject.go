@@ -82,6 +82,21 @@ type heldOperation struct {
 }
 type operationSet map[netip.Addr][]heldOperation
 
+// A view collected before a previous Incus write is insufficient for
+// dispatch or finalization. Both gates require a fresh complete inventory.
+func (r *reconcileView) currentInventory(ctx context.Context) (claimSet, []core.Service, operationSet, error) {
+	cs, err := r.listClaims(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	services, err := r.services(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	set, err := r.inventory(cs, services)
+	return cs, services, set, err
+}
+
 // Preserve conflicts as negative evidence even if finalizers or slots were
 // lost. An unknown address cannot safely be localized to one family.
 func (r *Reconciler) inventory(cs claimSet, services []core.Service) (operationSet, error) {

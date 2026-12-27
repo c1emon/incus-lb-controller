@@ -86,14 +86,18 @@ func (controller *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			var live claim
 			if err := r.Reader.Get(claimCtx, req.NamespacedName, &live); err != nil {
 				viewErr = errors.Join(viewErr, client.IgnoreNotFound(err))
-			} else if live.UID != "" && live.Generation > 0 && r.scope(&live) {
-				c = &live
-				hint = c
+			} else if live.UID != "" && live.Generation > 0 {
+				// An out-of-scope target can still carry a dispute for
+				// this network. Only a scoped Claim may initiate a write.
+				hint = &live
+				if r.scope(&live) {
+					c = &live
+				}
 			}
 		}
 	}
 	r.initiator = c
-	if viewErr != nil && (req.Namespace == "" || admissionErr != nil) {
+	if viewErr != nil && req.Namespace == "" {
 		// Inventory failure blocks allocation, but a scoped Claim read can
 		// still revoke a stale success while the Kubernetes API is healthy.
 		stopErr := r.shrink(ctx)
@@ -124,6 +128,9 @@ func (controller *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			r.metrics.listenerIdentity(req.NamespacedName, "")
 			r.metrics.pruneCleanupSlots(req.NamespacedName, "", nil)
 		}
+		if admissionErr != nil {
+			return ctrl.Result{}, errors.Join(viewErr, client.IgnoreNotFound(err), r.shrink(ctx))
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	r.active = s
@@ -136,7 +143,12 @@ func (controller *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			r.metrics.pruneListeners(s, nil)
 		}
 	}
+	// Service keys retain point-read fallback through Binding and publication
+	// even when both admission and the Incus inventory are unavailable.
 	pruneErr := r.prune(ctx, s)
+	if admissionErr != nil {
+		return ctrl.Result{}, errors.Join(viewErr, pruneErr)
+	}
 	if viewErr != nil {
 		return ctrl.Result{}, r.reportSyncError(ctx, s, errors.Join(viewErr, pruneErr))
 	}

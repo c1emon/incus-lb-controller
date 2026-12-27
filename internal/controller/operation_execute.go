@@ -60,20 +60,12 @@ func (r *reconcileView) checkDispatch(ctx context.Context, s operationSubject, c
 			return err
 		}
 	}
-	cs, e := r.listClaims(ctx)
-	if e != nil {
-		return e
-	}
-	services, e := r.services(ctx)
+	cs, services, set, e := r.currentInventory(ctx)
 	if e != nil {
 		return e
 	}
 	if !stableClaims(r.claims, cs.forScope(r.Reconciler), s, ip) {
 		return incus.ErrConflict
-	}
-	set, e := r.inventory(cs, services)
-	if e != nil {
-		return e
 	}
 	if len(set[ip]) != 1 {
 		return incus.ErrUncertain

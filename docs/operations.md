@@ -131,6 +131,8 @@ kubectl get events -A --field-selector involvedObject.kind=Service,reason=NoElig
 
 确认策略或 Deny 绑定缺失、范围失效时，控制器在本部署的选主 Lease `incus-lb-controller` 上写入 `incus-lb.clemon.icu/admission-gap`，值为 `open-<事件 ID>`。策略恢复并通过检查后转为 `review-<同一事件 ID>`。再次确认失效会生成新的事件 ID，必须重新核实。存在该键时，切主及策略恢复均不解除阻塞，`--check-cutover` 也会失败。检查超时、读权限不足或类型检查尚未完成时暂停并重试，不凭读取失败认定对象已删除。
 
+备用副本启动时确认的缺口也会写入同一 Lease。遇到续租冲突时重新读取最新版本再更新。Lease 尚未创建或 API 暂时不可用时，备用副本独立重试，直到写入成功或进程退出。若写入响应丢失，重试发现同一事件已进入 `review`，会保留该核实状态。
+
 1. 恢复准入并核实身份、范围、拒绝绑定及当前代次的类型检查。核对缺口前后的 Service UID、Binding、Finalizer、Claim 和实际 Incus 清单，包括已退出对象及槽外地址。隔离旧执行者，核实迟到与回滚，分别保留或结清每条争议。证据不足时继续阻塞。
 2. 仅由授权运维者读取当前 Lease，以一次 JSON Patch 依次 test `/metadata/uid`、`/metadata/resourceVersion`、`/metadata/annotations/incus-lb.clemon.icu~1admission-gap`，值分别为本次核实的 UID、版本和完整的 `review-<事件 ID>`。不得解除 `open-` 状态的事件。全部匹配后仅 remove 最后一条路径。续租冲突时重新读取并确认仍是同一事件。禁止删除 Lease 或修改选主字段。
 3. 复核控制器重新读取了责任清单。未观测到的缺口、记录失败且原进程消失或 Lease 丢失无法通过该标记排除，须在恢复写入前另行隔离核实。

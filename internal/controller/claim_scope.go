@@ -49,6 +49,35 @@ func (r *Reconciler) claimScope(c *claim) protection.Scope {
 	}
 }
 
+// Use one location boundary for recovery, dispatch and finalization. A
+// slot without a mark contributes a duty, never an observed generation.
+func (r *Reconciler) collectPositions(c *claim, known map[netip.Addr]int64, slots ...netip.Addr) (map[netip.Addr]int64, error) {
+	st := c.Status
+	for _, raw := range []string{st.CurrentVIP, st.CandidateVIP, st.RetiringVIP} {
+		if raw != "" {
+			slots = append(slots, address(raw))
+		}
+	}
+	if p := st.Protection; p != nil {
+		if c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete &&
+			(p.Version != lbapi.ProtectionVersion || p.DeploymentUID != r.DeploymentUID || p.ClaimUID != string(c.UID) ||
+				p.History != "Confirmed" || p.Generation != p.Effective || !r.validProtection(c, address(p.VIP), p.Generation) ||
+				p.RequestID != "" || p.Previous != nil) {
+			return nil, incus.ErrConflict
+		}
+		slots = append(slots, address(p.VIP))
+	}
+	marks := make([]protection.Location, 0, len(known))
+	for ip, g := range known {
+		marks = append(marks, protection.Location{Deployment: r.DeploymentUID, VIP: ip, Generation: g})
+	}
+	found, ok := r.claimScope(c).Collect(slots, marks, true)
+	if !ok {
+		return nil, incus.ErrConflict
+	}
+	return found, nil
+}
+
 func (c claimSet) forScope(r *Reconciler) claimSet {
 	out := claimSet{}
 	for name, x := range c {
@@ -66,7 +95,7 @@ func compatible(a, b *lbapi.ServiceReference) bool {
 	return a.Name == b.Name && a.Namespace == b.Namespace && (a.UID == "" || b.UID == "" || a.UID == b.UID)
 }
 
-// Slots track rotation. Missing slots cannot cancel an explicit hold or
+// Slots track rotation. Missing slots cannot cancel a structured hold or
 // turn unreadable protection into proof that the address is free.
 func responsible(c *claim, ip netip.Addr) bool {
 	if released(c) {
@@ -75,10 +104,12 @@ func responsible(c *claim, ip netip.Addr) bool {
 	if refers(c, ip) {
 		return true
 	}
-	if c.Spec.ReleasePolicy != lbapi.ReleasePolicyExplicit {
-		return false
-	}
 	p := c.Status.Protection
+	if c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete {
+		// The last confirmed address may predate an edit. It blocks
+		// competitors, but is never a permit to change an Incus marker.
+		return p != nil && address(p.VIP) == ip
+	}
 	if address(c.Spec.VIP) != ip && (p == nil || address(p.VIP) != ip) {
 		return false
 	}

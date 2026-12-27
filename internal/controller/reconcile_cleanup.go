@@ -107,6 +107,7 @@ func (p *reconcilePass) retire(ctx context.Context, f corev1.IPFamily, addr neti
 	if err := p.detach(ctx, res); err != nil {
 		return errors.Join(errRetirement, p.failure(f, addr, err), p.disableAddress(ctx, f, addr))
 	}
+	p.retired = append(p.retired, addr)
 	p.metrics.released(p.store.reservation(addr))
 	p.forgetPublication(f, addr)
 	if p.vipReleased != nil {

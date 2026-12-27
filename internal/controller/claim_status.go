@@ -111,8 +111,13 @@ func (r *reconcileView) withdrawReceipt(ctx context.Context, c *claim, cause err
 		readCtx, cancel := context.WithTimeout(ctx, time.Second)
 		s, err := r.Store.ReadVIP(readCtx, r.DeploymentUID, ip)
 		cancel()
-		if requestFacts(c).Derive().Observe(r.snapshotObservation(c, s, err)).History == protection.Invalidated {
-			return r.invalid(ctx, c)
+		o := r.snapshotObservation(c, s, err)
+		if o.Rules == protection.Present && hasEndpoint(c, s.Rules) {
+			services, _ := r.serviceInventory(ctx)
+			o.Impact = endpointImpact(c, s, services)
+		}
+		if requestFacts(c).Derive().Observe(o).History == protection.Invalidated {
+			return r.persistInterruption(ctx, c)
 		}
 	}
 	if c.Status.Result == lbapi.ResultReserved && c.Spec.Intent != lbapi.IntentRelease || releaseStarted(c) || len(c.Status.PendingOperations) != 0 && c.Spec.ReleasePolicy == lbapi.ReleasePolicyExplicit {

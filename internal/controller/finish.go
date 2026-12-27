@@ -27,9 +27,13 @@ func (r *reconcileView) authorizeFinish(ctx context.Context, s operationSubject,
 	} else {
 		valid = valid && s.binding.UID == string(s.service.UID) && s.binding.Version == lbapi.ProtectionVersion
 	}
+	_, _, current, err := r.currentInventory(ctx)
+	if err != nil {
+		return err
+	}
 	pending := len(s.records()) > 0
 	for _, ip := range addresses {
-		pending = pending || r.unresolved(ip)
+		pending = pending || r.unresolved(ip) || len(current[ip]) > 0
 	}
 	f := protection.Facts{
 		Subject: protection.Seen(valid), Inventory: protection.Seen(!r.incompleteView && r.inventoryErr == nil),

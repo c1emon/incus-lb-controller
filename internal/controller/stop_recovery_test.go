@@ -59,6 +59,12 @@ func checkClaimStop(t *testing.T, mode string) {
 }
 
 func TestPreviousVIPRiskOnClaimListFailure(t *testing.T) {
+	for _, target := range []string{vipB.String(), "198.51.100.42"} {
+		t.Run(target, func(t *testing.T) { checkPreviousVIPRisk(t, target) })
+	}
+}
+
+func checkPreviousVIPRisk(t *testing.T, target string) {
 	f, m := claimFixture(t)
 	f.edit(func(s *core.Service) {
 		s.Spec.Ports = append(s.Spec.Ports, core.ServicePort{Name: "udp", Protocol: "UDP", Port: 53, NodePort: 31053})
@@ -93,6 +99,13 @@ func TestPreviousVIPRiskOnClaimListFailure(t *testing.T) {
 	keys, err := claimKeys(&unstructured.Unstructured{Object: raw})
 	if err != nil || !slices.Contains(keys, vipA.String()) {
 		t.Fatal("missing pending VIP index", err)
+	}
+	if c.Spec.VIP != target {
+		c.Spec.VIP = target
+		c.Generation++
+		if err := f.k.Update(f.ctx, c); err != nil {
+			t.Fatal(err)
+		}
 	}
 	f.edit(func(s *core.Service) { s.Spec.Ports = s.Spec.Ports[1:] })
 	f.restart()
