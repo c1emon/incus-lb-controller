@@ -99,8 +99,7 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 		if (knownInvalid || renewingRequest(c)) && m.Generation == protectionGeneration(c) {
 			return true, r.clearEvent(ctx, c, s, i)
 		}
-		if m.InvalidationPending == "Confirmed" && sameRound(c) && requestFacts(c).Derive().History == protection.Confirmed &&
-			m.Generation == protectionGeneration(c) {
+		if r.confirmedInterruption(c, s) {
 			return true, r.invalid(ctx, c)
 		}
 		return true, r.unknown(ctx, c, errors.New("unattributed forwarding interruption"))
@@ -121,7 +120,8 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 	}
 	// Restore the old hold before acknowledging a new round. A lost LB
 	// during a pending renewal must not turn this into a fresh allocation.
-	restoreHold := renewing || (i < 0 && sameRound(c) && requestFacts(c).Derive().History == protection.First && refers(c, ip) && c.Generation > 1)
+	restoreHold := renewing || (i < 0 && sameRound(c) && requestFacts(c).Derive().History == protection.First &&
+		(st.Protection.Previous != nil || refers(c, ip) && st.Protection.Generation > 1))
 	if !restoreHold && !knownInvalid && requestFacts(c).Derive().History == protection.First && !(st.Result == "" && i >= 0) {
 		if c.DeletionTimestamp != nil {
 			return true, r.report(ctx, c, st, lbapi.ResultRejected, lbapi.ReasonDeleting, "waiting for Release")
@@ -178,12 +178,10 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 		n := s.Clone()
 		n.Exists = true
 		generation := protectionGeneration(c)
-		if restoreHold {
-			if !renewing {
-				generation = previousGeneration(st.Protection)
-				if generation == 0 {
-					return true, incus.ErrConflict
-				}
+		if restoreHold && !renewing {
+			generation = previousGeneration(st.Protection)
+			if generation == 0 {
+				return true, incus.ErrConflict
 			}
 		}
 		mark := incus.Mark{UID: uid, Generation: generation}

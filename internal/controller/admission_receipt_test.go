@@ -2,8 +2,9 @@ package controller
 
 import (
 	"context"
-	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"testing"
+
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 )
 
 func TestAdmissionTimeoutPreservesConfirmationHistory(t *testing.T) {

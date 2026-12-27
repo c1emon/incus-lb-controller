@@ -2,10 +2,11 @@ package controller
 
 import (
 	"context"
+	"testing"
+
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	core "k8s.io/api/core/v1"
-	"testing"
 )
 
 func TestOwnerlessStopKeepsInitiatingClaim(t *testing.T) {

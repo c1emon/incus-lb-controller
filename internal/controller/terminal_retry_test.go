@@ -3,11 +3,12 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"testing"
+
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	core "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"testing"
 )
 
 type lostDispatchResponse struct {
@@ -61,6 +62,12 @@ func TestRetryLostDispatchCancellation(t *testing.T) {
 }
 
 func TestRetryVerifiedStopCheckpoint(t *testing.T) {
+	for _, mode := range []string{"same-term", "new-term", "new-revision"} {
+		t.Run(mode, func(t *testing.T) { verifyStopRetry(t, mode) })
+	}
+}
+
+func verifyStopRetry(t *testing.T, mode string) {
 	f, m := claimFixture(t)
 	f.steps(5)
 	f.edit(func(s *core.Service) { s.Spec.Ports[0].NodePort++ })
@@ -72,10 +79,32 @@ func TestRetryVerifiedStopCheckpoint(t *testing.T) {
 	if !f.view().unresolved(vipA) || len(m.lbs[vipA].rules.Ports) != 0 {
 		t.Fatal("expected stop before failed acknowledgement")
 	}
+	switch mode {
+	case "new-term":
+		f.restart()
+	case "new-revision":
+		v := f.view()
+		s, err := v.subject(f.ctx, nil, v.serviceOwner(f.get()), vipA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = v.saveStop(f.ctx, s, vipA, appendStop(s.records()[vipA.String()].EmergencyStop), false); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for range 4 {
 		_ = f.step()
 	}
-	b, _ := f.r.loadBinding(f.get())
+	b, err := f.r.loadBinding(f.get())
+	if err != nil || b == nil {
+		t.Fatal("missing binding", err)
+	}
+	if mode != "same-term" {
+		if b.PendingOperations[vipA.String()].EmergencyStop == nil || len(m.lbs[vipA].rules.Ports) != 0 {
+			t.Fatal("reused obsolete terminal evidence")
+		}
+		return
+	}
 	if b.PendingOperations[vipA.String()].EmergencyStop != nil || len(m.lbs[vipA].rules.Ports) == 0 {
 		t.Fatal("lost stop acknowledgement")
 	}

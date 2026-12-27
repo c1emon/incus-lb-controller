@@ -2,9 +2,10 @@ package controller
 
 import (
 	"context"
+	"testing"
+
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	core "k8s.io/api/core/v1"
-	"testing"
 )
 
 func TestStopCannotDuplicateMovedMark(t *testing.T) {

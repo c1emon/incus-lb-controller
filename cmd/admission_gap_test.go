@@ -1,12 +1,13 @@
 package main
 
 import (
+	"strings"
+	"testing"
+
 	coord "k8s.io/api/coordination/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"strings"
-	"testing"
 )
 
 func TestCutoverLeaseRequiresNoGap(t *testing.T) {

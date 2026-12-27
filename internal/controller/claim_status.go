@@ -7,6 +7,7 @@ import (
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
+	"github.com/c1emon/incus-lb-controller/internal/protection"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -107,17 +108,24 @@ func (r *reconcileView) claimFailure(ctx context.Context, c *claim, e error) err
 	return err
 }
 
+func (r *Reconciler) confirmedInterruption(c *claim, s incus.Snapshot) bool {
+	if !s.Exists || s.VIP != address(c.Spec.VIP) || s.Owner.DeploymentUID != r.DeploymentUID ||
+		!r.identified(c) || !sameRound(c) || requestFacts(c).Derive().History != protection.Confirmed {
+		return false
+	}
+	i := s.Index(string(c.UID))
+	return i >= 0 && s.Claims[i].Generation == protectionGeneration(c) && s.Claims[i].InvalidationPending == "Confirmed"
+}
+
 // Incomplete views can withdraw success, never confirm or clear an event.
 func (r *reconcileView) withdrawReceipt(ctx context.Context, c *claim, cause error) error {
-	if c.Spec.Intent == lbapi.IntentReserve && r.identified(c) && c.Status.Protection.History == "Confirmed" && c.Status.Protection.Effective == protectionGeneration(c) {
+	if c.Spec.Intent == lbapi.IntentReserve && requestFacts(c).Derive().History == protection.Confirmed {
 		ip := address(c.Spec.VIP)
 		readCtx, cancel := context.WithTimeout(ctx, time.Second)
 		s, err := r.Store.ReadVIP(readCtx, r.DeploymentUID, ip)
 		cancel()
-		if err == nil && s.Exists && s.VIP == ip && s.Owner.DeploymentUID == r.DeploymentUID {
-			if i := s.Index(string(c.UID)); i >= 0 && s.Claims[i].Generation == protectionGeneration(c) && s.Claims[i].InvalidationPending == "Confirmed" {
-				return r.invalid(ctx, c)
-			}
+		if err == nil && r.confirmedInterruption(c, s) {
+			return r.invalid(ctx, c)
 		}
 	}
 	if c.Status.Result == lbapi.ResultReserved && c.Spec.Intent != lbapi.IntentRelease || releaseStarted(c) {
