@@ -64,23 +64,24 @@
 
 ### 状态模型重构验收
 
-以下按三份差异规格的需求顺序列出 43 个场景的本地证据。场景号在每份规格内从 1 开始。每行列代表性用例，同一用例可覆盖多个场景。
+以下按三份差异规格的需求顺序列出 14 条需求、47 个场景的本地证据。场景号在每份规格内从 1 开始。每行列代表性用例，同一用例可覆盖多个场景。
 
 | 规格与场景 | 需求与检查点 | 测试入口 |
 | --- | --- | --- |
-| vip-reservation-claims 1–2 | 显式请求身份，非相邻重复 ID、删除代次 | TestReusedRequestIDNeedsFreshQualification、TestMisdeletedReserveUsesOriginalGeneration、TestRequest |
-| 3–7 | 首次资格、显式确认对象、初始凭据、提前释放与丢失进度 | TestFirstVerification、TestClaimProtectsAfterExit、TestClaimAdmission、TestCancellationWatchBehindDirectRead、TestLostReleaseHistoryRemainsUnknown |
-| 8–12 | 申请隔离、部署重建、唯一负责方、单向消费和竞态 | TestClaimAdmission、TestMissingClaimDeploymentCannotBeReadopted、TestForeignProgressCannotBeAdopted、TestConsumerPreflight、TestReleaseProofInterruption、TestIntentChangeWithInitialCheckpoint |
+| vip-reservation-claims 1–3 | 显式请求身份，非相邻重复 ID、删除代次、跳过续订 | TestReleaseSkipsUnobservedRenewal、TestDeletionCannotAdvanceMarker、TestReusedRequestIDNeedsFreshQualification、TestMisdeletedReserveUsesOriginalGeneration、TestRequest |
+| 4–8 | 首次资格、显式确认对象、初始凭据、提前释放与丢失进度 | TestEarlyReleaseAfterDispute、TestInitialReserveAfterDispute、TestFirstVerification、TestClaimProtectsAfterExit、TestClaimAdmission、TestCancellationWatchBehindDirectRead、TestLostReleaseHistoryRemainsUnknown |
+| 9–13 | 申请隔离、部署重建、唯一负责方、单向消费和普通协议身份 | TestLegacyOrdinaryClaimBlocked、TestForeignProgressDuringOutage、TestClaimAdmission、TestMissingClaimDeploymentCannotBeReadopted、TestForeignProgressCannotBeAdopted、TestConsumerPreflight、TestReleaseProofInterruption、TestIntentChangeWithInitialCheckpoint |
 | incus-service-load-balancing 1–3 | Service 专属字段、正常退出、策略失效 | TestServiceAdmission、TestAdmissionOutageAllowsOnlyStop |
-| 4–8 | 同名异址、跨命名空间竞争、孤儿恢复、既有授权、缺失原主体 | TestSameNameServicesKeepIndependentListeners、TestCrossNamespaceSimultaneousRequestsWait、TestOrphanReservationRecoveredAfterRestart、TestNewClaimsAndServicesCompete、TestConcurrentApplicantBeforeDispatch、TestLocalProtectionFlow |
-| 9–11 | 移除族前后台顺序、暂留结束、同 UID 恢复 | TestUnboundShrinkOrdering、TestPendingShrink、TestDelayedReservationRecoveredAfterRestart |
+| 4 | 准入缺口持久化、跨主阻塞和旧版本解除被拒 | TestServiceAdmission |
+| 5–9 | 同名异址、跨命名空间竞争、孤儿恢复、既有授权、缺失原主体 | TestSameNameServicesKeepIndependentListeners、TestCrossNamespaceSimultaneousRequestsWait、TestOrphanReservationRecoveredAfterRestart、TestNewClaimsAndServicesCompete、TestServiceArrivesBeforeClaimDispatch、TestConcurrentApplicantBeforeDispatch、TestLocalProtectionFlow |
+| 10–12 | 移除族前后台顺序、暂留结束、同 UID 恢复 | TestUnboundShrinkOrdering、TestPendingShrink、TestDelayedReservationRecoveredAfterRestart |
 | vip-protection-recovery 1–3 | 临时故障、换轮与历史损坏 | TestProtectionHistoryOnFailover、TestFirstReserveRetriesAfterPointAndInventoryFailure、TestStopEvidenceSurvivesFailover、TestProgressUpdate、TestEarlyReleaseAndStatusLoss |
 | 4–5 | 切换条件和未知版本隔离 | TestCutover、TestBindingVersion |
-| 6–8 | 仅释放指定成员、异主留标、部分端点核实 | TestReleasePendingSiblings、TestOrdinaryCleanupRetainsFinalizerForForeignMarkAfterStatusLoss、TestPartialStopDuringServiceListFailure |
+| 6–8 | 仅释放指定成员、异主留标、部分端点核实 | TestExplicitContinuationRejectsSecondMark、TestReleasePendingSiblings、TestOrdinaryCleanupRetainsFinalizerForForeignMarkAfterStatusLoss、TestPartialStopDuringServiceListFailure |
 | 9–11 | 单主体写前记录、槽外阻塞、旧写期间释放 | TestWriteAheadMethods、TestOperationInventory、TestExitDisputeOutsideSlots、TestReleaseCannotEraseUnreportedPost |
-| 12–14 | 发送授权、迟到写、调用终结后恢复 | TestCheckpointTakeoverBarriers、TestCheckpointCAS、TestMutationOutcome、TestResumeCheckpoint、TestCompletedReleaseOnlyRefreshesObservation |
-| 15–18 | 紧急缩减、缺失规则、整址停转与无危险时保留 | TestRetryEmergencyCheckpoint、TestRuleEvidence、TestWholeStopDoesNotInvalidateLegalSibling、TestServiceListFailureAfterClaimView |
-| 19–20 | 双重超时与多轮停转 | TestIndependentTimeoutsOnTakeover、TestIndependentEmergencyBatch |
+| 12–14 | 发送授权、迟到写、调用终结后恢复 | TestRetryTerminalCheckpoint、TestCheckpointTakeoverBarriers、TestCheckpointCAS、TestMutationOutcome、TestResumeCheckpoint、TestCompletedReleaseOnlyRefreshesObservation |
+| 15–18 | 紧急缩减、缺失规则、整址停转与无危险时保留 | TestUnsentPlanPreservesUDP、TestTakeoverBeforeServiceList、TestRetryEmergencyCheckpoint、TestRuleEvidence、TestWholeStopDoesNotInvalidateLegalSibling、TestServiceListFailureAfterClaimView |
+| 19–21 | 双重超时、多轮停转和无使用者停转 | TestOwnerlessReleaseStopTimeout、TestIndependentTimeoutsOnTakeover、TestIndependentEmergencyBatch |
 
 常规 Go 测试未设置 KUBEBUILDER_ASSETS 时跳过本地控制平面用例。另用 Kubernetes 1.37.0 资产执行 `./hack/test-envtest.sh`。TestClaimAdmission 写入并重新 GET 含两类争议的完整 Status。TestServiceAdmission 由真实 API Server 执行 CEL，envtest 没有 controller-manager，策略的 observedGeneration 及 typeChecking 状态由测试提供。两套安装用 kubectl kustomize 渲染，未部署。
 
