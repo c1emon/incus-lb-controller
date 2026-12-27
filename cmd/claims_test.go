@@ -176,6 +176,26 @@ func TestClaimAdmission(t *testing.T) {
 		deny(nat.Update(ctx, copy))
 		deny(lb.Patch(ctx, copy, client.MergeFrom(c)))
 	})
+	t.Run("structured status survives CRD pruning", func(t *testing.T) {
+		base := c.Status.DeepCopy()
+		now := metav1.Now().Rfc3339Copy()
+		mark := lbapi.Marker{UID: string(c.UID), Generation: c.Generation, RequestID: c.Spec.RequestID}
+		c.Status.Release = &lbapi.ReleaseProgress{Generation: 2, Checkpoint: 2, RequestID: "release", Phase: "Started", Original: &mark}
+		c.Status.PendingOperations = map[string]lbapi.Pending{c.Spec.VIP: {
+			Subject: "Claim", UID: string(c.UID), DeploymentUID: "first", Endpoint: "https://incus.example", Project: "p", Network: "n", VIP: c.Spec.VIP, Family: "IPv4",
+			Operation:     &lbapi.Operation{ID: "one", Phase: "Dispatching", Method: "PUT", Action: "Protection", Generation: c.Generation, RequestID: c.Spec.RequestID, SourceVersion: c.ResourceVersion, Marks: []lbapi.Marker{mark}, Listeners: []string{"tcp/443"}, Postcondition: "VerifyProtection"},
+			EmergencyStop: &lbapi.EmergencyStop{Batch: "two", Revision: "three", First: now, Last: now, Prior: true},
+		}}
+		want := c.Status.DeepCopy()
+		must(lb.Status().Update(ctx, c))
+		var live lbapi.VIPReservationClaim
+		must(lb.Get(ctx, client.ObjectKeyFromObject(c), &live))
+		if !live.Status.Equal(want) {
+			t.Fatal("structured status changed on readback")
+		}
+		c.Status = base
+		must(lb.Status().Update(ctx, c))
+	})
 	deny(other.Delete(ctx, c))
 	deny(nat.Delete(ctx, second))
 	deny(other.Update(ctx, c.DeepCopy()))

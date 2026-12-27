@@ -9,6 +9,7 @@ import (
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
+	"github.com/c1emon/incus-lb-controller/internal/protection"
 	"k8s.io/apimachinery/pkg/util/uuid"
 )
 
@@ -51,7 +52,8 @@ func planOperation(s operationSubject, a, b incus.Snapshot) lbapi.Operation {
 	return op
 }
 
-func (r *reconcileView) checkDispatch(ctx context.Context, s operationSubject, ip netip.Addr, id string) error {
+func (r *reconcileView) checkDispatch(ctx context.Context, s operationSubject, old incus.Snapshot, id string) error {
+	ip := old.VIP
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -83,6 +85,18 @@ func (r *reconcileView) checkDispatch(ctx context.Context, s operationSubject, i
 	if p.EmergencyStop != nil || p.Operation == nil || p.Operation.ID != id || p.Operation.Phase != "Dispatching" || current.object.GetUID() != s.object().GetUID() || current.object.GetResourceVersion() != s.object().GetResourceVersion() {
 		return incus.ErrConflict
 	}
+	if s.service != nil && old.Owner.UID == "" && p.Operation.TargetOwner != "" {
+		if err := r.checkApplicants(ctx, old, cs, s.service, nil, services); err != nil {
+			return err
+		}
+	}
+	if c := s.claim; c != nil && c.Spec.RequireAllocated && c.Spec.Intent == lbapi.IntentReserve &&
+		requestFacts(c).Derive().History == protection.First && p.Operation.Action == "Protection" &&
+		old.Index(string(c.UID)) < 0 && c.Status.Protection.Previous == nil {
+		if err := r.allocated(ctx, c, old); err != nil {
+			return err
+		}
+	}
 	return ctx.Err()
 }
 
@@ -109,6 +123,9 @@ func (r *reconcileView) execute(ctx context.Context, old, next incus.Snapshot, u
 	if c == nil && active != nil && active.UID == s.service.UID && active.ResourceVersion != s.service.ResourceVersion {
 		return incus.ErrConflict
 	}
+	if err := r.authorizeMutation(s, old, next, uid); err != nil {
+		return err
+	}
 	op := planOperation(s, old, next)
 	prepared, err := r.prepare(ctx, s, ip, op)
 	if err != nil {
@@ -119,7 +136,7 @@ func (r *reconcileView) execute(ctx context.Context, old, next incus.Snapshot, u
 	if err != nil {
 		return err
 	}
-	err = r.checkDispatch(ctx, sending, ip, op.ID)
+	err = r.checkDispatch(ctx, sending, old, op.ID)
 	outcome := incus.Unsent
 	if err == nil {
 		if sent != nil {
@@ -180,4 +197,75 @@ func stableClaims(before, after claimSet, subject operationSubject, ip netip.Add
 		}
 	}
 	return true
+}
+
+// Verify the concrete transition after resolving its protected holder.
+// access and checkOthers establish compatibility before reaching this gate.
+func (r *reconcileView) authorizeMutation(s operationSubject, old, next incus.Snapshot, resolved string) error {
+	if old.VIP != next.VIP || old.Owner.DeploymentUID != r.DeploymentUID || next.Owner.DeploymentUID != r.DeploymentUID {
+		return incus.ErrConflict
+	}
+	facts := protection.Facts{Owner: protection.Present, Subject: protection.Present, Inventory: protection.Present, Pending: protection.Absent,
+		User: protection.Absent, Events: protection.Absent, Forwarding: protection.Absent, OtherDuties: protection.Absent}
+	if r.incompleteView || r.inventoryErr != nil {
+		facts.Inventory = protection.Unreadable
+	}
+	if r.unresolved(old.VIP) {
+		facts.Pending = protection.Present
+	}
+	if !old.Exists || old.RulesKnown {
+		facts.Rules = protection.Present
+	}
+	if !incus.EqualRules(old.Rules, incus.Rules{}) {
+		facts.Forwarding = protection.Present
+	}
+	if old.Owner.UID != "" {
+		facts.User = protection.Present
+	}
+	for _, m := range old.Claims {
+		if m.UID == resolved && s.claim != nil && string(s.claim.UID) == resolved && r.validProtection(s.claim, old.VIP, m.Generation) {
+			facts.TargetMark = protection.Present
+			continue
+		}
+		if next.Index(m.UID) < 0 {
+			return incus.ErrConflict
+		}
+		if m.InvalidationPending != "" {
+			facts.Events = protection.Present
+		}
+	}
+	require := func(a protection.Action) error {
+		if d := facts.Decide(a); !d.Allowed() {
+			return fmt.Errorf("%w: %s for %s", incus.ErrConflict, d.Missing, old.VIP)
+		}
+		return nil
+	}
+	if resolved != "" && next.Index(resolved) < 0 {
+		if err := require(protection.RemoveMark); err != nil {
+			return err
+		}
+	}
+	if old.Owner.UID != "" && old.Owner != next.Owner {
+		if s.service == nil || r.serviceOwner(s.service) != old.Owner || next.Owner.UID != "" {
+			return incus.ErrConflict
+		}
+		if err := require(protection.Detach); err != nil {
+			return err
+		}
+		facts.User = protection.Absent
+	}
+	if !next.Exists {
+		if len(next.Claims) > 0 || next.Owner.UID != "" {
+			facts.OtherDuties = protection.Present
+		}
+		return require(protection.Delete)
+	}
+	if next.Owner.UID != "" && old.Owner != next.Owner {
+		if s.service != nil && r.serviceOwner(s.service) == next.Owner {
+			facts.Source = protection.Present
+		}
+		facts.Competition = protection.Absent // access checked all eligible sources
+		return require(protection.TakeOver)
+	}
+	return nil
 }

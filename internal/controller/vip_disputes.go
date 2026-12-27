@@ -34,6 +34,10 @@ func (r *reconcileView) resume(ctx context.Context) bool {
 	for ip, entries := range r.operations {
 		for _, held := range entries {
 			p := held.record
+			if p == (lbapi.Pending{}) {
+				ctrl.LoggerFrom(ctx).Error(incus.ErrConflict, "unsupported binding blocks VIP", "vip", ip.String(), "subject", held.object.GetUID())
+				continue
+			}
 			if p.DeploymentUID != r.DeploymentUID || !r.allowedAddress(ip) {
 				continue
 			}

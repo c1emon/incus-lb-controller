@@ -37,9 +37,9 @@
 
 ## 5. 跨阶段集成验证
 
-- [ ] 5.1 用确定性屏障控制写前 CAS、发送、响应与回读边界，覆盖提前释放切主、旧主迟到、换址加异主留标加状态丢失再删除、单端点撤销加部分读取、常规 PUT 和紧急停转先后超时切主后分别解除。重复运行并核对实际副作用与阻塞范围。
-- [ ] 5.2 执行 `go test ./...`、`go build ./...` 和具备本地资产时的 `hack/test-envtest.sh`，记录实际覆盖和跳过项。确认 CRD 字段可读回、准入行为及切主恢复，不把缺资产跳过记为通过。
-- [ ] 5.3 执行 `openspec validate refactor-vip-protection-state-model --strict`，逐项核对三份差异规格与测试证据，单列未验证的真实 Incus、External NAT 和 M3 行为。
+- [x] 5.1 用确定性屏障控制写前 CAS、发送、响应与回读边界，覆盖提前释放切主、旧主迟到、换址加异主留标加状态丢失再删除、单端点撤销加部分读取、常规 PUT 和紧急停转先后超时切主后分别解除。重复运行并核对实际副作用与阻塞范围。
+- [x] 5.2 执行 `go test ./...`、`go build ./...` 和具备本地资产时的 `hack/test-envtest.sh`，记录实际覆盖和跳过项。确认 CRD 字段可读回、准入行为及切主恢复，不把缺资产跳过记为通过。
+- [x] 5.3 执行 `openspec validate refactor-vip-protection-state-model --strict`，逐项核对三份差异规格与测试证据，单列未验证的真实 Incus、External NAT 和 M3 行为。
 
 ## Workflow follow-up
 

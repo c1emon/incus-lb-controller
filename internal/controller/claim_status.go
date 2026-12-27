@@ -100,7 +100,7 @@ func (r *reconcileView) claimFailure(ctx context.Context, c *claim, e error) err
 }
 
 func (r *reconcileView) unknown(ctx context.Context, c *claim, e error) error {
-	if c.Status.Result == lbapi.ResultReleased && sameRound(c) {
+	if released(c) {
 		return e
 	}
 	reason := historyReason(c)
@@ -109,7 +109,7 @@ func (r *reconcileView) unknown(ctx context.Context, c *claim, e error) error {
 		if sameRound(c) && releaseStarted(c) {
 			reason = lbapi.ReasonReleaseInProgress
 		}
-	} else if c.Status.Result == lbapi.ResultInvalidated {
+	} else if c.Status.Result == lbapi.ResultInvalidated && (sameRound(c) || renewingRequest(c)) {
 		return e
 	}
 	msg := e.Error()

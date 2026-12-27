@@ -60,6 +60,11 @@ func (r *reconcileView) access(ctx context.Context, snap incus.Snapshot, cs clai
 	if r.unresolved(ip) {
 		return incus.ErrUncertain
 	}
+	return r.checkApplicants(ctx, snap, cs, svc, target, nil)
+}
+
+func (r *reconcileView) checkApplicants(ctx context.Context, snap incus.Snapshot, cs claimSet, svc *corev1.Service, target *claim, services []corev1.Service) error {
+	ip := snap.VIP
 	if snap.Unmarked() {
 		return errors.New("unmarked VIP requires recovery of existing protection")
 	}
@@ -95,7 +100,7 @@ func (r *reconcileView) access(ctx context.Context, snap incus.Snapshot, cs clai
 		}
 		// A rebuilt marker cannot prove continuity. The Service key may
 		// run before the Claim key has reported the lost history.
-		if c.Spec.Intent == lbapi.IntentReserve && (c.Status.Result == "" || requestFacts(c).Derive().History == protection.Unknown) {
+		if c.Spec.Intent == lbapi.IntentReserve && (!r.identified(c) || c.Status.Result == "" || requestFacts(c).Derive().History == protection.Unknown || requestFacts(c).Derive().History == protection.Invalidated) {
 			return incus.ErrConflict
 		}
 		active = append(active, c.Spec.ServiceRef)
@@ -132,9 +137,12 @@ func (r *reconcileView) access(ctx context.Context, snap incus.Snapshot, cs clai
 		waiting = true
 	}
 	if snap.Owner.UID == "" {
-		services, e := r.services(ctx)
-		if e != nil {
-			return e
+		if services == nil {
+			var e error
+			services, e = r.services(ctx)
+			if e != nil {
+				return e
+			}
 		}
 		scoped := cs.forScope(r.Reconciler)
 		for i := range services {

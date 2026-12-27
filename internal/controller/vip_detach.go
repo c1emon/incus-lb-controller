@@ -67,6 +67,18 @@ func (r *reconcileView) detach(ctx context.Context, res incus.Reservation) error
 	if !old.Exists || old.Owner != res.Owner {
 		return nil
 	}
+	if !old.RulesKnown {
+		return errors.New("unverified forwarding before detach")
+	}
+	if !incus.EqualRules(old.Rules, incus.Rules{}) {
+		if err := r.reduce(ctx, old, nil); err != nil {
+			return err
+		}
+		old, e = r.Store.ReadVIP(ctx, r.DeploymentUID, res.VIP)
+		if e != nil || !old.Exists || old.Owner != res.Owner {
+			return errors.Join(e, incus.ErrConflict)
+		}
+	}
 	if e = r.checkOthers(ctx, old, ""); e != nil {
 		return e
 	}
@@ -74,9 +86,6 @@ func (r *reconcileView) detach(ctx context.Context, res incus.Reservation) error
 	n.Owner = incus.ServiceOwner{DeploymentUID: r.DeploymentUID}
 	n.Rules = incus.Rules{}
 	n.Exists = len(n.Claims) > 0
-	if n.Exists {
-		r.recordStop(ctx, old, &n)
-	}
 	return r.commit(ctx, old, n, "", nil)
 }
 

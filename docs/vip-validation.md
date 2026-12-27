@@ -19,7 +19,7 @@
 
 ### 故障组合回归
 
-`TestManagersTransferPublishedVIP` 在新主接管后，先确认同一 Service 当前代次的 `Reconciled=True`，并等待 `resourceVersion` 连续两个测试调谐周期保持不变。外部替身在下一次单址读取时清空规则，避免在读取与条件提交之间额外制造写冲突。测试要求漂移注入确实触发、恢复原规则、没有重复创建 LB，且恢复窗口内 Service 版本保持不变。
+`TestManagersTransferPublishedVIP` 在新主接管后，先确认同一 Service 当前代次的 `Reconciled=True`，并等待 `resourceVersion` 连续两个测试调谐周期保持不变。外部替身在下一次单址读取时清空规则，避免在读取与条件提交之间额外制造写冲突。测试要求漂移注入确实触发、恢复原规则、没有重复创建 LB，且写前检查点确实推进了 Service 版本。收尾后 Binding 及其他注解恢复原值，Spec、Status 和 Finalizer 不变。
 
 | 故障顺序 | 断言及本地用例 |
 | --- | --- |
@@ -61,6 +61,30 @@
 这些用例分别在控制器替身与 Incus HTTP 替身上验证状态机和请求行为。切主替身重新构造调谐器与客户端，只继承部署配置与服务端数据。进程内未决写入、故障开关、回调和指标不继承，持续故障需在新副本显式注入。TestRestartOnlySharesServerState 检查该边界。未执行真实网关切换。
 
 复审补充了状态写入失败后清单仍不可用、Service 绑定补写与迟到回滚、未决写入叠加缺标、同址其他协议遇到 412、正常换端口、换址后保留原未决记录及缺标与已有正式发布矛盾的用例。补写测试要求旧主在交接前至少获得一次可成功写入的机会。没有任何持久证据就失去旧主时，仍受[设计中的迟到操作边界](vip-reservation.md#切主与迟到的-incus-写入问题-62)限制。
+
+### 状态模型重构验收
+
+以下按三份差异规格的需求顺序列出 43 个场景的本地证据。场景号在每份规格内从 1 开始。每行列代表性用例，同一用例可覆盖多个场景。
+
+| 规格与场景 | 需求与检查点 | 测试入口 |
+| --- | --- | --- |
+| vip-reservation-claims 1–2 | 显式请求身份，非相邻重复 ID、删除代次 | TestReusedRequestIDNeedsFreshQualification、TestMisdeletedReserveUsesOriginalGeneration、TestRequest |
+| 3–7 | 首次资格、显式确认对象、初始凭据、提前释放与丢失进度 | TestFirstVerification、TestClaimProtectsAfterExit、TestClaimAdmission、TestCancellationWatchBehindDirectRead、TestLostReleaseHistoryRemainsUnknown |
+| 8–12 | 申请隔离、部署重建、唯一负责方、单向消费和竞态 | TestClaimAdmission、TestMissingClaimDeploymentCannotBeReadopted、TestForeignProgressCannotBeAdopted、TestConsumerPreflight、TestReleaseProofInterruption、TestIntentChangeWithInitialCheckpoint |
+| incus-service-load-balancing 1–3 | Service 专属字段、正常退出、策略失效 | TestServiceAdmission、TestAdmissionOutageAllowsOnlyStop |
+| 4–8 | 同名异址、跨命名空间竞争、孤儿恢复、既有授权、缺失原主体 | TestSameNameServicesKeepIndependentListeners、TestCrossNamespaceSimultaneousRequestsWait、TestOrphanReservationRecoveredAfterRestart、TestNewClaimsAndServicesCompete、TestConcurrentApplicantBeforeDispatch、TestLocalProtectionFlow |
+| 9–11 | 移除族前后台顺序、暂留结束、同 UID 恢复 | TestUnboundShrinkOrdering、TestPendingShrink、TestDelayedReservationRecoveredAfterRestart |
+| vip-protection-recovery 1–3 | 临时故障、换轮与历史损坏 | TestProtectionHistoryOnFailover、TestFirstReserveRetriesAfterPointAndInventoryFailure、TestStopEvidenceSurvivesFailover、TestProgressUpdate、TestEarlyReleaseAndStatusLoss |
+| 4–5 | 切换条件和未知版本隔离 | TestCutover、TestBindingVersion |
+| 6–8 | 仅释放指定成员、异主留标、部分端点核实 | TestReleasePendingSiblings、TestOrdinaryCleanupRetainsFinalizerForForeignMarkAfterStatusLoss、TestPartialStopDuringServiceListFailure |
+| 9–11 | 单主体写前记录、槽外阻塞、旧写期间释放 | TestWriteAheadMethods、TestOperationInventory、TestExitDisputeOutsideSlots、TestReleaseCannotEraseUnreportedPost |
+| 12–14 | 发送授权、迟到写、调用终结后恢复 | TestCheckpointTakeoverBarriers、TestCheckpointCAS、TestMutationOutcome、TestResumeCheckpoint、TestCompletedReleaseOnlyRefreshesObservation |
+| 15–18 | 紧急缩减、缺失规则、整址停转与无危险时保留 | TestRetryEmergencyCheckpoint、TestRuleEvidence、TestWholeStopDoesNotInvalidateLegalSibling、TestServiceListFailureAfterClaimView |
+| 19–20 | 双重超时与多轮停转 | TestIndependentTimeoutsOnTakeover、TestIndependentEmergencyBatch |
+
+常规 Go 测试未设置 KUBEBUILDER_ASSETS 时跳过本地控制平面用例。另用 Kubernetes 1.37.0 资产执行 `./hack/test-envtest.sh`。TestClaimAdmission 写入并重新 GET 含两类争议的完整 Status。TestServiceAdmission 由真实 API Server 执行 CEL，envtest 没有 controller-manager，策略的 observedGeneration 及 typeChecking 状态由测试提供。两套安装用 kubectl kustomize 渲染，未部署。
+
+故障组合用 `-race -count=3` 重复。通道分别在发送授权 CAS 前、发送前、替身已写但尚未返回、回读前、终结 CAS 前和清除前暂停旧执行者。新调谐器共享持久对象，核对写入次数及同址阻塞。双超时用例由测试分别提供两个调用的终结证据，核实两种结清顺序。真实进程崩溃、Incus 迟到与回滚仍需现场核实。
 
 ## External NAT 仓库接入要求
 

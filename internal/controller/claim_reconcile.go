@@ -34,6 +34,9 @@ func (r *reconcileView) reconcileClaim(ctx context.Context, key client.ObjectKey
 		return ctrl.Result{RequeueAfter: time.Millisecond}, r.Client.Patch(ctx, &c, client.MergeFromWithOptions(old, client.MergeFromWithOptimisticLock{}))
 	}
 	if c.Spec.ReleasePolicy == lbapi.ReleasePolicyExplicit {
+		if p := c.Status.Protection; p != nil && p.DeploymentUID != "" && p.DeploymentUID != r.DeploymentUID {
+			return ctrl.Result{}, errors.New("Claim progress belongs to another deployment")
+		}
 		if _, ok := c.Annotations[lbapi.UnstartedAnnotation]; ok {
 			return ctrl.Result{}, r.initializeExplicit(ctx, &c)
 		}

@@ -84,7 +84,10 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 	i := s.Index(uid)
 	if len(s.Rules.Ports) > 0 && (r.unresolved(ip) || i >= 0 && s.Claims[i].InvalidationPending != "" && hasEndpoint(c, s.Rules)) {
 		services, err := r.services(ctx)
-		if err != nil || forwardingIssue(c, s, services) != "" {
+		if err != nil {
+			return true, r.unknown(ctx, c, errors.Join(err, r.reduceOwner(ctx, s)))
+		}
+		if forwardingIssue(c, s, services) != "" {
 			if err := r.stopAffected(ctx, c, s, services); err != nil {
 				return true, err
 			}

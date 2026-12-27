@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	core "k8s.io/api/core/v1"
 	"testing"
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
@@ -53,6 +54,10 @@ func TestBindingVersion(t *testing.T) {
 		if _, err = f.r.loadBinding(s); err == nil {
 			t.Fatal("accepted version", version)
 		}
+		blocked, e := f.r.inventory(nil, []core.Service{*s})
+		if e != nil || len(blocked[vipA]) != 1 || len(blocked) != 1 {
+			t.Fatal("unsupported binding not isolated", e)
+		}
 	}
 }
 
@@ -74,5 +79,20 @@ func TestAdmissionOutageAllowsOnlyStop(t *testing.T) {
 	}
 	if f.step() == nil || len(m.lbs[vipA].rules.Ports) != 0 {
 		t.Fatal("forwarding restored during outage")
+	}
+}
+
+func TestForeignProgressCannotBeAdopted(t *testing.T) {
+	f, _ := claimFixture(t)
+	f.steps(5)
+	c := makeClaim(t, f, explicit("foreign", f.get()))
+	c.Status.Protection.DeploymentUID = "previous"
+	if e := f.k.Status().Update(f.ctx, c); e != nil {
+		t.Fatal(e)
+	}
+	f.restart()
+	got := attemptClaim(t, f, c)
+	if got.ResourceVersion != c.ResourceVersion || got.Status.Protection.DeploymentUID != "previous" {
+		t.Fatal("foreign status overwritten")
 	}
 }

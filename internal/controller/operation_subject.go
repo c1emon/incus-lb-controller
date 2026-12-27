@@ -111,8 +111,30 @@ func (r *Reconciler) inventory(cs claimSet, services []core.Service) (operationS
 			continue
 		}
 		var b binding
-		if err := json.Unmarshal([]byte(raw), &b); err != nil || b.Version != lbapi.ProtectionVersion {
+		decoder := json.NewDecoder(strings.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		if !json.Valid([]byte(raw)) || decoder.Decode(&b) != nil {
 			return result, fmt.Errorf("unrecognized Service binding on %s/%s", s.Namespace, s.Name)
+		}
+		if b.Version != lbapi.ProtectionVersion {
+			// A readable address is negative evidence only. Never adopt
+			// slots or recovery authority from an unsupported version.
+			if len(b.Families) == 0 || b.Endpoint == "" || b.Network == "" || b.Project == "" {
+				return result, errors.New("cannot localize unsupported binding")
+			}
+			for _, family := range b.Families {
+				if family == nil || len(family.addresses()) == 0 {
+					return result, errors.New("cannot localize unsupported family")
+				}
+				for _, ip := range family.addresses() {
+					if ip.Zone() != "" || ip.Is4In6() {
+						return result, errors.New("invalid binding address")
+					}
+					if b.Network == r.Network && b.Project == r.Project && strings.TrimSuffix(b.Endpoint, "/") == strings.TrimSuffix(r.Endpoint, "/") {
+						result[ip] = append(result[ip], heldOperation{object: s})
+					}
+				}
+			}
 		}
 		if err := collect(s, b.PendingOperations); err != nil {
 			return result, err

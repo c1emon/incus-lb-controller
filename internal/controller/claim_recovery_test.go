@@ -47,33 +47,38 @@ func (r unavailableServiceInventory) List(ctx context.Context, list client.Objec
 }
 
 func TestServiceListFailureAfterClaimView(t *testing.T) {
-	for _, changed := range []bool{false, true} {
-		f, m := claimFixture(t)
-		f.steps(5)
-		c := makeClaim(t, f, explicit("endpoint", f.get()))
-		if c.Status.Result != lbapi.ResultReserved || len(m.lbs[vipA].rules.Ports) == 0 {
-			t.Fatal("missing protected listener")
-		}
-		if changed {
-			f.edit(func(s *corev1.Service) { s.Spec.Ports[0].NodePort++ })
-		}
-		r := f.view()
-		f.r.Reader = unavailableServiceInventory{f.r.Reader}
-		err := r.reserve(f.ctx, c)
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("lost inventory failure: %v", err)
-		}
-		if stopped := len(m.lbs[vipA].rules.Ports) == 0; stopped != changed {
-			t.Fatalf("changed=%t, stopped=%t", changed, stopped)
-		}
-		if !changed {
-			c = runClaim(t, f, c, 0)
-			if c.Status.Reason != lbapi.ReasonPreviouslyReserved || m.marks[vipA][0].InvalidationPending != "" {
-				t.Fatal("misclassified healthy listener", c.Status)
+	for _, disputed := range []bool{false, true} {
+		for _, changed := range []bool{false, true} {
+			f, m := claimFixture(t)
+			f.steps(5)
+			c := makeClaim(t, f, explicit("endpoint", f.get()))
+			if c.Status.Result != lbapi.ResultReserved || len(m.lbs[vipA].rules.Ports) == 0 {
+				t.Fatal("missing protected listener")
 			}
-			f.restart()
-			if c = runClaim(t, f, c, 2); c.Status.Result != lbapi.ResultReserved {
-				t.Fatal(c.Status)
+			if changed {
+				f.edit(func(s *corev1.Service) { s.Spec.Ports[0].NodePort++ })
+			}
+			if disputed {
+				m.blocked = vipA
+			}
+			r := f.view()
+			f.r.Reader = unavailableServiceInventory{f.r.Reader}
+			err := r.reserve(f.ctx, c)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("lost inventory failure: %v", err)
+			}
+			if stopped := len(m.lbs[vipA].rules.Ports) == 0; stopped != changed {
+				t.Fatalf("changed=%t, stopped=%t", changed, stopped)
+			}
+			if !changed {
+				c = runClaim(t, f, c, 0)
+				if c.Status.Reason != lbapi.ReasonPreviouslyReserved || m.marks[vipA][0].InvalidationPending != "" {
+					t.Fatal("misclassified healthy listener", c.Status)
+				}
+				f.restart()
+				if c = runClaim(t, f, c, 2); c.Status.Result != lbapi.ResultReserved {
+					t.Fatal(c.Status)
+				}
 			}
 		}
 	}

@@ -90,7 +90,7 @@ func (r *reconcileView) verifyFirst(ctx context.Context, c *claim, snap incus.Sn
 
 func (r *reconcileView) reserve(ctx context.Context, c *claim) error {
 	if len(c.Status.PendingOperations) > 0 {
-		if c.Spec.Intent == lbapi.IntentRelease {
+		if c.Spec.ReleasePolicy == lbapi.ReleasePolicyExplicit {
 			return r.unknown(ctx, c, incus.ErrUncertain)
 		}
 		return incus.ErrUncertain
