@@ -18,9 +18,9 @@ spec:
     - name: cleanup
       expression: "'incus-lb.clemon.icu/cleanup'"
   validations:
-    - expression: >-
-        request.userInfo.username in variables.controllers ||
-        ((oldObject == null ? optional.none() : oldObject.metadata.?annotations[?variables.binding]) ==
+    # Keep the embedded CEL identical after Kustomize re-serializes the policy.
+    - expression: |-
+        request.userInfo.username in variables.controllers || ((oldObject == null ? optional.none() : oldObject.metadata.?annotations[?variables.binding]) ==
            object.metadata.?annotations[?variables.binding] &&
          (oldObject != null && has(oldObject.metadata.finalizers) && variables.cleanup in oldObject.metadata.finalizers) ==
            (has(object.metadata.finalizers) && variables.cleanup in object.metadata.finalizers))
