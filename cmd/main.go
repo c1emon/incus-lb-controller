@@ -105,6 +105,11 @@ func run(ctx context.Context, path, podNamespace, metricsAddress string, check, 
 	if err := guard.inspect(ctx); err != nil {
 		err = guard.checkLease(ctx, err)
 		ctrl.Log.Error(err, "Service admission unverified, only emergency stops permitted")
+		if guard.pendingGap != "" {
+			if err := mgr.Add(guard); err != nil {
+				return err
+			}
+		}
 	}
 	if err := r.RegisterMetrics(metrics.Registry); err != nil {
 		return err

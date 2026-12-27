@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/c1emon/incus-lb-controller/config/claims"
 	"github.com/c1emon/incus-lb-controller/internal/controller"
@@ -17,6 +19,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/util/retry"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 )
@@ -28,6 +32,7 @@ type policyGuard struct {
 	username   string
 	verified   bool
 	lease      client.ObjectKey
+	gapMu      sync.Mutex // startup reporter and the elected worker share one observation
 	pendingGap string
 }
 
@@ -138,44 +143,82 @@ func checkCutoverLease(ctx context.Context, reader client.Reader, key client.Obj
 	return nil
 }
 
-// The existing Lease survives manager replacement. A successful policy
-// check cannot release this fence. Only an operator may remove the event.
+// A known gap always fences the observer, even if the Lease is temporarily
+// unavailable. Only a later healthy inspection may mark the event for review.
 func (g *policyGuard) checkLease(ctx context.Context, inspection error) error {
-	if errors.Is(inspection, errAdmissionGap) && g.pendingGap == "" {
-		g.pendingGap = string(uuid.NewUUID())
+	if observed, err := g.publishGap(ctx, errors.Is(inspection, errAdmissionGap)); observed {
+		return errors.Join(inspection, errAdmissionGap, err)
 	}
-	if inspection != nil && g.pendingGap == "" {
+	if inspection != nil {
 		return inspection
 	}
 	var lease coord.Lease
 	if err := g.reader.Get(ctx, g.lease, &lease); err != nil {
-		return errors.Join(inspection, fmt.Errorf("check admission gap on election Lease: %w", err))
+		return fmt.Errorf("check admission gap on election Lease: %w", err)
 	}
 	event, exists := lease.Annotations[gapAnnotation]
-	next := event
-	switch {
-	case g.pendingGap != "":
-		// Once a previous interval reached review, another outage must
-		// invalidate its approval even if the Lease was never cleared.
-		if !strings.HasPrefix(event, "open-") {
-			next = "open-" + g.pendingGap
+	if !exists {
+		return nil
+	}
+	if id, open := strings.CutPrefix(event, "open-"); open {
+		lease.Annotations[gapAnnotation] = "review-" + id
+		if err := g.writer.Update(ctx, &lease); err != nil {
+			return errors.Join(errAdmissionGap, err)
 		}
-	case !exists:
-		return inspection
-	case inspection == nil && strings.HasPrefix(event, "open-"):
-		next = "review-" + strings.TrimPrefix(event, "open-")
 	}
-	if next == event {
+	return fmt.Errorf("%w on Lease %s event %s", errAdmissionGap, g.lease, lease.Annotations[gapAnnotation])
+}
+
+// Re-read the full Lease after each renewal conflict. Retry the same event
+// after an ambiguous response, but never reopen a review of that exact ID.
+func (g *policyGuard) publishGap(ctx context.Context, observed bool) (bool, error) {
+	g.gapMu.Lock()
+	defer g.gapMu.Unlock()
+	if observed {
+		g.pendingGap = string(uuid.NewUUID())
+	}
+	if g.pendingGap == "" {
+		return false, nil
+	}
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var lease coord.Lease
+		if err := g.reader.Get(ctx, g.lease, &lease); err != nil {
+			return err
+		}
+		event := lease.Annotations[gapAnnotation]
+		if strings.HasPrefix(event, "open-") || event == "review-"+g.pendingGap {
+			return nil
+		}
+		if lease.Annotations == nil {
+			lease.Annotations = map[string]string{}
+		}
+		lease.Annotations[gapAnnotation] = "open-" + g.pendingGap
+		return g.writer.Update(ctx, &lease)
+	})
+	if err == nil {
 		g.pendingGap = ""
-		return errors.Join(inspection, fmt.Errorf("%w on Lease %s event %s", errAdmissionGap, g.lease, event))
 	}
-	if lease.Annotations == nil {
-		lease.Annotations = map[string]string{}
+	return true, err
+}
+
+// The Lease may not exist until manager startup. A standby cannot rely
+// on the controller queue to finish recording its startup observation.
+func (*policyGuard) NeedLeaderElection() bool { return false }
+
+func (g *policyGuard) Start(ctx context.Context) error {
+	for ctx.Err() == nil {
+		attempt, cancel := context.WithTimeout(ctx, 2*time.Second)
+		_, err := g.publishGap(attempt, false)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		ctrl.LoggerFrom(ctx).Error(err, "waiting to record Service admission gap on election Lease")
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(time.Second):
+		}
 	}
-	lease.Annotations[gapAnnotation] = next
-	if err := g.writer.Update(ctx, &lease); err != nil {
-		return errors.Join(inspection, errAdmissionGap, err)
-	}
-	g.pendingGap = ""
-	return errors.Join(inspection, errAdmissionGap)
+	return nil
 }
