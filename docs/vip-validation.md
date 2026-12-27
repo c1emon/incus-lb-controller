@@ -23,7 +23,7 @@
 
 | 故障顺序 | 断言及本地用例 |
 | --- | --- |
-| Service 列表持续不可读，同址 TCP 换 NodePort，UDP 保持有效 | 连续核查及重启后仅被撤销的 TCP 带有待核实事件，UDP 继续受保护。TestPartialStopDuringServiceListFailure |
+| 同址 TCP 换 NodePort，读取 Service 列表失败 | 列表不可读时连续两次核查，只有 TCP 带有待核实事件，UDP 监听保持有效。重启调谐器并恢复列表读取后，UDP 回执仍为 `Reserved`。TestPartialStopDuringServiceListFailure |
 | 显式 Release 期间切主，另一地址族残留相同 UID | 不改动异址对象，残留清除前不确认 Released。TestExplicitReleaseRequiresNoOtherMarkedAddress |
 | 首次 Reserve 单址和清单连续读取失败，或已确认后 Service 列表不可读 | 首次请求恢复后重新核实。已确认的请求按原使用者单独核实监听，保留合法规则并停止错误 NodePort。TestFirstReserveRetriesAfterPointAndInventoryFailure、TestServiceListFailureAfterClaimView |
 | 异族残留标记、误删被拒绝的首次请求、同族来源错误 | 不恢复或回收异族记录。无生效证据的已拒绝申请不参与竞争。错误信息指向对应注解。TestCrossFamilyMarkBlocksRecoveryAndDeletion、TestDeletingRejectedReserveDoesNotCompete、TestSourceErrorNamesActualAnnotation |
