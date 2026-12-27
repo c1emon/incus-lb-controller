@@ -29,11 +29,50 @@ func (r *reconcileView) checkPublication(ctx context.Context, s *corev1.Service,
 			return err
 		}
 		err = r.checkLiveSource(ctx, s, snap, cs)
+		if errors.Is(err, errSourceRead) {
+			return err
+		}
 		if err != nil || snap.Owner != r.serviceOwner(s) {
 			return errors.Join(errors.New("candidate publication disputed"), err, r.closeVIP(ctx, r.serviceOwner(s), ip))
 		}
 		if rules, ok := expected[f]; ok && (!snap.RulesKnown || !incus.EqualRules(snap.Rules, rules)) {
 			return errors.Join(errors.New("candidate forwarding changed before publication"), r.closeVIP(ctx, r.serviceOwner(s), ip))
+		}
+	}
+	return nil
+}
+
+// A binding write can complete a handoff without a new Service status
+// update. Resolve the candidate source again at that boundary. Restoring
+// a receipt for Current cannot give it a new Claim source.
+func (r *reconcileView) verifyBindingChange(ctx context.Context, s *corev1.Service, next *binding) error {
+	old, err := r.loadBinding(s)
+	if err != nil {
+		return err
+	}
+	for f, fb := range next.Families {
+		if !fb.Current.IsValid() {
+			continue
+		}
+		var previous *familyBinding
+		if old != nil {
+			previous = old.Families[f]
+		}
+		if previous == nil || previous.Current != fb.Current {
+			if err := r.verifyRecovered(ctx, s, fb.Current); err != nil {
+				return err
+			}
+			continue
+		}
+		if previous.CurrentVersion == fb.CurrentVersion {
+			continue
+		}
+		cs, err := r.progressInventory(ctx, fb.Current)
+		if err != nil {
+			return err
+		}
+		if !stableClaims(r.claims, cs.forScope(r.Reconciler), operationSubject{}, fb.Current) {
+			return incus.ErrConflict
 		}
 	}
 	return nil

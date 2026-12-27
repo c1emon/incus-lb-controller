@@ -20,6 +20,9 @@ func (r *reconcileView) applyService(ctx context.Context, s *corev1.Service, ip 
 		return incus.ErrUncertain
 	}
 	snap, e := r.serviceSource(ctx, s, ip)
+	if errors.Is(e, errSourceRead) {
+		return e
+	}
 	if e != nil {
 		if b, _ := r.loadBinding(s); b != nil {
 			if fb := b.Families[addressFamily(ip)]; fb != nil && ip == fb.Candidate {
@@ -252,17 +255,26 @@ func (r *reconcileView) forwardingService(ctx context.Context, s *corev1.Service
 	if committed && records[f].IsValid() && records[f] != snap.VIP && !r.permitsPrevious(s, snap, r.claims) {
 		return nil
 	}
-	if (r.incompleteView || r.claims == nil) && !committed {
-		return nil
+	if committed {
+		return s
 	}
-	if !committed && records[f] == snap.VIP {
+	// Retaining an already published listener only needs its proven
+	// owner and current authorization. An inventory or point-read outage
+	// still prohibits promotion, dispatch and new publication.
+	if records[f] == snap.VIP {
 		cs, err := r.listClaims(ctx)
 		if err != nil || r.checkRecovered(ctx, s, snap, cs) != nil {
 			return nil
 		}
-	} else if b != nil && len(snap.Rules.Ports) > 0 {
+		return s
+	}
+	if r.incompleteView || r.claims == nil {
+		return nil
+	}
+	if b != nil && len(snap.Rules.Ports) > 0 {
 		if fb := b.Families[f]; fb != nil && fb.Candidate == snap.VIP {
-			if _, err := r.serviceSource(ctx, s, snap.VIP); err != nil {
+			cs, err := r.listClaims(ctx)
+			if err != nil || r.checkServiceSource(ctx, s, b, snap, cs, nil) != nil {
 				return nil
 			}
 		}

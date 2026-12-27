@@ -231,9 +231,16 @@ func (r *reconcileView) serviceSource(ctx context.Context, s *corev1.Service, ip
 	return snap, r.checkLiveSource(ctx, s, snap, cs)
 }
 
+// Temporary failure of the final point read blocks the checkpoint.
+// It is not evidence of a revoked candidate.
+var errSourceRead = errors.New("cannot verify current Service version")
+
 func (r *reconcileView) checkLiveSource(ctx context.Context, s *corev1.Service, snap incus.Snapshot, cs claimSet) error {
 	var live corev1.Service
 	if e := r.Reader.Get(ctx, client.ObjectKeyFromObject(s), &live); e != nil {
+		if client.IgnoreNotFound(e) != nil {
+			return errors.Join(errSourceRead, e)
+		}
 		return e
 	}
 	if live.UID != s.UID || live.ResourceVersion != s.ResourceVersion || live.DeletionTimestamp != nil || !Managed(&live, r.WatchNamespaces) {

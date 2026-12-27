@@ -82,27 +82,35 @@ func TestPublicationRechecksProgressAfterForwarding(t *testing.T) {
 }
 
 func TestContinuationDoesNotConfirmAcrossNewStop(t *testing.T) {
-	f, m := claimFixture(t)
-	f.steps(5)
-	c := makeClaim(t, f, explicit("continuation", f.get()))
-	v := f.view()
-	snap, err := m.ReadVIP(f.ctx, v.DeploymentUID, vipA)
-	if err != nil {
-		t.Fatal(err)
-	}
-	owner, err := v.subject(f.ctx, nil, snap.Owner, vipA)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = v.saveStop(f.ctx, owner, vipA, appendStop(nil), false); err != nil {
-		t.Fatal(err)
-	}
-	if v.confirm(f.ctx, c, c.Status, snap, v.snapshotObservation(c, snap, nil)) == nil {
-		t.Fatal("stale view confirmed")
-	}
-	live := runClaim(t, f, c, 0)
-	if live.Status.Result != lbapi.ResultUnknown || live.Status.Protection.History != "Confirmed" {
-		t.Fatal("dispute changed history or left a public success", live.Status)
+	for _, inject := range []bool{false, true} {
+		f, _ := claimFixture(t)
+		f.steps(5)
+		c := makeClaim(t, f, explicit("continuation", f.get()))
+		v := f.view()
+		owner, err := v.subject(f.ctx, nil, v.serviceOwner(f.get()), vipA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		f.r.CheckAdmission = func(ctx context.Context) error {
+			calls++
+			// The first call opens the queue item. The next one guards
+			// the continuation receipt after observing the live endpoint.
+			if inject && calls == 2 {
+				if _, err := v.saveStop(ctx, owner, vipA, appendStop(nil), false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return nil
+		}
+		live := attemptClaim(t, f, c)
+		want := lbapi.ResultReserved
+		if inject {
+			want = lbapi.ResultUnknown
+		}
+		if calls < 2 || f.view().unresolved(vipA) != inject || live.Status.Result != want || live.Status.Protection.History != "Confirmed" {
+			t.Fatalf("inject=%t checks=%d result=%s history=%s", inject, calls, live.Status.Result, live.Status.Protection.History)
+		}
 	}
 }
 
