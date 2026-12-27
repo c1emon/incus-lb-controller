@@ -98,8 +98,7 @@ func (r *reconcileView) observedCancellation(ctx context.Context, c *claim) (boo
 // A superseded address can still carry an earlier effective generation.
 // Release is a distinct spec change and cannot itself establish protection.
 func (r *Reconciler) validProtection(c *claim, ip netip.Addr, generation int64) bool {
-	return r.protectionAddress(c, ip) && generation > 0 && generation <= c.Generation &&
-		(c.Spec.Intent != lbapi.IntentRelease || generation < c.Generation)
+	return r.claimScope(c).ValidMark(ip, generation)
 }
 
 func (r *reconcileView) verifiedSuccessor(s incus.Snapshot, c *claim, ip netip.Addr) bool {

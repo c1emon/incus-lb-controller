@@ -1,0 +1,36 @@
+package protection
+
+import "testing"
+
+func TestRequest(t *testing.T) {
+	a := Request{"uid", "A", 1}
+	b := Request{"uid", "B", 2}
+	next := Request{"uid", "A", 3}
+	for _, tc := range []struct {
+		name             string
+		f                RequestFacts
+		interrupted      bool
+		want             State
+		first, continued bool
+	}{
+		{"first timeout", RequestFacts{Observed: a, Unstarted: true}, false, State{First, NoRelease, Unestablished}, true, false},
+		{"confirmed timeout", RequestFacts{Observed: a, Reserve: a, Effective: 1, History: Confirmed}, false, State{Confirmed, NoRelease, Held}, false, true},
+		{"lost", RequestFacts{Observed: a, Reserve: a, Effective: 1, History: Confirmed}, true, State{Invalidated, NoRelease, Held}, false, false},
+		{"invalidated", RequestFacts{Observed: a, Reserve: a, Effective: 1, History: Invalidated}, false, State{Invalidated, NoRelease, Held}, false, false},
+		{"deletion", RequestFacts{Observed: Request{"uid", "A", 2}, Reserve: a, Effective: 1, History: Confirmed, Deleting: true}, false, State{Confirmed, NoRelease, Held}, false, true},
+		{"renewal", RequestFacts{Observed: next, Reserve: b, Effective: 2, History: Invalidated}, false, State{First, NoRelease, Held}, true, false},
+		{"stale A", RequestFacts{Observed: next, Reserve: a, Effective: 1, History: Confirmed}, false, State{Unknown, NoRelease, Indeterminate}, false, false},
+		{"missing", RequestFacts{Observed: a}, false, State{Unknown, NoRelease, Indeterminate}, false, false},
+		{"resume early", RequestFacts{Observed: b, Releasing: true, ReleaseKey: b, Release: Started}, false, State{First, Started, Releasing}, false, false},
+		{"early release", RequestFacts{Observed: b, Unstarted: true, Releasing: true}, false, State{First, Checking, Releasing}, false, false},
+		{"ambiguous", RequestFacts{Observed: b, Releasing: true, Deleting: true}, false, State{Unknown, Unverified, Indeterminate}, false, false},
+		{"done", RequestFacts{Observed: Request{"uid", "B", 3}, Reserve: a, History: Confirmed, Effective: 1, ReleaseKey: b, Release: Complete, Deleting: true, Releasing: true}, true, State{Confirmed, Complete, Released}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := tc.f.Derive().Observe(tc.interrupted)
+			if s != tc.want || s.CanConfirm(tc.f.Deleting, false, false) || s.CanConfirm(tc.f.Deleting, true, false) != tc.first || s.CanConfirm(tc.f.Deleting, false, true) != tc.continued {
+				t.Fatalf("%+v", s)
+			}
+		})
+	}
+}

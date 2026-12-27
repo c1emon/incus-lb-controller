@@ -1,0 +1,142 @@
+// Package protection derives decisions from snapshots. Callers must recheck
+// versions and identity before executing a decision.
+package protection
+
+type Request struct {
+	UID, ID    string
+	Generation int64
+}
+
+func (k Request) valid() bool { return k.UID != "" && k.ID != "" && k.Generation > 0 }
+
+// Matches requires a persisted original generation. Deletion can advance
+// observation once, but cannot supply a missing original generation.
+func (k Request) Matches(observed Request, deleting bool) bool {
+	return k.valid() && k.UID == observed.UID && k.ID == observed.ID &&
+		(observed.Generation == k.Generation || deleting && observed.Generation-k.Generation == 1)
+}
+
+type History string
+
+const (
+	Unknown     History = "Unknown"
+	First       History = "Unconfirmed"
+	Confirmed   History = "Confirmed"
+	Invalidated History = "Invalidated"
+)
+
+type Release string
+
+const (
+	NoRelease  Release = ""
+	Checking   Release = "Checking"
+	Started    Release = "Started"
+	Complete   Release = "Complete"
+	Unverified Release = "Unknown"
+)
+
+type Responsibility uint8
+
+const (
+	Indeterminate Responsibility = iota
+	Unestablished
+	Held
+	Releasing
+	Released
+)
+
+type RequestFacts struct {
+	Observed, Reserve, ReleaseKey  Request
+	Deleting, Releasing, Unstarted bool
+	History                        History
+	Effective                      int64
+	Release                        Release
+}
+
+type State struct {
+	History History
+	Release Release
+	Duty    Responsibility
+}
+
+func (f RequestFacts) Derive() State {
+	bad := State{History: Unknown, Duty: Indeterminate}
+	if f.Releasing {
+		bad.Release = Unverified
+	}
+	if !f.Observed.valid() {
+		return bad
+	}
+	h := f.History
+	if f.Reserve == (Request{}) {
+		initial := f.Unstarted && !f.Deleting && ((!f.Releasing && f.Observed.Generation == 1) || (f.Releasing && f.Observed.Generation == 2))
+		early := f.Releasing && f.ReleaseKey.Generation == 2 && f.ReleaseKey.Matches(f.Observed, f.Deleting) && (f.Release == Started || f.Release == Complete)
+		if f.Effective != 0 || h != "" || (!initial && !early) {
+			return bad
+		}
+		h = First
+	} else {
+		if !f.Reserve.valid() || f.Reserve.UID != f.Observed.UID || f.Effective < 0 || f.Effective > f.Reserve.Generation {
+			return bad
+		}
+		switch h {
+		case First:
+		case Confirmed, Invalidated:
+			if f.Effective != f.Reserve.Generation {
+				return bad
+			}
+		default:
+			return bad
+		}
+		if f.Unstarted && (h != First || f.Effective != 0 || f.Reserve.Generation != 1) {
+			return bad
+		}
+	}
+	if f.Releasing {
+		if f.Reserve.valid() && (f.Reserve.ID == f.Observed.ID || f.Reserve.Generation+1 != f.Observed.Generation && f.ReleaseKey == (Request{})) {
+			return bad
+		}
+		if f.ReleaseKey == (Request{}) && f.Release == NoRelease && !f.Deleting {
+			return State{h, Checking, Releasing}
+		}
+		if !f.ReleaseKey.Matches(f.Observed, f.Deleting) || f.Reserve.valid() && f.ReleaseKey.Generation != f.Reserve.Generation+1 {
+			return bad
+		}
+		switch f.Release {
+		case Started, Checking:
+			return State{h, f.Release, Releasing}
+		case Complete:
+			if !f.Unstarted {
+				return State{h, Complete, Released}
+			}
+		}
+		return bad
+	}
+	if f.Release != NoRelease || f.ReleaseKey != (Request{}) {
+		return bad
+	}
+	if f.Reserve.valid() && !f.Reserve.Matches(f.Observed, f.Deleting) {
+		if f.Deleting || h != Invalidated || f.Reserve.ID == f.Observed.ID || f.Observed.Generation-f.Reserve.Generation != 1 {
+			return bad
+		}
+		// Finish the old event before evaluating the new request.
+		return State{First, NoRelease, Held}
+	}
+	duty := Held
+	if h == First && f.Effective == 0 {
+		duty = Unestablished
+	}
+	return State{h, NoRelease, duty}
+}
+
+// Observe never infers continuity from the presence of a marker alone.
+func (s State) Observe(interrupted bool) State {
+	if s.Release == NoRelease && s.History == Confirmed && interrupted {
+		s.History = Invalidated
+	}
+	return s
+}
+
+func (s State) CanConfirm(deleting, firstEligible, continuous bool) bool {
+	return s.Release == NoRelease && (s.History == First && !deleting && firstEligible || s.History == Confirmed && continuous)
+}

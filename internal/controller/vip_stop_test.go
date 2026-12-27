@@ -196,3 +196,40 @@ func TestOrphanForwardingOnReservedAddress(t *testing.T) {
 		t.Fatal(c.Status)
 	}
 }
+
+func TestSameEndpointEvidenceAcrossEntries(t *testing.T) {
+	for _, entry := range []string{"foreground", "sweep", "restart"} {
+		t.Run(entry, func(t *testing.T) {
+			f, m := claimFixture(t)
+			f.edit(func(s *corev1.Service) {
+				s.Spec.Ports = []corev1.ServicePort{
+					{Name: "tcp", Protocol: corev1.ProtocolTCP, Port: 443, NodePort: 31443},
+					{Name: "udp", Protocol: corev1.ProtocolUDP, Port: 443, NodePort: 31444},
+				}
+			})
+			f.steps(5)
+			if len(m.lbs[vipA].rules.Ports) != 2 {
+				t.Fatal("missing baseline listeners")
+			}
+			f.edit(func(s *corev1.Service) { s.Spec.Ports = s.Spec.Ports[1:] })
+			if entry == "restart" {
+				f.restart()
+			}
+			v := f.view()
+			f.r.Reader = unavailableServiceInventory{f.r.Reader}
+			var err error
+			if entry == "foreground" {
+				err = v.prune(f.ctx, f.get())
+			} else {
+				err = v.shrink(f.ctx)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			ports := m.lbs[vipA].rules.Ports
+			if len(ports) != 1 || ports[0].Protocol != "udp" {
+				t.Fatalf("ports: %v", ports)
+			}
+		})
+	}
+}

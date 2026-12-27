@@ -5,6 +5,7 @@ import (
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
+	"github.com/c1emon/incus-lb-controller/internal/protection"
 )
 
 func (r *Reconciler) marker() string { return lbapi.ClaimFinalizerPrefix + r.DeploymentUID }
@@ -37,9 +38,15 @@ func address(raw string) netip.Addr { a, _ := netip.ParseAddr(raw); return a }
 
 // Only an ordinary advance reservation can have held a different VIP.
 func (r *Reconciler) protectionAddress(c *claim, ip netip.Addr) bool {
-	target := address(c.Spec.VIP)
-	return r.allowedAddress(ip) && (ip == target || c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete &&
-		!c.Spec.RequireAllocated && ip.Is4() == target.Is4())
+	return r.claimScope(c).Allows(ip)
+}
+
+func (r *Reconciler) claimScope(c *claim) protection.Scope {
+	return protection.Scope{
+		Deployment: r.DeploymentUID, Target: address(c.Spec.VIP), Allowed: r.Allowed,
+		Movable:    c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete && !c.Spec.RequireAllocated,
+		Generation: c.Generation, Releasing: c.Spec.Intent == lbapi.IntentRelease,
+	}
 }
 
 func (c claimSet) forScope(r *Reconciler) claimSet {
