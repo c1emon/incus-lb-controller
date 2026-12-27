@@ -1,6 +1,6 @@
 # VIP 保留与 Service 地址声明
 
-**`main` 已实现本协议，尚未发布。** 本文说明 VIP 保留、与 External NAT Controller 的协作方式及验收范围。使用 v0.3.0 时请参考[该版本的 Service 示例](https://github.com/c1emon/incus-lb-controller/blob/v0.3.0/docs/services.md)。新版参见 [Service 使用说明](services.md)、[安装与排障](claims.md) 和 [验证记录](vip-validation.md)。
+**v0.4.0 引入本协议，与 v0.3.0 不兼容。** 本文说明 VIP 保留、与 External NAT Controller 的协作方式及验收范围。使用 v0.3.0 时请参考[该版本的 Service 示例](https://github.com/c1emon/incus-lb-controller/blob/v0.3.0/docs/services.md)。新版参见 [Service 使用说明](services.md)、[安装与排障](claims.md) 和 [验证记录](vip-validation.md)。
 
 ## 目标和边界
 

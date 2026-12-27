@@ -2,7 +2,7 @@
 
 ## VIP 保留与交接
 
-2026-12-27，`main` 上尚未发布的 Claim 协议通过了[单节点 Incus OVN 验证](vip-validation.md#隔离-incus-验收记录)和[两轮 M3 同址交接](vip-validation.md#m3-联验记录)。M3 覆盖单网关 IPv4 TCP 静态 DNAT。两轮均未发现旧流量误投给后继服务，第二轮原后端在交接后仍收到一条旧连接数据。
+2026-12-27，v0.4.0 发布前的 Claim 协议通过了[单节点 Incus OVN 验证](vip-validation.md#隔离-incus-验收记录)和[两轮 M3 同址交接](vip-validation.md#m3-联验记录)。M3 覆盖单网关 IPv4 TCP 静态 DNAT。两轮均未发现旧流量误投给后继服务，第二轮原后端在交接后仍收到一条旧连接数据。
 
 下文的 sea 双栈记录来自更早版本。新版 Claim 的 UDP、IPv6 和多节点联测仍待验证。
 

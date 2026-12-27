@@ -1,8 +1,12 @@
-# v0.4.0 发布说明草案
+# v0.4.0 发布说明
 
-拟从 v0.3.0 升级。版本号暂定，尚未发布。当前实现基线为 `0b60098`。`90b3b67` 修正了 Service 准入策略的渲染差异并补齐镜像构建所需的策略文件。Dockerfile 现使用构建机原生 Go 工具链为目标架构交叉编译。
+> [!WARNING]
+> **破坏性更新 / BREAKING CHANGE — 禁止直接替换旧镜像或混跑新旧协议。**
+> 从 v0.3.0 等旧版升级时，Service 类名、注解、条件、Finalizer、节点标签和 Incus 归属标记均不兼容。没有自动迁移。需重建受影响的 Service，请预留停机窗口。
 
-**不支持原地替换旧镜像。** 请先完成[升级前检查](operations.md#升级前检查)。使用旧测试协议的环境还需按[切换与回退步骤](claims.md#旧测试协议切换与回退)结清旧责任。新旧协议不得混跑。
+1. 先按[升级前检查](operations.md#升级前检查)保存声明、核清外部映射和未决写入。使用旧测试协议的环境还需执行[切换与回退步骤](claims.md#旧测试协议切换与回退)。
+2. 保留旧控制器及其权限，待旧 Service 退出并确认 Finalizer、绑定和 Incus 归属标记已清理后再停旧部署。无法核实时暂停升级。
+3. 使用 `ghcr.io/c1emon/incus-lb-controller:v0.4.0` 和[同版本清单](../config)，按新协议重建 Service。核对新 UID、绑定和实际流量。外部消费者取得本轮确认后才能新建映射。
 
 ## 使用者需要调整的配置
 
@@ -16,6 +20,6 @@ Service 退出后，仍有保护的 VIP 保留空 LB。多份保护独立释放�
 
 ## 验收状态
 
-本地全仓竞态测试、Kubernetes 1.37.0 envtest 和两种安装范围的清单渲染检查已通过。Buildx 生成的 OCI 索引包含 `linux/amd64` 和 `linux/arm64`，两种镜像均已在本地核对二进制架构并运行 `/manager --help`。尚未执行远程发布。
+本地全仓竞态测试、Kubernetes 1.37.0 envtest 和两种安装范围的清单渲染检查已通过。Buildx 生成的 OCI 索引包含 `linux/amd64` 和 `linux/arm64`，两种镜像均已在本地核对二进制架构并运行 `/manager --help`。
 
 [单节点 Incus OVN](vip-validation.md#隔离-incus-验收记录)和 [M3 同址交接](vip-validation.md#m3-联验记录)使用 `38d0f24` 镜像及修正后的准入清单，覆盖 IPv4 静态 TCP。撤销映射后仍可能有存量连接数据到达原后端。

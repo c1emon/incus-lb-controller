@@ -34,17 +34,14 @@ For both policies, an ingress node must match the configured labels, be Ready an
 
 ## Quick start
 
-These instructions target `main`. If you run `v0.3.0`, use the [Service examples for that release](https://github.com/c1emon/incus-lb-controller/blob/v0.3.0/docs/services.md). See the [draft v0.4.0 release notes](docs/release-v0.4.0.md) for breaking changes and migration steps.
+These instructions target `v0.4.0`. If you run `v0.3.0`, use the [Service examples for that release](https://github.com/c1emon/incus-lb-controller/blob/v0.3.0/docs/services.md). See the [v0.4.0 release notes](docs/release-v0.4.0.md) for breaking changes and migration steps.
 
 ### 1. Prepare the environment
 
-This checkout includes an unreleased, breaking API change. Use a **new installation in an isolated test environment** with an image built from this checkout and matching manifests. The v0.3.0 image cannot process these Services or Claims. For an existing installation, read the [migration steps](docs/operations.md#升级前检查) first.
+> [!WARNING]
+> **BREAKING CHANGE — Do not replace the v0.3.0 image in place.** The Service class, annotations, finalizers and Incus ownership markers are incompatible. Plan for downtime. Follow the [migration steps](docs/operations.md#升级前检查) before stopping the old controller. Never run both protocols together.
 
-Use a Kubernetes API server with CRD IP validation in CEL and stable ValidatingAdmissionPolicy support. The local test baseline is Kubernetes 1.37. Build the image from the repository root for the target nodes, then load it onto each eligible node or push it to your registry.
-
-```sh
-docker build -t incus-lb-controller:dev .
-```
+Use a Kubernetes API server with CRD IP validation in CEL and stable ValidatingAdmissionPolicy support. The local test baseline is Kubernetes 1.37. For a new installation, use `ghcr.io/c1emon/incus-lb-controller:v0.4.0` with the [matching manifests](https://github.com/c1emon/incus-lb-controller/tree/v0.4.0/config). Test in an isolated environment first.
 
 Point `kubectl` at your cluster. The example uses namespaces `incus-lb-system` and `lb-test`. Create them if needed.
 

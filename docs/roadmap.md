@@ -4,9 +4,9 @@ One controller deployment can serve selected application namespaces or the entir
 
 ## Completed milestones
 
-### VIP reservations on main (unreleased)
+### VIP reservations in v0.4.0
 
-`main` implements [per-family Service annotations](services.md) and the cluster-scoped [VIPReservationClaim protocol](vip-reservation.md). External NAT can keep a VIP reserved after a Service exits and explicitly release it once the gateway mapping is cleared.
+`v0.4.0` implements [per-family Service annotations](services.md) and the cluster-scoped [VIPReservationClaim protocol](vip-reservation.md). External NAT can keep a VIP reserved after a Service exits and explicitly release it once the gateway mapping is cleared.
 
 [Single-node Incus OVN tests](vip-validation.md#隔离-incus-验收记录) covered reservation, contention and recovery. [Two M3 handoffs](vip-validation.md#m3-联验记录) verified that the replacement Service received the VIP only after release. These runs covered static IPv4 TCP DNAT on one gateway.
 
