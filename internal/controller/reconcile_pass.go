@@ -100,6 +100,23 @@ func (p *reconcilePass) saveBinding(ctx context.Context) (bool, error) {
 		if s.Annotations[lbapi.BindingAnnotation] == string(blob) {
 			return false, nil
 		}
+		// Recovery can promote an already published candidate without a
+		// status write. Recheck at the binding CAS as well.
+		original, err := p.loadBinding(s)
+		if err != nil {
+			return false, err
+		}
+		var promoted []netip.Addr
+		for f, fb := range p.b.Families {
+			if fb.Current.IsValid() && (original == nil || original.Families[f] == nil || original.Families[f].Current != fb.Current || original.Families[f].CurrentVersion != fb.CurrentVersion) {
+				promoted = append(promoted, fb.Current)
+			}
+		}
+		if len(promoted) > 0 {
+			if _, err := p.progressInventory(ctx, promoted...); err != nil {
+				return false, err
+			}
+		}
 		if s.Annotations == nil {
 			s.Annotations = map[string]string{}
 		}

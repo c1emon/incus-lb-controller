@@ -49,6 +49,11 @@ func (r *reconcileView) report(ctx context.Context, c *claim, st receipt, result
 }
 
 func (r *reconcileView) writeReceipt(ctx context.Context, c *claim, st receipt, result, reason, msg string) error {
+	if result == lbapi.ResultReserved {
+		if _, err := r.progressInventory(ctx, address(c.Spec.VIP)); err != nil {
+			return r.unknown(ctx, c, err)
+		}
+	}
 	st.ObservedGeneration = c.Generation
 	st.RequestID = c.Spec.RequestID
 	st.Result = result

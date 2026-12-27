@@ -15,7 +15,10 @@ import (
 )
 
 func (r *reconcileView) applyService(ctx context.Context, s *corev1.Service, ip netip.Addr, rules incus.Rules, create bool) error {
-	snap, e := r.authorize(ctx, s, ip)
+	if r.unresolved(ip) {
+		return incus.ErrUncertain
+	}
+	snap, e := r.serviceSource(ctx, s, ip)
 	if e != nil {
 		if b, _ := r.loadBinding(s); b != nil {
 			if fb := b.Families[addressFamily(ip)]; fb != nil && ip == fb.Candidate {
@@ -35,7 +38,7 @@ func (r *reconcileView) applyService(ctx context.Context, s *corev1.Service, ip 
 		if e = r.commit(ctx, snap, next, nil); e != nil {
 			return e
 		}
-		snap, e = r.authorize(ctx, s, ip)
+		snap, e = r.serviceSource(ctx, s, ip)
 		if e != nil {
 			return e
 		}
@@ -229,12 +232,13 @@ func (r *reconcileView) forwardingService(ctx context.Context, s *corev1.Service
 		return nil
 	}
 	if !committed && records[f] == snap.VIP {
-		if r.checkRecovered(ctx, s, snap) != nil {
+		cs, err := r.listClaims(ctx)
+		if err != nil || r.checkRecovered(ctx, s, snap, cs) != nil {
 			return nil
 		}
 	} else if b != nil && len(snap.Rules.Ports) > 0 {
 		if fb := b.Families[f]; fb != nil && fb.Candidate == snap.VIP {
-			if _, err := r.authorize(ctx, s, snap.VIP); err != nil {
+			if _, err := r.serviceSource(ctx, s, snap.VIP); err != nil {
 				return nil
 			}
 		}

@@ -212,7 +212,9 @@ func (r *reconcileView) permitsPrevious(s *corev1.Service, snap incus.Snapshot, 
 	return true
 }
 
-func (r *reconcileView) authorize(ctx context.Context, s *corev1.Service, ip netip.Addr) (incus.Snapshot, error) {
+// Source validity and the right to make progress are distinct. An
+// unrelated pending write alone is not a reason to close a listener.
+func (r *reconcileView) serviceSource(ctx context.Context, s *corev1.Service, ip netip.Addr) (incus.Snapshot, error) {
 	snap, e := r.safeSnapshot(ctx, ip)
 	if e != nil {
 		return snap, e
@@ -221,21 +223,22 @@ func (r *reconcileView) authorize(ctx context.Context, s *corev1.Service, ip net
 	if e != nil {
 		return snap, e
 	}
+	return snap, r.checkLiveSource(ctx, s, snap, cs)
+}
+
+func (r *reconcileView) checkLiveSource(ctx context.Context, s *corev1.Service, snap incus.Snapshot, cs claimSet) error {
 	var live corev1.Service
-	if e = r.Reader.Get(ctx, client.ObjectKeyFromObject(s), &live); e != nil {
-		return snap, e
+	if e := r.Reader.Get(ctx, client.ObjectKeyFromObject(s), &live); e != nil {
+		return e
 	}
 	if live.UID != s.UID || live.ResourceVersion != s.ResourceVersion || live.DeletionTimestamp != nil || !Managed(&live, r.WatchNamespaces) {
-		return snap, errors.New("Service changed during allocation")
+		return errors.New("Service changed during allocation")
 	}
 	b, e := r.loadBinding(&live)
 	if e != nil || b == nil {
-		return snap, errors.New("missing durable binding")
+		return errors.New("missing durable binding")
 	}
-	if r.unresolved(ip) {
-		return snap, incus.ErrUncertain
-	}
-	return snap, r.checkServiceSource(ctx, &live, b, snap, cs, nil)
+	return r.checkServiceSource(ctx, &live, b, snap, cs, nil)
 }
 
 // Publication and dispatch must authorize the same source against the latest

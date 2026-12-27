@@ -20,7 +20,15 @@ func (r *reconcileView) checkPublication(ctx context.Context, s *corev1.Service,
 		if !ip.IsValid() || ip != records[f] {
 			continue
 		}
-		snap, err := r.authorize(ctx, s, ip)
+		snap, err := r.safeSnapshot(ctx, ip)
+		if err != nil {
+			return err
+		}
+		cs, err := r.progressInventory(ctx, ip)
+		if err != nil {
+			return err
+		}
+		err = r.checkLiveSource(ctx, s, snap, cs)
 		if err != nil || snap.Owner != r.serviceOwner(s) {
 			return errors.Join(errors.New("candidate publication disputed"), err, r.closeVIP(ctx, r.serviceOwner(s), ip))
 		}
@@ -35,8 +43,9 @@ func (r *reconcileView) checkPublication(ctx context.Context, s *corev1.Service,
 // changes. The same test applies when part or all of the binding was lost.
 func (r *reconcileView) verifyRecovered(ctx context.Context, s *corev1.Service, ip netip.Addr) error {
 	snap, e := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
-	if r.unresolved(ip) {
-		return incus.ErrUncertain
+	cs, err := r.progressInventory(ctx, ip)
+	if err != nil {
+		return err
 	}
 	// A definitive loss belongs to the normal withdrawal path. Never
 	// close a foreign listener or keep advertising it as ours.
@@ -45,10 +54,6 @@ func (r *reconcileView) verifyRecovered(ctx context.Context, s *corev1.Service, 
 		// retiring the old address. Withdraw ingress but retain both slots
 		// if a transfer, release or deletion crossed the status commit.
 		_, sources := readPublications(s)
-		cs, err := r.listClaims(ctx)
-		if err != nil {
-			return errors.Join(errLostPublication, errDisputedPublication, err)
-		}
 		if uid := sources[ip].uid; uid != "" {
 			c := cs.uid(uid)
 			if c == nil || !r.scope(c) || c.DeletionTimestamp != nil || c.Spec.Intent == lbapi.IntentRelease || !matches(c.Spec.ServiceRef, s) || address(c.Spec.VIP) != ip {
@@ -68,7 +73,7 @@ func (r *reconcileView) verifyRecovered(ctx context.Context, s *corev1.Service, 
 	if e != nil {
 		return e
 	}
-	if e = r.checkRecovered(ctx, s, snap); e != nil {
+	if e = r.checkRecovered(ctx, s, snap, cs); e != nil {
 		return errors.Join(errDisputedPublication, e, r.closeVIP(ctx, r.serviceOwner(s), ip))
 	}
 	return nil
@@ -77,11 +82,7 @@ func (r *reconcileView) verifyRecovered(ctx context.Context, s *corev1.Service, 
 var errDisputedPublication = errors.New("published candidate authorization disputed")
 var errLostPublication = errors.New("published candidate lost ownership")
 
-func (r *reconcileView) checkRecovered(ctx context.Context, s *corev1.Service, snap incus.Snapshot) error {
-	cs, err := r.listClaims(ctx)
-	if err != nil {
-		return err
-	}
+func (r *reconcileView) checkRecovered(ctx context.Context, s *corev1.Service, snap incus.Snapshot, cs claimSet) error {
 	ip := snap.VIP
 	_, sources := readPublications(s)
 	if uid := sources[ip].uid; uid != "" {
@@ -90,7 +91,7 @@ func (r *reconcileView) checkRecovered(ctx context.Context, s *corev1.Service, s
 			return incus.ErrConflict
 		}
 	}
-	return r.access(ctx, snap, cs, s, nil)
+	return r.checkApplicants(ctx, snap, cs, s, nil, nil)
 }
 
 func (p *reconcilePass) verifyCandidates(ctx context.Context, s *corev1.Service, records map[corev1.IPFamily]netip.Addr) error {
