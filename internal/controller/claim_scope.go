@@ -35,6 +35,13 @@ func (cs claimSet) uid(uid string) *claim {
 
 func address(raw string) netip.Addr { a, _ := netip.ParseAddr(raw); return a }
 
+// Only an ordinary advance reservation can have held a different VIP.
+func (r *Reconciler) protectionAddress(c *claim, ip netip.Addr) bool {
+	target := address(c.Spec.VIP)
+	return r.allowedAddress(ip) && (ip == target || c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete &&
+		!c.Spec.RequireAllocated && ip.Is4() == target.Is4())
+}
+
 func (c claimSet) forScope(r *Reconciler) claimSet {
 	out := claimSet{}
 	for name, x := range c {

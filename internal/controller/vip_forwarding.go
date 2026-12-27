@@ -231,20 +231,23 @@ func (r *reconcileView) shrink(ctx context.Context) error {
 			e = errors.Join(e, err)
 			continue
 		}
-		var live *corev1.Service
-		if o.Owner.UID != "" {
-			var s corev1.Service
-			err = r.Reader.Get(ctx, client.ObjectKey{Namespace: o.Owner.Namespace, Name: o.Owner.Name}, &s)
-			if client.IgnoreNotFound(err) != nil {
-				e = errors.Join(e, err)
-				continue
-			}
-			if err == nil && r.serviceOwner(&s) == o.Owner {
-				b, _ := r.loadBinding(&s)
-				live = r.forwardingService(ctx, &s, b, snap)
-			}
-		}
-		e = errors.Join(e, r.reduce(ctx, snap, live))
+		e = errors.Join(e, r.reduceOwner(ctx, snap))
 	}
 	return e
+}
+
+func (r *reconcileView) reduceOwner(ctx context.Context, snap incus.Snapshot) error {
+	var live *corev1.Service
+	if o := snap.Owner; o.UID != "" {
+		var s corev1.Service
+		err := r.Reader.Get(ctx, client.ObjectKey{Namespace: o.Namespace, Name: o.Name}, &s)
+		if client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		if err == nil && r.serviceOwner(&s) == o {
+			b, _ := r.loadBinding(&s)
+			live = r.forwardingService(ctx, &s, b, snap)
+		}
+	}
+	return r.reduce(ctx, snap, live)
 }

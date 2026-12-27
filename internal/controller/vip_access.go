@@ -116,6 +116,11 @@ func (r *reconcileView) access(ctx context.Context, snap incus.Snapshot, cs clai
 		if address(c.Spec.VIP) != ip || !r.scope(c) {
 			continue
 		}
+		if c.DeletionTimestamp != nil && c.Spec.Intent == lbapi.IntentReserve && sameRound(c) &&
+			c.Status.Result == lbapi.ResultRejected && c.Status.CurrentVIP == "" && c.Status.CandidateVIP == "" && c.Status.RetiringVIP == "" {
+			// A rejected first request with no mark has no protection to extend.
+			continue
+		}
 		if c.Spec.Intent == lbapi.IntentRelease || c.Spec.ReleasePolicy == lbapi.ReleasePolicyExplicit && (c.DeletionTimestamp != nil || c.Status.Result == lbapi.ResultInvalidated || history(c) != lbapi.ReasonReserveUnverified) {
 			return incus.ErrConflict
 		}

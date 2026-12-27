@@ -16,7 +16,7 @@ import (
 // ObservedGeneration may describe a new destination several edits later.
 func (r *reconcileView) protectPrevious(ctx context.Context, c *claim) (int64, error) {
 	ip := address(c.Status.CurrentVIP)
-	if !r.allowedAddress(ip) || ip.Is4() != address(c.Spec.VIP).Is4() || r.unresolved(ip) {
+	if !r.protectionAddress(c, ip) || r.unresolved(ip) {
 		return 0, errors.New("unverified previous VIP")
 	}
 	snap, err := r.safeSnapshot(ctx, ip)
@@ -137,6 +137,11 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 	}
 	if s.Exists && len(s.Rules.Ports) > 0 {
 		services, err := r.services(ctx)
+		if err != nil && ownerMatches(c, s.Owner) {
+			// A failed list says nothing about the current user's NodePorts.
+			// Check the owner directly and prune only demonstrably stale rules.
+			return true, r.unknown(ctx, c, errors.Join(err, r.reduceOwner(ctx, s)))
+		}
 		if issue := forwardingIssue(c, s, services); issue != "" {
 			if e = r.stopAffected(ctx, c, s, services); e != nil {
 				return true, r.unknown(ctx, c, e)
@@ -263,7 +268,7 @@ func (r *reconcileView) restoreLocations(ctx context.Context, c *claim) (bool, e
 		return false, errors.New("ambiguous Claim inventory")
 	}
 	for a, g := range known {
-		if !r.allowedAddress(a) || g > c.Generation {
+		if !r.validProtection(c, a, g) {
 			return false, errors.New("invalid protection scope or generation")
 		}
 		if refers(c, a) {
@@ -295,6 +300,9 @@ func (r *reconcileView) restoreLocations(ctx context.Context, c *claim) (bool, e
 // Before giving up a superseded destination, distinguish a completed move
 // from an abandoned unpublished listener and a disputed status commit.
 func (r *reconcileView) priorDestination(ctx context.Context, c *claim, ip netip.Addr) (int64, error) {
+	if !r.protectionAddress(c, ip) {
+		return 0, errors.New("invalid previous destination")
+	}
 	snap, e := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
 	if errors.Is(e, incus.ErrConflict) && r.verifiedSuccessor(snap, c, ip) {
 		return 0, nil
@@ -319,7 +327,7 @@ func (r *reconcileView) priorDestination(ctx context.Context, c *claim, ip netip
 		f := addressFamily(ip)
 		if b != nil && b.Families[f].confirms(&svc, ip) {
 			i := snap.Index(string(c.UID))
-			if i < 0 || !validProtectionGeneration(c, snap.Claims[i].Generation) {
+			if i < 0 || !r.validProtection(c, ip, snap.Claims[i].Generation) {
 				return 0, errors.New("published destination protection unverified")
 			}
 			return snap.Claims[i].Generation, nil

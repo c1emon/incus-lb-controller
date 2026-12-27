@@ -110,7 +110,7 @@ sequenceDiagram
 | Reason | 含义 |
 | --- | --- |
 | `VIPConflict` | 地址已有使用者、存在互斥的新申请或保留授权不匹配。 |
-| `InvalidVIPRequest` | 检查 VIP 格式、允许网段、实际地址族、每族来源和引用资格。 |
+| `InvalidVIPRequest` | 根据消息里的注解键检查地址格式、允许网段、实际地址族和引用资格。同族同时指定或同时缺少两种来源时，消息列出两个键。 |
 | `InvalidPorts` | 检查 `spec.ports` 是否非空，每项的 `port` 和 `nodePort` 都须在 1–65535 范围内，协议须为 TCP 或 UDP。 |
 | `AwaitingPublication` | 请求的 VIP 尚未全部发布。按地址族核对 ingress 和后端就绪情况。 |
 | `UnsupportedLoadBalancerSourceRanges` | 检查 spec 和旧注解。任一非空都会阻止转发，详见[来源限制](#来源限制)。 |

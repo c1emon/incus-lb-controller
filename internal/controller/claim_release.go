@@ -88,8 +88,8 @@ func (r *reconcileView) observedCancellation(ctx context.Context, c *claim) (boo
 
 // A superseded address can still carry an earlier effective generation.
 // Release is a distinct spec change and cannot itself establish protection.
-func validProtectionGeneration(c *claim, generation int64) bool {
-	return generation > 0 && generation <= c.Generation &&
+func (r *Reconciler) validProtection(c *claim, ip netip.Addr, generation int64) bool {
+	return r.protectionAddress(c, ip) && generation > 0 && generation <= c.Generation &&
 		(c.Spec.Intent != lbapi.IntentRelease || generation < c.Generation)
 }
 
@@ -99,7 +99,7 @@ func (r *reconcileView) verifiedSuccessor(s incus.Snapshot, c *claim, ip netip.A
 }
 
 func (r *reconcileView) drop(ctx context.Context, c *claim, ip netip.Addr) error {
-	if !r.allowedAddress(ip) || r.unresolved(ip) {
+	if !r.protectionAddress(c, ip) || r.unresolved(ip) {
 		return errors.New("cleanup address unverified")
 	}
 	s, e := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
@@ -129,7 +129,7 @@ func (r *reconcileView) drop(ctx context.Context, c *claim, ip netip.Addr) error
 	if i < 0 {
 		return nil
 	}
-	if !validProtectionGeneration(c, s.Claims[i].Generation) {
+	if !r.validProtection(c, ip, s.Claims[i].Generation) {
 		return errors.New("inconsistent protection generation")
 	}
 	if e = r.checkOthers(ctx, s, uid); e != nil {
@@ -150,7 +150,7 @@ func (r *reconcileView) deleteClaim(ctx context.Context, c *claim) error {
 		return e
 	}
 	for a, generation := range entries {
-		if !r.allowedAddress(a) || !validProtectionGeneration(c, generation) {
+		if !r.validProtection(c, a, generation) {
 			return errors.New("invalid protection scope or generation")
 		}
 	}
@@ -158,7 +158,7 @@ func (r *reconcileView) deleteClaim(ctx context.Context, c *claim) error {
 		if raw != "" {
 			a := address(raw)
 			entries[a] = 0
-			if !r.allowedAddress(a) || r.unresolved(a) {
+			if !r.protectionAddress(c, a) || r.unresolved(a) {
 				return incus.ErrUncertain
 			}
 		}

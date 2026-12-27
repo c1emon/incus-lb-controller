@@ -40,6 +40,11 @@ func (cs claimSet) resolve(s *core.Service, allowed []netip.Prefix) (map[core.IP
 		key := directKey(f)
 		raw, direct := s.Annotations[key]
 		name, ref := s.Annotations[claimKey(f)]
+		if direct == ref {
+			key += " or " + claimKey(f)
+		} else if ref {
+			key = claimKey(f)
+		}
 		actual := slices.Contains(s.Spec.IPFamilies, f)
 		if !actual && !direct && !ref {
 			continue
@@ -59,7 +64,7 @@ func (cs claimSet) resolve(s *core.Service, allowed []netip.Prefix) (map[core.IP
 		}
 		ip, err := netip.ParseAddr(raw)
 		if err != nil || ip.Zone() != "" || ip.Is4In6() || addressFamily(ip) != f || !slices.ContainsFunc(allowed, func(p netip.Prefix) bool { return p.Contains(ip) }) {
-			fail("invalid address or outside allowedVIPCIDRs")
+			fail("invalid address, wrong address family or outside allowedVIPCIDRs")
 			continue
 		}
 		out[f] = ip

@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
@@ -35,6 +36,56 @@ func TestNewClaimsAndServicesCompete(t *testing.T) {
 	a.Spec.RequireAllocated = true
 	if e := r.access(f.ctx, snap, cs, s, nil); e != nil {
 		t.Fatal(e)
+	}
+}
+
+func TestDeletingRejectedReserveDoesNotCompete(t *testing.T) {
+	f, m := claimFixture(t)
+	c := explicit("endpoint", f.get())
+	c.Spec.ServiceRef.Name = "absent"
+	c = makeClaim(t, f, c)
+	if c.Status.Result != lbapi.ResultRejected {
+		t.Fatal(c.Status)
+	}
+	if err := f.k.Delete(f.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	c = runClaim(t, f, c, 1)
+	if c.Status.Reason != lbapi.ReasonDeleting || len(m.marks[vipA]) != 0 {
+		t.Fatal(c.Status)
+	}
+	r := f.view()
+	snap, err := m.ReadVIP(f.ctx, f.r.DeploymentUID, vipA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknown := c.DeepCopy()
+	unknown.Status.Result, unknown.Status.Reason = lbapi.ResultUnknown, lbapi.ReasonReserveHistoryUnknown
+	if err := r.access(f.ctx, snap, claimSet{c.Name: unknown}, f.get(), nil); !errors.Is(err, incus.ErrConflict) {
+		t.Fatal("deletion with unknown history must still block allocation", err)
+	}
+	f.steps(5)
+	f.status(true, vipA)
+}
+
+func TestSourceErrorNamesActualAnnotation(t *testing.T) {
+	f, _ := claimFixture(t)
+	s := f.get()
+	key, ref := lbapi.VIP4Annotation, lbapi.VIP4ClaimAnnotation
+	s.Annotations[ref] = "entry"
+	_, err := RequestedVIPs(s, f.r.Allowed)
+	if err == nil || !strings.Contains(err.Error(), key+" ") || !strings.Contains(err.Error(), ref) {
+		t.Fatal("expected both source keys", err)
+	}
+	delete(s.Annotations, key)
+	for _, cs := range []claimSet{nil, {"entry": proposal("entry", s)}} {
+		if cs != nil {
+			cs["entry"].Spec.VIP = vip6.String()
+		}
+		_, err := cs.resolve(s, f.r.Allowed)
+		if err == nil || !strings.Contains(err.Error(), ref) || strings.Contains(err.Error(), key+":") {
+			t.Fatal("expected Claim annotation", err)
+		}
 	}
 }
 

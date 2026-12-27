@@ -130,7 +130,13 @@ func (r *reconcileView) unknown(ctx context.Context, c *claim, e error) error {
 	}
 	reason := history(c)
 	if c.Status.Result == "" {
-		if locations, err := r.locations(ctx, c); err != nil || len(locations) > 0 {
+		locations, err := r.locations(ctx, c)
+		if err != nil && !errors.Is(err, incus.ErrConflict) && c.Spec.Intent == lbapi.IntentReserve &&
+			c.Status == (receipt{}) && reason == lbapi.ReasonReserveUnverified && !r.unresolved(address(c.Spec.VIP)) {
+			// Preserve the first-read evidence until we can rule out a lost receipt.
+			return errors.Join(e, err)
+		}
+		if err != nil || len(locations) > 0 {
 			reason = lbapi.ReasonReserveHistoryUnknown
 		}
 	}

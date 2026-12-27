@@ -2,13 +2,110 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"testing"
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+type failedFirstVerification struct{ failedVIPRead }
+
+func (failedFirstVerification) ClaimVIPs(context.Context, string, string) (map[netip.Addr]int64, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func TestFirstReserveRetriesAfterPointAndInventoryFailure(t *testing.T) {
+	f, m := claimFixture(t)
+	f.steps(5)
+	c := explicit("first", f.get())
+	if err := f.k.Create(f.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	f.r.Store = failedFirstVerification{failedVIPRead{m}}
+	c = attemptClaim(t, f, c)
+	if c.Status != (receipt{}) {
+		t.Fatal("invented confirmation history", c.Status)
+	}
+	f.restart()
+	if c = runClaim(t, f, c, 3); c.Status.Result != lbapi.ResultReserved {
+		t.Fatal(c.Status)
+	}
+}
+
+type unavailableServiceInventory struct{ client.Reader }
+
+func (r unavailableServiceInventory) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*corev1.ServiceList); ok {
+		return context.DeadlineExceeded
+	}
+	return r.Reader.List(ctx, list, opts...)
+}
+
+func TestServiceListFailureAfterClaimView(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		f, m := claimFixture(t)
+		f.steps(5)
+		c := makeClaim(t, f, explicit("endpoint", f.get()))
+		if c.Status.Result != lbapi.ResultReserved || len(m.lbs[vipA].rules.Ports) == 0 {
+			t.Fatal("missing protected listener")
+		}
+		if changed {
+			f.edit(func(s *corev1.Service) { s.Spec.Ports[0].NodePort++ })
+		}
+		r := f.view()
+		f.r.Reader = unavailableServiceInventory{f.r.Reader}
+		err := r.reserve(f.ctx, c)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("lost inventory failure: %v", err)
+		}
+		if stopped := len(m.lbs[vipA].rules.Ports) == 0; stopped != changed {
+			t.Fatalf("changed=%t, stopped=%t", changed, stopped)
+		}
+		if !changed {
+			c = runClaim(t, f, c, 0)
+			if c.Status.Reason != lbapi.ReasonPreviouslyReserved || m.marks[vipA][0].InvalidationPending != "" {
+				t.Fatal("misclassified healthy listener", c.Status)
+			}
+			f.restart()
+			if c = runClaim(t, f, c, 2); c.Status.Result != lbapi.ResultReserved {
+				t.Fatal(c.Status)
+			}
+		}
+	}
+}
+
+func TestCrossFamilyMarkBlocksRecoveryAndDeletion(t *testing.T) {
+	f, m := claimFixture(t)
+	f.request(vipC)
+	c := makeClaim(t, f, proposal("ordinary", nil))
+	m.lbs[vip6] = storedLB{deploymentUID: f.r.DeploymentUID}
+	m.marks[vip6] = []incus.Mark{{UID: string(c.UID), Generation: 1}}
+	c.Generation++
+	c.Spec.VIP = vipB.String()
+	if err := f.k.Update(f.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	c.Status = receipt{}
+	if err := f.k.Status().Update(f.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	f.restart()
+	c = attemptClaim(t, f, c)
+	if refers(c, vip6) {
+		t.Error("accepted an impossible previous address", c.Status)
+	}
+	if err := f.k.Delete(f.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	c = attemptClaim(t, f, c)
+	if len(c.Finalizers) != 1 || len(m.marks[vipA]) != 1 || len(m.marks[vip6]) != 1 {
+		t.Fatal("modified reservations despite conflicting evidence")
+	}
+}
 
 func TestProtectionHistoryOnFailover(t *testing.T) {
 	for _, mode := range []string{"PreviouslyReserved", "ReserveUnverified", "ReserveHistoryUnknown"} {

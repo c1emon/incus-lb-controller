@@ -195,7 +195,7 @@ func (r *reconcileView) reserve(ctx context.Context, c *claim) error {
 			return r.claimFailure(ctx, c, e)
 		}
 	}
-	if i >= 0 && !validProtectionGeneration(c, snap.Claims[i].Generation) {
+	if i >= 0 && !r.validProtection(c, ip, snap.Claims[i].Generation) {
 		return r.claimFailure(ctx, c, errors.New("inconsistent protection generation"))
 	}
 	if i >= 0 && snap.Claims[i].InvalidationPending != "" && c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete {

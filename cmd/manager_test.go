@@ -22,6 +22,7 @@ import (
 	core "k8s.io/api/core/v1"
 	discovery "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -43,6 +44,7 @@ type sharedLB struct {
 	calls              [2]int
 	blocked            bool
 	holdTakeoverDelete bool
+	driftOnRead        netip.Addr
 }
 
 type replicaObject struct {
@@ -124,6 +126,13 @@ func (r replicaLB) ReadVIP(_ context.Context, dep string, ip netip.Addr) (incus.
 	r.state.Lock()
 	defer r.state.Unlock()
 	obj, ok := r.state.objects[ip]
+	// Inject at the read boundary. Mutating between ReadVIP and Commit
+	// would exercise a write conflict and legitimately change Service status.
+	if ok && r.state.driftOnRead == ip {
+		r.state.driftOnRead = netip.Addr{}
+		obj.rules = incus.Rules{}
+		r.state.objects[ip] = obj
+	}
 	if !ok {
 		obj.identity.DeploymentUID = dep
 	}
@@ -515,15 +524,28 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 func verifyTimedDriftRepair(t *testing.T, api client.Client, svc *core.Service, state *sharedLB, vip netip.Addr, eventually func(string, func() bool)) {
 	t.Helper()
 	ctx := t.Context()
-	var baseline core.Service
-	if err := api.Get(ctx, client.ObjectKeyFromObject(svc), &baseline); err != nil {
-		t.Fatal(err)
-	}
-	// Let events from the handoff drain before changing only the external store.
-	time.Sleep(2 * time.Second)
+	// The binding can converge before the final Reconciled condition.
+	// Require a quiet Service for two drift intervals before injecting drift.
+	var baseline string
+	var stableSince time.Time
+	eventually("Service did not settle after takeover", func() bool {
+		var current core.Service
+		if err := api.Get(ctx, client.ObjectKeyFromObject(svc), &current); err != nil {
+			t.Fatal(err)
+		}
+		condition := meta.FindStatusCondition(current.Status.Conditions, lbapi.ConditionReconciled)
+		if current.UID != svc.UID || condition == nil || condition.Status != metav1.ConditionTrue || condition.ObservedGeneration != current.Generation {
+			baseline = ""
+			return false
+		}
+		if current.ResourceVersion != baseline {
+			baseline, stableSince = current.ResourceVersion, time.Now()
+		}
+		return time.Since(stableSince) >= 2*time.Second
+	})
 	state.Lock()
 	desired := state.objects[vip]
-	state.objects[vip] = replicaObject{identity: desired.identity}
+	state.driftOnRead = vip
 	state.Unlock()
 	if len(desired.rules.Backends) == 0 || len(desired.rules.Ports) == 0 {
 		t.Fatal("expected working listener before injecting drift")
@@ -531,13 +553,13 @@ func verifyTimedDriftRepair(t *testing.T, api client.Client, svc *core.Service, 
 	eventually("timer did not restore external rules", func() bool {
 		state.Lock()
 		defer state.Unlock()
-		return reflect.DeepEqual(state.objects[vip], desired) && state.creates[vip] == 1
+		return !state.driftOnRead.IsValid() && reflect.DeepEqual(state.objects[vip], desired) && state.creates[vip] == 1
 	})
 	var after core.Service
 	if err := api.Get(ctx, client.ObjectKeyFromObject(svc), &after); err != nil {
 		t.Fatal(err)
 	}
-	if after.ResourceVersion != baseline.ResourceVersion {
-		t.Fatal("Service changed during timer-only recovery")
+	if after.ResourceVersion != baseline {
+		t.Fatalf("Service changed during timer-only recovery (%s to %s)", baseline, after.ResourceVersion)
 	}
 }

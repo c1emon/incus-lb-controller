@@ -26,7 +26,7 @@ func (r *reconcileView) checkOthers(ctx context.Context, s incus.Snapshot, excep
 		c := cs.uid(m.UID)
 		// Releasing one UID leaves sibling events intact. Only detaching
 		// the Service could erase the evidence needed to attribute them.
-		if c == nil || !r.scope(c) || released(c) || !validProtectionGeneration(c, m.Generation) {
+		if c == nil || !r.scope(c) || released(c) || !r.validProtection(c, s.VIP, m.Generation) {
 			return errors.New("unverified remaining protection")
 		}
 		if except == "" && (m.InvalidationPending != "" ||

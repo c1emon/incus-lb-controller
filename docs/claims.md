@@ -48,7 +48,10 @@ Service 的 `IPRequestSatisfied` 按族记录发布所用的 Service `resourceVe
 
 - Claim API 不可用时先恢复 CRD、权限和 ListWatch。用 Service、绑定和 Incus 单址回读确认已移除的端口不再转发。等待全局读取恢复再确认解绑。不要靠移除 Finalizer 消除告警。
 - PreviouslyReserved 按连续保护核实，ReserveUnverified 需要重新核对首次分配，ReserveHistoryUnknown 需要人工查明历史。Invalidated 要求消费者撤销依赖映射，旧 ID 不得复用。Confirmed 待补报，Unverified 不足以断言某协议的端点已失效。遇到不明误投保留记录并核查 Incus、Service 端口及网关日志。
+- 首次 Reserve 尚无回执、历史写入痕迹或未决操作时，若单址回读和清单查询连续失败，控制器会保留空状态并重试。消费者须等待本轮有效回执。若已确认的保护遇到 Service 列表读取失败，控制器会尝试单独读取原使用者，保留可核实的合法监听并撤销过时的 NodePort。
+- 误删的显式 Reserve 若已明确被拒绝，且没有保留标记、地址记录或未决操作，不会阻塞其他合法申请。消费者仍须完成 Release。已生效或历史不明的保护继续阻止接管。
 - 首次确认前可以发起 Release。直接读取比监听事件先看到 Release 时，可能短暂出现 `ReleaseHistoryUnknown`。同一进程随后观察到同一 UID 从 Reserve 切换为本轮 Release，可继续核查。读取保留清单暂时失败时保留观察记录并重试，排除旧操作风险后才写入 `ReleaseInProgress`。若在此之前切主，新主仅凭空 status 或 `ReleaseHistoryUnknown` 无法区分首次处理和回执丢失，须核实原请求与清理历史。
 - 删除普通 Claim 时，控制器按 UID 检查 Incus 清单，包括换址后已不在 spec 和 status 中的旧址。若其他部署的 LB 上仍有该 UID，或待清理地址的新归属无法核实，控制器保留 Finalizer，不修改其他部署的 LB。请核实部署归属和原保留记录，待负责方完成清理后由控制器重新核验。
+- 同一 UID 出现在另一地址族，或禁止换址的 Claim 出现在其他 VIP 上时，先核对原始申请和 Incus 归属。控制器不会把不符合换址规则的地址当作历史地址自动回收。
 - 未决写入在 Service binding 的 unresolvedWrites 或 Claim message 的 UnresolvedIncusWrite 中记录。逐址核查服务端最终操作及回滚，保留证据，未能排除迟到写入前禁止交接。原进程仍持有争议记录时须在核实后重启，重新核对持久状态。未留下任何证据的在途写入无法由新主完整识别。
 - 收窄范围、卸载和回退遵循[运维说明](operations.md)。先在原配置处理全部责任，保留共享 CRD、策略、Binding 和其他部署的权限。不要删除整个安装目录。只有全局清理完成并撤销全部外部写权限后才可单独移除共享准入和 CRD。

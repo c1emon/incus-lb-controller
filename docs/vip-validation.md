@@ -19,8 +19,12 @@
 
 ### 故障组合回归
 
+`TestManagersTransferPublishedVIP` 在新主接管后，先确认同一 Service 当前代次的 `Reconciled=True`，并等待 `resourceVersion` 连续两个测试调谐周期保持不变。外部替身在下一次单址读取时清空规则，避免在读取与条件提交之间额外制造写冲突。测试要求漂移注入确实触发、恢复原规则、没有重复创建 LB，且恢复窗口内 Service 版本保持不变。
+
 | 故障顺序 | 断言及本地用例 |
 | --- | --- |
+| 首次 Reserve 单址和清单连续读取失败，或已确认后 Service 列表不可读 | 首次请求恢复后重新核实。已确认的请求按原使用者单独核实监听，保留合法规则并停止错误 NodePort。TestFirstReserveRetriesAfterPointAndInventoryFailure、TestServiceListFailureAfterClaimView |
+| 异族残留标记、误删被拒绝的首次请求、同族来源错误 | 不恢复或回收异族记录。无生效证据的已拒绝申请不参与竞争。错误信息指向对应注解。TestCrossFamilyMarkBlocksRecoveryAndDeletion、TestDeletingRejectedReserveDoesNotCompete、TestSourceErrorNamesActualAnnotation |
 | 首次确认前 Release，清单超时或监听落后于直接读取 | 同一进程保留已观察到的意图转换并重试。仅有历史不明回执不能确认释放。TestObservedCancellationBeforeFirstReconcile、TestCancellationWatchBehindDirectRead、TestLostReleaseHistoryRemainsUnknown |
 | 普通 Claim 换址后丢失状态，旧址仍有原 UID 或新归属无法核实 | HTTP 替身验证异属清单冲突。调谐测试验证保留 Finalizer，原 UID 清理且归属可核实后继续删除。TestClaimInventoryDetectsForeignMark、TestOrdinaryCleanupRetainsFinalizerForForeignMarkAfterStatusLoss、TestCleanupRequiresVerifiedForeignSnapshot、TestOrdinaryCleanupAfterForeignSuccession |
 | 同一 Claim 往返换址、恢复旧绑定再转交 | 仅为核实过的候选记录 Claim UID 与代次。恢复 Current 不推断原授权，早于本轮保留的发布记录不能授权新候选。TestRepeatedMoveCannotReusePreviousClaimPublication、TestTransferWhileSwitchAwaitingCheckpoint、TestRestoringCurrentDoesNotInventClaimSource |
