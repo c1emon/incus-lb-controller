@@ -44,7 +44,7 @@ func TestRetryLostDispatchCancellation(t *testing.T) {
 	n.Rules = incus.Rules{}
 	v.Store = observingStore{m, func(incus.Snapshot, incus.Snapshot) { t.Fatal("unexpected Incus dispatch") }}
 	v.Client = &lostDispatchResponse{Client: f.k}
-	e := v.commit(f.ctx, before, n, "", nil)
+	e := v.commit(f.ctx, before, n, nil)
 	if e == nil || len(m.lbs[vipA].rules.Ports) == 0 {
 		t.Fatal("expected unsent operation")
 	}

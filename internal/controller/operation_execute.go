@@ -9,11 +9,11 @@ import (
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
-	"github.com/c1emon/incus-lb-controller/internal/protection"
 	"k8s.io/apimachinery/pkg/util/uuid"
 )
 
-func planOperation(s operationSubject, a, b incus.Snapshot) lbapi.Operation {
+func (m mutation) operation(s operationSubject) lbapi.Operation {
+	a, b := m.old, m.next
 	obj := s.object()
 	op := lbapi.Operation{ID: string(uuid.NewUUID()), Phase: "Prepared", SourceVersion: obj.GetResourceVersion(), Generation: obj.GetGeneration(), Method: "PUT", Action: "Protection", OriginalOwner: a.Owner.UID, TargetOwner: b.Owner.UID, Postcondition: "VerifyProtection"}
 	if s.claim != nil {
@@ -36,14 +36,12 @@ func planOperation(s operationSubject, a, b incus.Snapshot) lbapi.Operation {
 	case !incus.EqualRules(a.Rules, b.Rules):
 		op.Action, op.Postcondition = "Forwarding", "RecomputeRules"
 	}
-	for _, m := range a.Claims {
-		if i := b.Index(m.UID); i < 0 || b.Claims[i] != m {
-			op.Marks = append(op.Marks, lbapi.Marker{UID: m.UID, Generation: m.Generation})
+	for _, delta := range m.marks {
+		if delta.before.UID != "" {
+			op.Marks = append(op.Marks, lbapi.Marker{UID: delta.before.UID, Generation: delta.before.Generation})
 		}
-	}
-	for _, m := range b.Claims {
-		if i := a.Index(m.UID); i < 0 || a.Claims[i].Generation != m.Generation {
-			op.Marks = append(op.Marks, lbapi.Marker{UID: m.UID, Generation: m.Generation})
+		if delta.after.UID != "" && delta.after.Generation != delta.before.Generation {
+			op.Marks = append(op.Marks, lbapi.Marker{UID: delta.after.UID, Generation: delta.after.Generation})
 		}
 	}
 	for _, p := range b.Rules.Ports {
@@ -52,8 +50,8 @@ func planOperation(s operationSubject, a, b incus.Snapshot) lbapi.Operation {
 	return op
 }
 
-func (r *reconcileView) checkDispatch(ctx context.Context, s operationSubject, old, next incus.Snapshot, id string, qualify bool) error {
-	ip := old.VIP
+func (r *reconcileView) checkDispatch(ctx context.Context, s operationSubject, change mutation, id string) error {
+	ip := change.old.VIP
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -85,50 +83,26 @@ func (r *reconcileView) checkDispatch(ctx context.Context, s operationSubject, o
 	if p.EmergencyStop != nil || p.Operation == nil || p.Operation.ID != id || p.Operation.Phase != "Dispatching" || current.object.GetUID() != s.object().GetUID() || current.object.GetResourceVersion() != s.object().GetResourceVersion() {
 		return incus.ErrConflict
 	}
-	if qualify && s.claim == nil {
-		return incus.ErrConflict
-	}
-	if qualify && old.Index(string(s.claim.UID)) < 0 || s.service != nil && old.Owner.UID == "" && p.Operation.TargetOwner != "" {
-		if err := r.checkApplicants(ctx, old, cs, s.service, s.claim, services); err != nil {
-			return err
-		}
-	}
-	// Membership changes require the same proof regardless of who owns the checkpoint.
-	for _, mark := range next.Claims {
-		if old.Index(mark.UID) >= 0 {
-			continue
-		}
-		if err := r.verifyNewMark(ctx, cs.uid(mark.UID)); err != nil {
-			return err
-		}
-	}
-	if qualify {
-		if err := r.qualifyReserve(ctx, s.claim, old, services, false); err != nil {
-			return err
-		}
+	if err := r.authorizeDispatch(ctx, s, change, cs, services); err != nil {
+		return err
 	}
 	return ctx.Err()
 }
 
-func (r *reconcileView) commit(ctx context.Context, old, next incus.Snapshot, uid string, c *claim) error {
-	return r.execute(ctx, old, next, writeOptions{resolved: uid, claim: c})
+func (r *reconcileView) commit(ctx context.Context, old, next incus.Snapshot, c *claim) error {
+	_, err := r.execute(ctx, newMutation(old, next), c)
+	return err
 }
 
-type writeOptions struct {
-	resolved string
-	claim    *claim
-	qualify  bool
-	sent     *bool
-}
-
-func (r *reconcileView) execute(ctx context.Context, old, next incus.Snapshot, opts writeOptions) error {
-	uid, c, sent := opts.resolved, opts.claim, opts.sent
+// A caller may switch to emergency reduction only if no send was attempted.
+func (r *reconcileView) execute(ctx context.Context, change mutation, c *claim) (sent bool, failure error) {
+	old, next := change.old, change.next
 	ip := old.VIP
 	if r.unresolved(ip) || r.incompleteView {
-		return incus.ErrUncertain
+		return sent, incus.ErrUncertain
 	}
 	if old.Exists == next.Exists && old.Owner == next.Owner && slices.Equal(old.Claims, next.Claims) && incus.EqualRules(old.Rules, next.Rules) {
-		return nil
+		return sent, nil
 	}
 	owner := old.Owner
 	if owner.UID == "" {
@@ -136,37 +110,35 @@ func (r *reconcileView) execute(ctx context.Context, old, next incus.Snapshot, o
 	}
 	s, err := r.subject(ctx, c, owner, ip)
 	if err != nil {
-		return err
+		return sent, err
 	}
 	active := r.active
 	if c == nil && active != nil && active.UID == s.service.UID && active.ResourceVersion != s.service.ResourceVersion {
-		return incus.ErrConflict
+		return sent, incus.ErrConflict
 	}
-	if err := r.authorizeMutation(s, old, next, uid); err != nil {
-		return err
+	if old.VIP != next.VIP || old.Owner.DeploymentUID != r.DeploymentUID || next.Owner.DeploymentUID != r.DeploymentUID || old.Exists && !old.RulesKnown {
+		return sent, incus.ErrConflict
 	}
-	op := planOperation(s, old, next)
+	op := change.operation(s)
 	prepared, err := r.prepare(ctx, s, ip, op)
 	if err != nil {
-		return err
+		return sent, err
 	}
 	r.disputed[ip] = true
 	sending, err := r.advance(ctx, prepared, ip, op.ID, "Prepared", "Dispatching", "")
 	if err != nil {
 		r.cancelUnsent(ctx, prepared, ip, op.ID)
-		return err
+		return sent, err
 	}
-	err = r.checkDispatch(ctx, sending, old, next, op.ID, opts.qualify)
+	err = r.checkDispatch(ctx, sending, change, op.ID)
 	outcome := incus.Unsent
 	if err == nil {
-		if sent != nil {
-			*sent = true
-		}
-		err = r.Store.Commit(ctx, old, next, uid)
+		sent = true
+		err = r.Store.Commit(ctx, old, next, change.resolved)
 		outcome = incus.MutationOutcome(err)
 	}
 	if outcome == incus.Indeterminate {
-		return errors.Join(err, fmt.Errorf("%w: %s %s subject %s operation %s Dispatching lacks termination evidence", incus.ErrUncertain, op.Method, ip, s.object().GetUID(), op.ID))
+		return sent, errors.Join(err, fmt.Errorf("%w: %s %s subject %s operation %s Dispatching lacks termination evidence", incus.ErrUncertain, op.Method, ip, s.object().GetUID(), op.ID))
 	}
 	settled, e := r.advance(ctx, sending, ip, op.ID, "Dispatching", "Settled", outcome)
 	if e != nil {
@@ -176,26 +148,26 @@ func (r *reconcileView) execute(ctx context.Context, old, next incus.Snapshot, o
 		// invalidate terminal evidence for the exact operation we sent.
 		live, readErr := sending.reload(ctx, r)
 		if readErr != nil {
-			return errors.Join(err, e, readErr)
+			return sent, errors.Join(err, e, readErr)
 		}
 		_, retryErr := r.advance(ctx, live, ip, op.ID, "Dispatching", "Settled", outcome)
 		if retryErr == nil {
 			delete(r.terminal, key)
 		}
-		return errors.Join(err, e, retryErr)
+		return sent, errors.Join(err, e, retryErr)
 	}
 	if err != nil && outcome == incus.Succeeded {
-		return err
+		return sent, err
 	}
 	if err != nil {
 		if _, e = r.Store.ReadVIP(ctx, r.DeploymentUID, ip); e != nil {
-			return errors.Join(err, e)
+			return sent, errors.Join(err, e)
 		}
 	}
 	// A nil Commit includes the store's verified post-write read.
 	clean, e := r.advance(ctx, settled, ip, op.ID, "Settled", "", "")
 	if e != nil {
-		return errors.Join(err, e)
+		return sent, errors.Join(err, e)
 	}
 	delete(r.disputed, ip)
 	if c != nil {
@@ -204,7 +176,7 @@ func (r *reconcileView) execute(ctx context.Context, old, next incus.Snapshot, o
 		active.ResourceVersion = clean.service.ResourceVersion
 		active.Annotations[lbapi.BindingAnnotation] = clean.service.Annotations[lbapi.BindingAnnotation]
 	}
-	return err
+	return sent, err
 }
 
 // Recheck other participants as well as the checkpoint holder. A new
@@ -222,77 +194,6 @@ func stableClaims(before, after claimSet, subject operationSubject, ip netip.Add
 		}
 	}
 	return true
-}
-
-// Verify the concrete transition after resolving its protected holder.
-// access and checkOthers establish compatibility before reaching this gate.
-func (r *reconcileView) authorizeMutation(s operationSubject, old, next incus.Snapshot, resolved string) error {
-	if old.VIP != next.VIP || old.Owner.DeploymentUID != r.DeploymentUID || next.Owner.DeploymentUID != r.DeploymentUID {
-		return incus.ErrConflict
-	}
-	facts := protection.Facts{Owner: protection.Present, Subject: protection.Present, Inventory: protection.Present, Pending: protection.Absent,
-		User: protection.Absent, Events: protection.Absent, Forwarding: protection.Absent, OtherDuties: protection.Absent}
-	if r.incompleteView || r.inventoryErr != nil {
-		facts.Inventory = protection.Unreadable
-	}
-	if r.unresolved(old.VIP) {
-		facts.Pending = protection.Present
-	}
-	if !old.Exists || old.RulesKnown {
-		facts.Rules = protection.Present
-	}
-	if !incus.EqualRules(old.Rules, incus.Rules{}) {
-		facts.Forwarding = protection.Present
-	}
-	if old.Owner.UID != "" {
-		facts.User = protection.Present
-	}
-	for _, m := range old.Claims {
-		if m.UID == resolved && s.claim != nil && string(s.claim.UID) == resolved && r.validProtection(s.claim, old.VIP, m.Generation) {
-			facts.TargetMark = protection.Present
-			continue
-		}
-		if next.Index(m.UID) < 0 {
-			return incus.ErrConflict
-		}
-		if m.InvalidationPending != "" {
-			facts.Events = protection.Present
-		}
-	}
-	require := func(a protection.Action) error {
-		if d := facts.Decide(a); !d.Allowed() {
-			return fmt.Errorf("%w: %s for %s", incus.ErrConflict, d.Missing, old.VIP)
-		}
-		return nil
-	}
-	if resolved != "" && next.Index(resolved) < 0 {
-		if err := require(protection.RemoveMark); err != nil {
-			return err
-		}
-	}
-	if old.Owner.UID != "" && old.Owner != next.Owner {
-		if s.service == nil || r.serviceOwner(s.service) != old.Owner || next.Owner.UID != "" {
-			return incus.ErrConflict
-		}
-		if err := require(protection.Detach); err != nil {
-			return err
-		}
-		facts.User = protection.Absent
-	}
-	if !next.Exists {
-		if len(next.Claims) > 0 || next.Owner.UID != "" {
-			facts.OtherDuties = protection.Present
-		}
-		return require(protection.Delete)
-	}
-	if next.Owner.UID != "" && old.Owner != next.Owner {
-		if s.service != nil && r.serviceOwner(s.service) == next.Owner {
-			facts.Source = protection.Present
-		}
-		facts.Competition = protection.Absent // access checked all eligible sources
-		return require(protection.TakeOver)
-	}
-	return nil
 }
 
 // This executor has not called Incus. Never cancel a different attempt.

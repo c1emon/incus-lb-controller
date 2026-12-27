@@ -32,7 +32,7 @@ func (r *reconcileView) applyService(ctx context.Context, s *corev1.Service, ip 
 		next.Exists = true
 		next.Owner = r.serviceOwner(s)
 		next.Rules = incus.Rules{}
-		if e = r.commit(ctx, snap, next, "", nil); e != nil {
+		if e = r.commit(ctx, snap, next, nil); e != nil {
 			return e
 		}
 		snap, e = r.authorize(ctx, s, ip)
@@ -67,7 +67,7 @@ func (r *reconcileView) applyService(ctx context.Context, s *corev1.Service, ip 
 	}
 	n := snap.Clone()
 	n.Rules = rules
-	if err := r.commit(ctx, snap, n, "", nil); err != nil {
+	if err := r.commit(ctx, snap, n, nil); err != nil {
 		return err
 	}
 	if len(rules.Ports) != requestedPorts {
@@ -147,8 +147,7 @@ func (r *reconcileView) reduceFor(ctx context.Context, snap incus.Snapshot, s *c
 	if decision.WholeVIP {
 		n.Rules = incus.Rules{}
 	}
-	var sent bool
-	err := r.execute(ctx, snap, n, writeOptions{sent: &sent})
+	sent, err := r.execute(ctx, newMutation(snap, n), nil)
 	if err != nil && !sent {
 		for _, m := range n.Claims[len(snap.Claims):] {
 			if c := r.claims.uid(m.UID); c != nil && m.InvalidationPending == "Confirmed" {

@@ -9,6 +9,7 @@ import (
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
+	"github.com/c1emon/incus-lb-controller/internal/protection"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -61,6 +62,13 @@ func (r *reconcileView) allocated(ctx context.Context, c *claim, snap incus.Snap
 		return errors.New("allocation evidence incomplete")
 	}
 	return nil
+}
+
+func needsQualification(c *claim, ip netip.Addr, generation int64) bool {
+	if c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete {
+		return generation == c.Generation && !refers(c, ip)
+	}
+	return generation == c.Generation && requestFacts(c).Derive().History == protection.First
 }
 
 func (r *reconcileView) verifyFirst(ctx context.Context, c *claim, snap incus.Snapshot) error {
@@ -190,7 +198,7 @@ func (r *reconcileView) reserve(ctx context.Context, c *claim) error {
 	i := snap.Index(uid)
 	// Explicit confirmed requests are handled by recoverExplicit. A
 	// retained address during renewal is not confirmation of the new ID.
-	established := c.Spec.Intent == "" && refers(c, ip) && st.RequestID == c.Spec.RequestID
+	established := !needsQualification(c, ip, c.Generation)
 	if !established {
 		if e := r.verifyFirst(ctx, c, snap); e != nil {
 			return r.claimFailure(ctx, c, e)
@@ -230,7 +238,7 @@ func (r *reconcileView) reserve(ctx context.Context, c *claim) error {
 		} else {
 			n.Claims[i] = mark
 		}
-		if e = r.execute(ctx, snap, n, writeOptions{claim: c, qualify: !established}); e != nil {
+		if e = r.commit(ctx, snap, n, c); e != nil {
 			return r.claimFailure(ctx, c, e)
 		}
 	}

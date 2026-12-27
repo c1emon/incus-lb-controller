@@ -145,7 +145,7 @@ func (r *reconcileView) drop(ctx context.Context, c *claim, ip netip.Addr) error
 	n := s.Clone()
 	n.Claims = slices.Delete(n.Claims, i, i+1)
 	n.Exists = n.Owner.UID != "" || len(n.Claims) > 0
-	return r.commit(ctx, s, n, uid, c)
+	return r.commit(ctx, s, n, c)
 }
 
 func (r *reconcileView) deleteClaim(ctx context.Context, c *claim) error {

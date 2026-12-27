@@ -117,7 +117,7 @@ func TestWriteAheadMethods(t *testing.T) {
 	b := a.Clone()
 	b.Exists = true
 	b.Owner = incus.ServiceOwner{DeploymentUID: v.DeploymentUID, UID: "gone", Name: "web", Namespace: "apps"}
-	if v.commit(f.ctx, a, b, "", nil) == nil || seen["POST"] != 1 {
+	if v.commit(f.ctx, a, b, nil) == nil || seen["POST"] != 1 {
 		t.Fatal("wrote without subject")
 	}
 }

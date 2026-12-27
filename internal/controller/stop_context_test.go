@@ -66,7 +66,7 @@ func TestPreparedAllowsPartialStop(t *testing.T) {
 	a, _ := m.ReadVIP(f.ctx, v.DeploymentUID, vipA)
 	n := a.Clone()
 	n.Rules = incus.Rules{}
-	op := planOperation(s, a, n)
+	op := newMutation(a, n).operation(s)
 	_, e = v.prepare(f.ctx, s, vipA, op)
 	if e != nil {
 		t.Fatal(e)
@@ -95,7 +95,7 @@ func TestClaimHintCarriesDispatchRisk(t *testing.T) {
 	}
 	n := a.Clone()
 	n.Claims[0].InvalidationPending = "Unverified"
-	op := planOperation(s, a, n)
+	op := newMutation(a, n).operation(s)
 	s, e = v.prepare(f.ctx, s, vipA, op)
 	if e != nil {
 		t.Fatal(e)

@@ -232,41 +232,51 @@ func (r *reconcileView) authorize(ctx context.Context, s *corev1.Service, ip net
 	if e != nil || b == nil {
 		return snap, errors.New("missing durable binding")
 	}
+	if r.unresolved(ip) {
+		return snap, incus.ErrUncertain
+	}
+	return snap, r.checkServiceSource(ctx, &live, b, snap, cs, nil)
+}
+
+// Publication and dispatch must authorize the same source against the latest
+// service version. Pending operations are checked separately at each boundary.
+func (r *reconcileView) checkServiceSource(ctx context.Context, s *corev1.Service, b *binding, snap incus.Snapshot, cs claimSet, services []corev1.Service) error {
+	ip := snap.VIP
+	if s.DeletionTimestamp != nil || !Managed(s, r.WatchNamespaces) {
+		return incus.ErrConflict
+	}
 	f := addressFamily(ip)
 	fb := b.Families[f]
 	if fb == nil || !slices.Contains(fb.addresses(), ip) {
-		return snap, incus.ErrConflict
+		return incus.ErrConflict
 	}
 	if snap.Owner == r.serviceOwner(s) && fb.Current == ip {
-		if published := publicationRecords(&live)[f]; published.IsValid() && published != ip && !r.permitsPrevious(&live, snap, cs) {
-			return snap, incus.ErrConflict
+		if published := publicationRecords(s)[f]; published.IsValid() && published != ip && !r.permitsPrevious(s, snap, cs) {
+			return incus.ErrConflict
 		}
 		for _, c := range cs {
 			if responsible(c, ip) && snap.Index(string(c.UID)) < 0 && c.Spec.Intent != lbapi.IntentRelease {
-				return snap, errors.New("missing protection on current VIP")
+				return errors.New("missing protection on current VIP")
 			}
 		}
 		for _, m := range snap.Claims {
 			c := cs.uid(m.UID)
 			if c == nil || c.Spec.ReleasePolicy == lbapi.ReleasePolicyExplicit && !matches(c.Spec.ServiceRef, s) {
-				return snap, incus.ErrConflict
+				return incus.ErrConflict
 			}
 		}
-		if r.unresolved(ip) {
-			return snap, incus.ErrUncertain
-		}
-		return snap, nil
+		return nil
 	}
 	scoped := cs.forScope(r.Reconciler)
-	req, _ := scoped.resolve(&live, r.Allowed)
+	req, _ := scoped.resolve(s, r.Allowed)
 	if req[f] != ip {
-		return snap, incus.ErrConflict
+		return incus.ErrConflict
 	}
 	if name := s.Annotations[claimKey(f)]; name != "" {
 		a, b := r.claims[name], scoped[name]
 		if a == nil || b == nil || a.UID != b.UID || a.Generation != b.Generation || snap.Index(string(b.UID)) < 0 {
-			return snap, incus.ErrConflict
+			return incus.ErrConflict
 		}
 	}
-	return snap, r.access(ctx, snap, cs, s, nil)
+	return r.checkApplicants(ctx, snap, cs, s, nil, services)
 }

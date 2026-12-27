@@ -20,6 +20,10 @@ func (r *reconcileView) checkOthers(ctx context.Context, s incus.Snapshot, excep
 	if e != nil {
 		return e
 	}
+	return r.verifyOthers(cs, s, except)
+}
+
+func (r *reconcileView) verifyOthers(cs claimSet, s incus.Snapshot, except string) error {
 	for _, m := range s.Claims {
 		if m.UID == except {
 			continue
@@ -86,7 +90,7 @@ func (r *reconcileView) detach(ctx context.Context, res incus.Reservation) error
 	n.Owner = incus.ServiceOwner{DeploymentUID: r.DeploymentUID}
 	n.Rules = incus.Rules{}
 	n.Exists = len(n.Claims) > 0
-	return r.commit(ctx, old, n, "", nil)
+	return r.commit(ctx, old, n, nil)
 }
 
 func (r *reconcileView) stop(ctx context.Context, res incus.Reservation) error {

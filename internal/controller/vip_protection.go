@@ -139,7 +139,7 @@ func (r *reconcileView) recordStop(ctx context.Context, s incus.Snapshot, n *inc
 			if issue == "" {
 				continue
 			}
-			if r.unresolved(s.VIP) || r.incompleteView || r.verifyNewMark(ctx, c) != nil {
+			if r.unresolved(s.VIP) || r.incompleteView || r.verifyLocation(ctx, c, s.VIP, 0) != nil {
 				// Only an in-place stop with unchanged membership is safe.
 				if issue == "Confirmed" {
 					direct = append(direct, c)

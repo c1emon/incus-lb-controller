@@ -56,7 +56,7 @@ func TestTakeoverBeforeServiceList(t *testing.T) {
 	a, _ := m.ReadVIP(f.ctx, v.DeploymentUID, vipA)
 	n := a.Clone()
 	n.Rules = incus.Rules{}
-	op := planOperation(s, a, n)
+	op := newMutation(a, n).operation(s)
 	s, e = v.prepare(f.ctx, s, vipA, op)
 	if e != nil {
 		t.Fatal(e)
@@ -101,7 +101,7 @@ func TestRetryTerminalCheckpoint(t *testing.T) {
 	a, _ := m.ReadVIP(f.ctx, v.DeploymentUID, vipA)
 	n := a.Clone()
 	n.Rules = incus.Rules{}
-	err := v.commit(f.ctx, a, n, "", nil)
+	err := v.commit(f.ctx, a, n, nil)
 	v.Client = f.k
 	for range 3 {
 		_ = f.step()

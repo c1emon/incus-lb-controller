@@ -83,7 +83,7 @@ func TestCheckpointTakeoverBarriers(t *testing.T) {
 			v.Store = store
 			v.Client = checkpointBarrier{f.k, pause}
 			done := make(chan error, 1)
-			go func() { done <- v.commit(f.ctx, a, n, "", nil) }()
+			go func() { done <- v.commit(f.ctx, a, n, nil) }()
 			select {
 			case <-reached:
 			case err := <-done:
@@ -100,7 +100,7 @@ func TestCheckpointTakeoverBarriers(t *testing.T) {
 			if f.view().unresolved(vipA) == mayResolve {
 				t.Fatal("wrong scope after recovery")
 			}
-			if !mayResolve && !errors.Is(f.view().commit(f.ctx, a, n, "", nil), incus.ErrUncertain) {
+			if !mayResolve && !errors.Is(f.view().commit(f.ctx, a, n, nil), incus.ErrUncertain) {
 				t.Fatal("standby could dispatch")
 			}
 			if (len(m.lbs[vipA].rules.Ports) == 0) != (point != "authorize" && point != "send") {
@@ -136,7 +136,7 @@ func TestIndependentTimeoutsOnTakeover(t *testing.T) {
 			n := old.Clone()
 			n.Rules.Backends = append(n.Rules.Backends[:0:0], old.Rules.Backends...)
 			n.Rules.Backends[0].TargetAddress = "10.42.0.99"
-			if !errors.Is(v.commit(f.ctx, old, n, "", nil), incus.ErrUncertain) {
+			if !errors.Is(v.commit(f.ctx, old, n, nil), incus.ErrUncertain) {
 				t.Fatal("expected PUT timeout")
 			}
 			f.edit(func(s *core.Service) { s.Spec.Ports[0].NodePort++ })
@@ -207,7 +207,7 @@ func TestConcurrentApplicantBeforeDispatch(t *testing.T) {
 					}
 				}
 			}}
-			if !errors.Is(v.commit(f.ctx, old, n, "", nil), incus.ErrConflict) {
+			if !errors.Is(v.commit(f.ctx, old, n, nil), incus.ErrConflict) {
 				t.Fatal("accepted stale allocation")
 			}
 			if _, exists := m.lbs[vipA]; exists || f.view().unresolved(vipA) {

@@ -48,6 +48,11 @@ type Action uint8
 
 const (
 	Stop Action = iota
+	AddMark
+	ChangeMark
+	ClearEvent
+	RecordEvent
+	Forward
 	RemoveMark
 	Detach
 	Delete
@@ -56,11 +61,11 @@ const (
 )
 
 type Facts struct {
-	Owner, Rules, Subject, Inventory, Pending                  Evidence
-	Competition, Source, OtherDuties, Events, User, Forwarding Evidence
-	TargetMark, Postconditions                                 Evidence
-	Impact                                                     Impact
-	Prunable                                                   bool
+	Owner, Rules, Subject, Inventory, Pending     Evidence
+	Source, OtherDuties, Events, User, Forwarding Evidence
+	TargetMark, Location, Postconditions          Evidence
+	Impact                                        Impact
+	Prunable                                      bool
 	// Unknown risk is treated as possible forwarding impact.
 	NoForwardingRisk bool
 }
@@ -95,8 +100,22 @@ func (f Facts) Decide(a Action) Decision {
 	require("responsibility inventory", f.Inventory, Present)
 	require("pending operations", f.Pending, Absent)
 	switch a {
+	case AddMark, ChangeMark:
+		require("eligible mark", f.TargetMark, Present)
+		require("position", f.Location, Present)
+		require("qualification", f.Source, Present)
+	case ClearEvent:
+		require("acknowledged event", f.TargetMark, Present)
+		require("position", f.Location, Present)
+	case RecordEvent:
+		require("affected mark", f.TargetMark, Present)
+	case Forward:
+		require("original user", f.User, Present)
+		require("eligible source", f.Source, Present)
+		require("pending events on forwarded endpoints", f.Events, Absent)
 	case RemoveMark:
 		require("eligible mark", f.TargetMark, Present)
+		require("position", f.Location, Present)
 	case Detach, Delete:
 		require("forwarding", f.Forwarding, Absent)
 		require("pending events", f.Events, Absent)
@@ -107,10 +126,8 @@ func (f Facts) Decide(a Action) Decision {
 			require("original user", f.User, Present)
 		}
 	case TakeOver:
-		require("eligible source", f.Source, Present)
-		require("competition", f.Competition, Absent)
+		require("eligible source and compatible applicants", f.Source, Present)
 		require("user", f.User, Absent)
-		require("other duties", f.OtherDuties, Absent)
 		require("pending events", f.Events, Absent)
 		require("forwarding", f.Forwarding, Absent)
 	case Finish:
