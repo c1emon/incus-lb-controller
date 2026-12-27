@@ -307,7 +307,7 @@ spec:
 | Service 管理类名 | `incus-lb.clemon.icu/ovn` |
 | Service 地址来源 | 使用上文四个分族注解，移除旧的 `vips` |
 | 绑定注解、Service Finalizer | `incus-lb.clemon.icu/binding`、`incus-lb.clemon.icu/cleanup` |
-| 普通 Claim Finalizer | `incus-lb.clemon.icu/cleanup-<deployment-namespace-uid>` |
+| 普通 Claim Finalizer | `incus-lb.clemon.icu/cleanup-v1-<deployment-namespace-uid>` |
 | Service Condition | `incus-lb.clemon.icu/IPRequestSatisfied`、`incus-lb.clemon.icu/Reconciled` |
 | 默认入口节点标签 | `incus-lb.clemon.icu/ingress` |
 | 内部等待索引 | `incus-lb.clemon.icu/waiting-vip` |
@@ -331,7 +331,7 @@ spec:
 
 | 释放策略 | 维护者及 Claim 上的 Finalizer | 何时移除 |
 | --- | --- | --- |
-| `OnDelete` | 负责的 LB 部署维护 `incus-lb.clemon.icu/cleanup-<deployment-namespace-uid>` | 收到删除请求后，解除该份保留并完成必要的 Incus 清理。 |
+| `OnDelete` | 负责的 LB 部署维护 `incus-lb.clemon.icu/cleanup-v1-<deployment-namespace-uid>` | 收到删除请求后，解除该份保留并完成必要的 Incus 清理。 |
 | `Explicit` | 外部消费者维护自己的 Finalizer。External NAT 使用 `external-nat.clemon.icu/protection`。 | 消费者核实 LB 已对本次 `Release` 返回匹配的 `Released` 后移除。LB 只写状态。 |
 
 **普通预留。** Finalizer 后缀取控制器部署所在 Namespace 的 UID。首次接管时，按问题 7.3 核对管理范围，按 Claim UID 和资源版本条件添加本部署的 Finalizer。发生冲突时重读后重新判断。确认标记已持久化且归属唯一后，才能建立保留或修改 Incus 对象。该标记只标识负责清理的部署，不能单独证明保留已生效。

@@ -78,6 +78,9 @@ func TestClaimAdmission(t *testing.T) {
 	x = ordinary.DeepCopy()
 	x.Spec.Requester = "spoof"
 	deny(admin.Update(ctx, x))
+	legacy := ordinary.DeepCopy()
+	legacy.Finalizers = []string{lbapi.ServiceFinalizer + "-test"}
+	deny(lb.Patch(ctx, legacy, client.MergeFrom(ordinary)))
 	marker := lbapi.ClaimFinalizerPrefix + "test"
 	x = ordinary.DeepCopy()
 	x.Finalizers = []string{marker}

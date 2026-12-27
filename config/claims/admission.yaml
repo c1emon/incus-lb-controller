@@ -78,8 +78,8 @@ spec:
             oldObject.status.release.generation == oldObject.metadata.generation &&
             oldObject.status.release.phase == 'Started') :
           object.metadata.?annotations == oldObject.metadata.?annotations &&
-          ((size(variables.before) == 0 && size(variables.after) == 1 && variables.after[0].matches('^incus-lb[.]clemon[.]icu/cleanup-[a-z0-9-]+$')) ||
-           (size(variables.after) == 0 && size(variables.before) == 1 && variables.before[0].startsWith('incus-lb.clemon.icu/cleanup-') && has(oldObject.metadata.deletionTimestamp)))) :
+          ((size(variables.before) == 0 && size(variables.after) == 1 && variables.after[0].matches('^incus-lb[.]clemon[.]icu/cleanup-v1-[a-z0-9-]+$')) ||
+           (size(variables.after) == 0 && size(variables.before) == 1 && variables.before[0].startsWith('incus-lb.clemon.icu/cleanup-v1-') && has(oldObject.metadata.deletionTimestamp)))) :
         variables.external ?
           has(variables.owner.spec.requester) && variables.owner.spec.requester == variables.user &&
           variables.owner.metadata.name.startsWith(variables.prefix) &&

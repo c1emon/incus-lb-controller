@@ -90,6 +90,12 @@ func (r *reconcileView) checkDispatch(ctx context.Context, s operationSubject, o
 			return err
 		}
 	}
+	if c := s.claim; c != nil && c.Spec.Intent == lbapi.IntentReserve && old.Index(string(c.UID)) < 0 {
+		locations, err := r.locations(ctx, c)
+		if err != nil || len(locations) > 0 {
+			return errors.Join(err, incus.ErrConflict)
+		}
+	}
 	if c := s.claim; c != nil && c.Spec.RequireAllocated && c.Spec.Intent == lbapi.IntentReserve &&
 		requestFacts(c).Derive().History == protection.First && p.Operation.Action == "Protection" &&
 		old.Index(string(c.UID)) < 0 && c.Status.Protection.Previous == nil {

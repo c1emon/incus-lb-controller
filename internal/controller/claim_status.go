@@ -34,6 +34,10 @@ func (r *reconcileView) report(ctx context.Context, c *claim, st receipt, result
 			if !requestFacts(c).Derive().CanConfirm(c.DeletionTimestamp != nil, true, true) || r.unresolved(address(c.Spec.VIP)) {
 				return incus.ErrUncertain
 			}
+			locations, err := r.locations(ctx, c)
+			if err != nil || len(locations) != 1 || locations[address(c.Spec.VIP)] != p.Generation {
+				return r.unknown(ctx, c, errors.Join(err, errors.New("cannot confirm unique protection location")))
+			}
 			p.History = "Confirmed"
 			p.Previous = nil
 		} else {
@@ -59,6 +63,9 @@ func (r *reconcileView) report(ctx context.Context, c *claim, st receipt, result
 }
 
 func (r *reconcileView) persistStatus(ctx context.Context, c *claim, st receipt) error {
+	if p := c.Status.Protection; p != nil && p.DeploymentUID != "" && p.DeploymentUID != r.DeploymentUID {
+		return errors.New("cannot update foreign protection")
+	}
 	if st.Protection != nil && st.Protection.Version != lbapi.ProtectionVersion {
 		return errors.New("unsupported Claim protection protocol")
 	}

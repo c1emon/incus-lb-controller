@@ -27,6 +27,15 @@ func (r *reconcileView) release(ctx context.Context, c *claim) error {
 	}
 	if state.Release == protection.Checking {
 		p := st.Protection
+		if c.Generation-p.Generation == 2 {
+			if r.unresolved(ip) {
+				return r.unknown(ctx, c, incus.ErrUncertain)
+			}
+			marks, err := r.locations(ctx, c)
+			if err != nil || len(marks) != 1 || marks[ip] != p.Effective {
+				return r.unknown(ctx, c, errors.Join(err, errors.New("cannot verify original hold across skipped renewal")))
+			}
+		}
 		st.Release = &lbapi.ReleaseProgress{RequestID: c.Spec.RequestID, Generation: c.Generation, Checkpoint: c.Generation, Phase: "Started", Original: p.Previous}
 		if p.Effective > 0 {
 			st.Release.Original = &lbapi.Marker{UID: p.ClaimUID, RequestID: p.RequestID, Generation: p.Effective}

@@ -27,11 +27,14 @@ func (r *reconcileView) initializeExplicit(ctx context.Context, c *claim) error 
 	st := c.Status.DeepCopy()
 	p := st.Protection
 	release := c.Spec.Intent == lbapi.IntentRelease
-	if c.Annotations[lbapi.UnstartedAnnotation] != "v1" || c.DeletionTimestamp != nil || len(st.PendingOperations) > 0 || r.unresolved(address(c.Spec.VIP)) ||
+	if c.Annotations[lbapi.UnstartedAnnotation] != "v1" || c.DeletionTimestamp != nil || len(st.PendingOperations) > 0 ||
 		(!release && c.Generation != 1) || (release && c.Generation != 2) || st.CurrentVIP != "" || st.CandidateVIP != "" || st.RetiringVIP != "" ||
 		(p != nil && (!r.identified(c) || p.History != "Unconfirmed" || p.Effective != 0 || p.Previous != nil || p.Generation != 1 || !release && p.RequestID != c.Spec.RequestID)) ||
 		(p == nil && !st.Equal(receipt{})) {
 		return r.missingProgress(ctx, c)
+	}
+	if r.unresolved(address(c.Spec.VIP)) {
+		return errors.New("waiting for VIP dispute before initialization")
 	}
 	locations, err := r.locations(ctx, c)
 	if err != nil {

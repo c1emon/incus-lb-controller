@@ -68,4 +68,4 @@ const (
 
 // ClaimFinalizerPrefix is followed by the deployment namespace UID for
 // OnDelete Claims. Explicit consumers supply their own finalizer.
-const ClaimFinalizerPrefix = ServiceFinalizer + "-"
+const ClaimFinalizerPrefix = ServiceFinalizer + "-v1-"

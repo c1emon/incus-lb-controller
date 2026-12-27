@@ -86,7 +86,7 @@ func TestConsumerProtocolStrings(t *testing.T) {
 		lbapi.VIP6ClaimAnnotation:         "incus-lb.clemon.icu/vip6-claim",
 		lbapi.BindingAnnotation:           "incus-lb.clemon.icu/binding",
 		lbapi.ServiceFinalizer:            "incus-lb.clemon.icu/cleanup",
-		lbapi.ClaimFinalizerPrefix:        "incus-lb.clemon.icu/cleanup-",
+		lbapi.ClaimFinalizerPrefix:        "incus-lb.clemon.icu/cleanup-v1-",
 		lbapi.ConditionIPRequestSatisfied: "incus-lb.clemon.icu/IPRequestSatisfied",
 		lbapi.ConditionReconciled:         "incus-lb.clemon.icu/Reconciled",
 		lbapi.ReasonPreviouslyReserved:    "PreviouslyReserved",

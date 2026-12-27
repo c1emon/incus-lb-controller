@@ -100,7 +100,7 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 			return true, r.clearEvent(ctx, c, s, i)
 		}
 		if m.InvalidationPending == "Confirmed" && sameRound(c) && requestFacts(c).Derive().History == protection.Confirmed &&
-			(m.Generation == c.Generation || c.DeletionTimestamp != nil && m.Generation+1 == c.Generation) {
+			m.Generation == protectionGeneration(c) {
 			return true, r.invalid(ctx, c)
 		}
 		return true, r.unknown(ctx, c, errors.New("unattributed forwarding interruption"))
@@ -199,7 +199,7 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 	if knownInvalid {
 		return true, r.invalid(ctx, c)
 	}
-	if s.Claims[i].Generation != c.Generation && !(c.DeletionTimestamp != nil && s.Claims[i].Generation+1 == c.Generation) {
+	if s.Claims[i].Generation != protectionGeneration(c) {
 		return true, r.unknown(ctx, c, fmt.Errorf("unexpected effective generation %d", s.Claims[i].Generation))
 	}
 	return true, r.report(ctx, c, st, lbapi.ResultReserved, lbapi.ReasonProtected, "VIP reservation verified")

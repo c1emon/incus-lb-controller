@@ -20,6 +20,9 @@ func (r *reconcileView) reconcileClaim(ctx context.Context, key client.ObjectKey
 		return ctrl.Result{}, errors.New("missing Claim identity")
 	}
 	if !r.scope(&c) {
+		if slices.Contains(c.Finalizers, lbapi.ServiceFinalizer+"-"+r.DeploymentUID) {
+			return ctrl.Result{}, errors.New("unsupported ordinary Claim cleanup identity; verify protocol cutover")
+		}
 		if slices.Contains(c.Finalizers, r.marker()) {
 			return ctrl.Result{}, r.report(ctx, &c, c.Status, lbapi.ResultRejected, lbapi.ReasonOutsideDeployment, "restore the original deployment scope")
 		}

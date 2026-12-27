@@ -130,7 +130,7 @@ func (r *reconcileView) recordStop(ctx context.Context, s incus.Snapshot, n *inc
 		claims = r.stopHints(s.VIP)
 	}
 	for _, c := range claims {
-		if c.Spec.Intent == lbapi.IntentReserve && requestFacts(c).Derive().History == protection.Confirmed && address(c.Spec.VIP) == s.VIP && s.Index(string(c.UID)) < 0 {
+		if r.identified(c) && c.Spec.Intent == lbapi.IntentReserve && requestFacts(c).Derive().History == protection.Confirmed && address(c.Spec.VIP) == s.VIP && s.Index(string(c.UID)) < 0 {
 			issue := r.stopEvidence(c, s, services, err)
 			if issue == "" {
 				continue

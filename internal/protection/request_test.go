@@ -34,3 +34,23 @@ func TestRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestSkippedRenewalReleaseBoundary(t *testing.T) {
+	a := Request{"uid", "A", 1}
+	f := RequestFacts{Observed: Request{"uid", "C", 3}, Reserve: a, Effective: 1, History: Invalidated, Releasing: true}
+	if f.Derive().Release != Checking {
+		t.Fatal("skipped renewal blocked")
+	}
+	for _, change := range []func(*RequestFacts){
+		func(x *RequestFacts) { x.History = Confirmed },
+		func(x *RequestFacts) { x.Deleting = true },
+		func(x *RequestFacts) { x.Observed.Generation++ },
+		func(x *RequestFacts) { x.Effective = 0 },
+	} {
+		bad := f
+		change(&bad)
+		if bad.Derive().Release != Unverified {
+			t.Fatal("unverified release", bad)
+		}
+	}
+}

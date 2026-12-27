@@ -93,13 +93,20 @@ func (f RequestFacts) Derive() State {
 		}
 	}
 	if f.Releasing {
-		if f.Reserve.valid() && (f.Reserve.ID == f.Observed.ID || f.Reserve.Generation+1 != f.Observed.Generation && f.ReleaseKey == (Request{})) {
+		g := f.Observed.Generation
+		if f.ReleaseKey != (Request{}) {
+			g = f.ReleaseKey.Generation
+		}
+		// A second renewal requires a matching durable invalidation. Only one
+		// unobserved renewal can precede Release of an invalidated hold.
+		gap := g - f.Reserve.Generation
+		if f.Reserve.valid() && (f.Reserve.ID == f.Observed.ID || gap != 1 && !(gap == 2 && h == Invalidated)) {
 			return bad
 		}
 		if f.ReleaseKey == (Request{}) && f.Release == NoRelease && !f.Deleting {
 			return State{h, Checking, Releasing}
 		}
-		if !f.ReleaseKey.Matches(f.Observed, f.Deleting) || f.Reserve.valid() && f.ReleaseKey.Generation != f.Reserve.Generation+1 {
+		if !f.ReleaseKey.Matches(f.Observed, f.Deleting) {
 			return bad
 		}
 		switch f.Release {
