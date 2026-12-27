@@ -157,7 +157,16 @@ func (r *Reconciler) observeIntent(old, next any) {
 	before, _, _ := unstructured.NestedString(a.Object, "spec", "intent")
 	after, _, _ := unstructured.NestedString(b.Object, "spec", "intent")
 	result, _, _ := unstructured.NestedString(b.Object, "status", "result")
-	if result != "" && result != lbapi.ResultUnknown {
+	if result != "" {
+		// A direct read can beat the watch. Its own history warning is
+		// neither release progress nor evidence of an intent transition.
+		if result == lbapi.ResultUnknown && after == lbapi.IntentRelease {
+			var c claim
+			if runtime.DefaultUnstructuredConverter.FromUnstructured(b.Object, &c) == nil &&
+				c.Status.Reason == lbapi.ReasonReleaseHistoryUnknown && sameRound(&c) {
+				return
+			}
+		}
 		r.earlyReleases.Delete(b.GetUID())
 		return
 	}

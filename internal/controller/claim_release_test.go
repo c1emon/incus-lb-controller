@@ -264,6 +264,12 @@ func TestOrdinaryCleanupRetainsFinalizerForForeignMarkAfterStatusLoss(t *testing
 	f, m := claimFixture(t)
 	f.request(vipC)
 	c := makeClaim(t, f, proposal("ordinary", nil))
+	// The old address is no longer discoverable through spec or status.
+	c.Generation++
+	c.Spec.VIP = vipB.String()
+	if err := f.k.Update(f.ctx, c); err != nil {
+		t.Fatal(err)
+	}
 	c.Status = receipt{}
 	if err := f.k.Status().Update(f.ctx, c); err != nil {
 		t.Fatal(err)
@@ -290,6 +296,27 @@ func TestOrdinaryCleanupRetainsFinalizerForForeignMarkAfterStatusLoss(t *testing
 	}
 	if err := f.k.Get(f.ctx, key, &live); !apierrors.IsNotFound(err) {
 		t.Fatal("cleanup did not resume", err)
+	}
+}
+
+type unreadableSuccessor struct{ *testLBStore }
+
+func (unreadableSuccessor) ReadVIP(context.Context, string, netip.Addr) (incus.Snapshot, error) {
+	return incus.Snapshot{}, incus.ErrConflict
+}
+
+func TestCleanupRequiresVerifiedForeignSnapshot(t *testing.T) {
+	f, m := claimFixture(t)
+	c := proposal("ordinary", nil)
+	r := f.view()
+	m.lbs[vipA] = foreignLB("new")
+	m.marks[vipA] = []incus.Mark{{UID: string(c.UID), Generation: 1}}
+	if err := r.drop(f.ctx, c, vipA); !errors.Is(err, incus.ErrConflict) {
+		t.Fatal("accepted residual mark on point read", err)
+	}
+	f.r.Store = unreadableSuccessor{m}
+	if err := r.drop(f.ctx, c, vipA); !errors.Is(err, incus.ErrConflict) {
+		t.Fatal("accepted unreadable foreign snapshot", err)
 	}
 }
 
@@ -353,8 +380,8 @@ func (failedClaimLookup) ClaimVIPs(context.Context, string, string) (map[netip.A
 	return nil, context.DeadlineExceeded
 }
 
-func TestObservedCancellationBeforeFirstReconcile(t *testing.T) {
-	f, _ := claimFixture(t)
+func cancellationEvents(t *testing.T, f *reconcileFixture) (*claim, *unstructured.Unstructured, *unstructured.Unstructured) {
+	t.Helper()
 	c := explicit("cancel", f.get())
 	if e := f.k.Create(f.ctx, c); e != nil {
 		t.Fatal(e)
@@ -374,7 +401,51 @@ func TestObservedCancellationBeforeFirstReconcile(t *testing.T) {
 	if e := f.k.Update(f.ctx, c); e != nil {
 		t.Fatal(e)
 	}
-	f.r.observeIntent(old, event())
+	return c, old, event()
+}
+
+func TestCancellationWatchBehindDirectRead(t *testing.T) {
+	f, _ := claimFixture(t)
+	c, reserve, release := cancellationEvents(t, f)
+	// The Add event already queued the Claim. The worker sees Release first.
+	c = runClaim(t, f, c, 1)
+	if c.Status.Reason != lbapi.ReasonReleaseHistoryUnknown {
+		t.Fatal(c.Status)
+	}
+	c.ManagedFields = []metav1.ManagedFieldsEntry{{Subresource: "status"}}
+	obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknown := &unstructured.Unstructured{Object: obj}
+	cold := &Reconciler{earlyReleases: new(sync.Map)}
+	cold.observeIntent(release, unknown)
+	if _, ok := cold.earlyReleases.Load(c.UID); ok {
+		t.Fatal("unknown receipt alone invented a transition")
+	}
+	f.r.observeIntent(reserve, release)
+	f.r.observeIntent(release, unknown)
+	c = runClaim(t, f, c, 1)
+	if c.Status.Reason != lbapi.ReasonReleaseInProgress {
+		t.Fatal(c.Status)
+	}
+	progress, err := runtime.DefaultUnstructuredConverter.ToUnstructured(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.r.observeIntent(unknown, &unstructured.Unstructured{Object: progress})
+	if _, ok := f.r.earlyReleases.Load(c.UID); ok {
+		t.Fatal("release progress did not retire the transition")
+	}
+	if c = runClaim(t, f, c, 1); !released(c) {
+		t.Fatal(c.Status)
+	}
+}
+
+func TestObservedCancellationBeforeFirstReconcile(t *testing.T) {
+	f, _ := claimFixture(t)
+	c, old, next := cancellationEvents(t, f)
+	f.r.observeIntent(old, next)
 	f.r.Store = failedClaimLookup{f.store}
 	key := client.ObjectKeyFromObject(c)
 	if _, err := f.r.Reconcile(f.ctx, ctrl.Request{NamespacedName: key}); !errors.Is(err, context.DeadlineExceeded) {

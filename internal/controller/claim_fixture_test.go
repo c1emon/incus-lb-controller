@@ -69,11 +69,11 @@ func explicit(name string, s *corev1.Service) *claim {
 func (m *testLBStore) ClaimVIPs(_ context.Context, dep, uid string) (map[netip.Addr]int64, error) {
 	out := map[netip.Addr]int64{}
 	for ip, marks := range m.marks {
-		if m.lbs[ip].deploymentUID != dep {
-			continue
-		}
 		for _, mark := range marks {
 			if mark.UID == uid {
+				if m.lbs[ip].deploymentUID != dep {
+					return nil, incus.ErrConflict
+				}
 				out[ip] = mark.Generation
 			}
 		}

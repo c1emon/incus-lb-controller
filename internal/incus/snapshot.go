@@ -273,9 +273,6 @@ func (c *Client) ClaimVIPs(ctx context.Context, dep, uid string) (map[netip.Addr
 	}
 	out := map[netip.Addr]int64{}
 	for _, lb := range list {
-		if lb.Config[deploymentKey] != dep {
-			continue
-		}
 		marks, e := decodeMarks(lb.Config)
 		if e != nil {
 			if strings.Contains(lb.Config[claimsKey], uid) {
@@ -285,6 +282,11 @@ func (c *Client) ClaimVIPs(ctx context.Context, dep, uid string) (map[netip.Addr
 		}
 		for _, m := range marks {
 			if m.UID == uid {
+				// A move can leave this address discoverable only by UID.
+				// Foreign evidence blocks cleanup but never authorizes recovery.
+				if lb.Config[deploymentKey] != dep {
+					return nil, ErrConflict
+				}
 				out[netip.MustParseAddr(lb.ListenAddress)] = m.Generation
 			}
 		}

@@ -22,6 +22,33 @@ func TestForeignSuccessorEvidence(t *testing.T) {
 	}
 }
 
+func TestClaimInventoryDetectsForeignMark(t *testing.T) {
+	c, f, vip, _ := activeLBForRetry(t)
+	f.object.Config[claimsKey] = `[{"uid":"hold","generation":1}]`
+	refresh := func() {
+		b, err := json.Marshal([]*api.NetworkLoadBalancer{f.object})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.listResponse = `{"type":"sync","status_code":200,"metadata":` + string(b) + "}"
+	}
+	refresh()
+	if got, err := c.ClaimVIPs(t.Context(), "deployment", "hold"); err != nil || got[vip] != 1 {
+		t.Fatal(got, err)
+	}
+	f.object.Config[deploymentKey] = "other"
+	for _, familyValue := range []string{family(vip), "broken"} {
+		f.object.Config[familyKey] = familyValue
+		refresh()
+		if _, err := c.ClaimVIPs(t.Context(), "deployment", "hold"); !errors.Is(err, ErrConflict) {
+			t.Errorf("missed foreign Claim mark with family %q: %v", familyValue, err)
+		}
+		if got, err := c.ClaimVIPs(t.Context(), "deployment", "old"); err != nil || len(got) != 0 {
+			t.Fatal("unrelated foreign Claim blocked lookup", got, err)
+		}
+	}
+}
+
 func TestConditionalProtection(t *testing.T) {
 	c, f, vip, _ := activeLBForRetry(t)
 	ctx := t.Context()

@@ -21,8 +21,8 @@
 
 | 故障顺序 | 断言及本地用例 |
 | --- | --- |
-| 首次调谐前观察到 Release，查询保留清单超时 | 同一进程重试并持久化进度。已有状态写入痕迹时继续阻止错误确认。TestObservedCancellationBeforeFirstReconcile、TestLostReleaseHistoryRemainsUnknown |
-| 普通 Claim 状态丢失，删除时其他部署的 LB 仍有原 UID | 保留 Finalizer，原 UID 清理后继续完成删除。TestOrdinaryCleanupRetainsFinalizerForForeignMarkAfterStatusLoss、TestOrdinaryCleanupAfterForeignSuccession |
+| 首次确认前 Release，清单超时或监听落后于直接读取 | 同一进程保留已观察到的意图转换并重试。仅有历史不明回执不能确认释放。TestObservedCancellationBeforeFirstReconcile、TestCancellationWatchBehindDirectRead、TestLostReleaseHistoryRemainsUnknown |
+| 普通 Claim 换址后丢失状态，旧址仍有原 UID 或新归属无法核实 | HTTP 替身验证异属清单冲突。调谐测试验证保留 Finalizer，原 UID 清理且归属可核实后继续删除。TestClaimInventoryDetectsForeignMark、TestOrdinaryCleanupRetainsFinalizerForForeignMarkAfterStatusLoss、TestCleanupRequiresVerifiedForeignSnapshot、TestOrdinaryCleanupAfterForeignSuccession |
 | 同一 Claim 往返换址、恢复旧绑定再转交 | 仅为核实过的候选记录 Claim UID 与代次。恢复 Current 不推断原授权，早于本轮保留的发布记录不能授权新候选。TestRepeatedMoveCannotReusePreviousClaimPublication、TestTransferWhileSwitchAwaitingCheckpoint、TestRestoringCurrentDoesNotInventClaimSource |
 | 换回待退役地址、解绑失败和换址中转交 | 原地保留最新目标，清理未完成前不取得第三址，争议期间维持已核实的旧入口。TestReturnToRetiringAddressReusesObject、TestTransferUnpublishedCandidate、TestTransferWhileSwitchAwaitingCheckpoint |
 | 旧址有后继、同址 network forward 已占用 | 普通删除和退役只补收尾，创建前已核实的 forward 冲突解除后可重试。TestOrdinaryCleanupAfterForeignSuccession、TestAPIConfirmForwardAfterCreate500 |

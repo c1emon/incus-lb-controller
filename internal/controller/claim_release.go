@@ -15,32 +15,14 @@ func (r *reconcileView) release(ctx context.Context, c *claim) error {
 	st := c.Status
 	ip := address(c.Spec.VIP)
 	done := sameRound(c) && st.Result == lbapi.ResultReleased
-	observed := false
-	if r.earlyReleases != nil {
-		id, ok := r.earlyReleases.Load(c.UID)
-		observed = ok && id == c.Spec.RequestID
-	}
-	if observed && (st.Result == "" || st.Reason == lbapi.ReasonReleaseHistoryUnknown) {
-		observed = !r.unresolved(ip)
-		for _, field := range c.ManagedFields {
-			if field.Subresource == "status" && st.Result == "" {
-				observed = false
-			}
+	if st.Result == "" || st.Reason == lbapi.ReasonReleaseHistoryUnknown {
+		observed, err := r.observedCancellation(ctx, c)
+		if err != nil {
+			return err
 		}
-		if observed {
-			locations, err := r.locations(ctx, c)
-			if err != nil {
-				// Retry without writing status: the watch would discard the observed transition.
-				return err
-			}
-			observed = len(locations) == 0
+		if !observed {
+			return r.report(ctx, c, st, lbapi.ResultUnknown, lbapi.ReasonReleaseHistoryUnknown, "cannot establish previous release progress")
 		}
-	}
-	if !observed && (st.Result == "" || st.Reason == lbapi.ReasonReleaseHistoryUnknown) {
-		if r.earlyReleases != nil {
-			r.earlyReleases.Delete(c.UID)
-		}
-		return r.report(ctx, c, st, lbapi.ResultUnknown, lbapi.ReasonReleaseHistoryUnknown, "cannot establish previous release progress")
 	}
 	if released(c) {
 		return nil
@@ -72,6 +54,38 @@ func (r *reconcileView) release(ctx context.Context, c *claim) error {
 	return nil
 }
 
+func (r *reconcileView) observedCancellation(ctx context.Context, c *claim) (bool, error) {
+	if r.earlyReleases == nil {
+		return false, nil
+	}
+	id, ok := r.earlyReleases.Load(c.UID)
+	if !ok || id != c.Spec.RequestID {
+		// The watch may still deliver the transition after this read.
+		return false, nil
+	}
+	verified := !r.unresolved(address(c.Spec.VIP))
+	if c.Status.Result == "" {
+		for _, field := range c.ManagedFields {
+			if field.Subresource == "status" {
+				verified = false
+			}
+		}
+	} else if !sameRound(c) {
+		verified = false
+	}
+	if verified {
+		locations, err := r.locations(ctx, c)
+		if err != nil {
+			return false, err
+		}
+		if len(locations) == 0 {
+			return true, nil
+		}
+	}
+	r.earlyReleases.CompareAndDelete(c.UID, id)
+	return false, nil
+}
+
 // A superseded address can still carry an earlier effective generation.
 // Release is a distinct spec change and cannot itself establish protection.
 func validProtectionGeneration(c *claim, generation int64) bool {
@@ -89,15 +103,15 @@ func (r *reconcileView) drop(ctx context.Context, c *claim, ip netip.Addr) error
 		return errors.New("cleanup address unverified")
 	}
 	s, e := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
-	uid := string(c.UID)
 	cleaning := c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete || c.Spec.Intent == lbapi.IntentRelease && sameRound(c) && c.Status.Reason == lbapi.ReasonReleaseInProgress
-	// A foreign snapshot can still prove this UID is present even after status loss.
-	if errors.Is(e, incus.ErrConflict) && s.Index(uid) < 0 && (!refers(c, ip) || cleaning && r.verifiedSuccessor(s, c, ip)) {
+	// Missing status cannot prove that an unreadable successor has no mark.
+	if errors.Is(e, incus.ErrConflict) && cleaning && r.verifiedSuccessor(s, c, ip) {
 		return nil
 	}
 	if e != nil {
 		return e
 	}
+	uid := string(c.UID)
 	if s.Unmarked() {
 		return errors.New("cannot verify cleanup of unmarked VIP")
 	}
