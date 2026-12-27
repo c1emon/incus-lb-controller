@@ -17,17 +17,12 @@ func (r *reconcileView) progressInventory(ctx context.Context, addresses ...neti
 	if r.incompleteView || r.inventoryErr != nil {
 		return nil, incus.ErrUncertain
 	}
-	if r.CheckAdmission != nil {
-		if err := r.CheckAdmission(ctx); err != nil {
-			return nil, err
-		}
-	}
-	cs, _, current, err := r.currentInventory(ctx)
+	cs, _, _, err := r.currentInventory(ctx, terminalKey{})
 	if err != nil {
 		return nil, err
 	}
 	for _, ip := range addresses {
-		if r.unresolved(ip) || len(current[ip]) != 0 {
+		if r.unresolved(ip) {
 			return nil, fmt.Errorf("%w: pending operation on %s", incus.ErrUncertain, ip)
 		}
 	}

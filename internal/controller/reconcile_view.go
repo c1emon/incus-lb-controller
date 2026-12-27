@@ -17,7 +17,8 @@ type reconcileView struct {
 	claims         claimSet
 	incompleteView bool
 	stopHints      func(netip.Addr) claimSet
-	disputed       map[netip.Addr]operationRisk
+	disputed       map[netip.Addr]operationRisk // supplementary evidence only grows
+	openWrites     map[netip.Addr]bool          // this executor's unsettled attempts
 	operations     operationSet
 	inventoryErr   error
 }
@@ -26,6 +27,7 @@ type reconcileView struct {
 func (r *Reconciler) view(ctx context.Context) (*reconcileView, error) {
 	pass := &reconcileView{Reconciler: r}
 	pass.disputed = map[netip.Addr]operationRisk{}
+	pass.openWrites = map[netip.Addr]bool{}
 	for res := range r.pendingStops {
 		pass.disputed[res.VIP] = mayAffectForwarding
 	}

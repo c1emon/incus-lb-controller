@@ -41,7 +41,7 @@ func inventoryRisk(entries []heldOperation) operationRisk {
 }
 
 func (r *reconcileView) dispute(ip netip.Addr) operationRisk {
-	if r.inventoryErr != nil || r.Store.Unresolved(ip) {
+	if r.openWrites[ip] || r.inventoryErr != nil || r.Store.Unresolved(ip) {
 		return mayAffectForwarding
 	}
 	return max(r.disputed[ip], inventoryRisk(r.operations[ip]))
@@ -51,14 +51,23 @@ func (r *reconcileView) unresolved(ip netip.Addr) bool {
 	return r.dispute(ip) != noDispute
 }
 
-func (r *reconcileView) observeStopRisk(ip netip.Addr, claims claimSet, services []core.Service) {
+// Negative evidence survives cancellation of the current send. Only its
+// exact dispatch record can be discounted, never an emergency on it.
+func (r *reconcileView) observeOperations(claims claimSet, services []core.Service, own terminalKey) (operationSet, error) {
 	set, err := r.inventory(claims, services)
 	if err != nil {
 		r.inventoryErr = errors.Join(r.inventoryErr, err)
 	}
-	if extra := inventoryRisk(set[ip]); extra > r.disputed[ip] {
-		r.disputed[ip] = extra
+	for ip, entries := range set {
+		for _, h := range entries {
+			p := h.record
+			if p.EmergencyStop == nil && p.Operation != nil && p.Operation.Phase == "Dispatching" && p.UID == string(h.object.GetUID()) && terminalIdentity(p) == own {
+				continue
+			}
+			r.disputed[ip] = max(r.disputed[ip], pendingRisk(p))
+		}
 	}
+	return set, err
 }
 
 func (r *reconcileView) recoverDisputes(ctx context.Context, all claimSet) error {

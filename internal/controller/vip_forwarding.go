@@ -271,7 +271,7 @@ func (r *reconcileView) shrinkClaim(ctx context.Context, c *claim, disputedOnly 
 		if !r.protectionAddress(c, ip) {
 			continue
 		}
-		r.observeStopRisk(ip, claimSet{c.Name: c}, nil)
+		r.observeOperations(claimSet{c.Name: c}, nil, terminalKey{})
 		if !disputedOnly || r.unresolved(ip) {
 			seen[ip] = true
 			err = errors.Join(err, r.shrinkVIP(ctx, ip, nil))
@@ -309,24 +309,33 @@ func (r *reconcileView) reduceOwner(ctx context.Context, snap incus.Snapshot) er
 	if s == nil {
 		return r.reduce(ctx, snap, nil)
 	}
-	r.observeStopRisk(snap.VIP, nil, []corev1.Service{*s})
+	r.observeOperations(nil, []corev1.Service{*s}, terminalKey{})
 	b, _ := r.loadBinding(s)
 	return r.reduce(ctx, snap, r.forwardingService(ctx, s, b, snap))
 }
 
-// A positive UID match is usable even during a partial LIST. Absence
-// from that list cannot be substituted for an authoritative NotFound.
+// A partial list can supply a concrete object for pruning. The caller
+// must still match the full Incus owner before using it.
+func (r *reconcileView) listedStopService(ctx context.Context, key client.ObjectKey, readErr error) (*corev1.Service, error) {
+	services, listErr := r.serviceInventory(ctx)
+	for i := range services {
+		if client.ObjectKeyFromObject(&services[i]) == key && services[i].UID != "" {
+			return &services[i], nil
+		}
+	}
+	return nil, errors.Join(readErr, listErr)
+}
+
 func (r *reconcileView) stopOwner(ctx context.Context, o incus.ServiceOwner) (*corev1.Service, error) {
 	var s corev1.Service
-	err := r.Reader.Get(ctx, client.ObjectKey{Namespace: o.Namespace, Name: o.Name}, &s)
+	key := client.ObjectKey{Namespace: o.Namespace, Name: o.Name}
+	err := r.Reader.Get(ctx, key, &s)
 	if client.IgnoreNotFound(err) != nil {
-		services, listErr := r.serviceInventory(ctx)
-		for i := range services {
-			if r.serviceOwner(&services[i]) == o {
-				return &services[i], nil
-			}
+		listed, e := r.listedStopService(ctx, key, err)
+		if e != nil || r.serviceOwner(listed) != o {
+			return nil, errors.Join(err, e)
 		}
-		return nil, errors.Join(err, listErr)
+		return listed, nil
 	}
 	if err != nil || r.serviceOwner(&s) != o {
 		return nil, nil

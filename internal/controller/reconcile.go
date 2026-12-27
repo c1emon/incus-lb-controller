@@ -129,6 +129,15 @@ func (controller *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		if apierrors.IsNotFound(err) {
 			r.metrics.listenerIdentity(req.NamespacedName, "")
 			r.metrics.pruneCleanupSlots(req.NamespacedName, "", nil)
+		} else {
+			// A listed original UID may still prove a concrete danger. It
+			// cannot authorize normal work after a failed point read.
+			r.incompleteView = true
+			listed, readErr := r.listedStopService(ctx, req.NamespacedName, err)
+			if readErr == nil {
+				return ctrl.Result{}, errors.Join(viewErr, err, r.prune(ctx, listed))
+			}
+			err = readErr
 		}
 		if admissionErr != nil {
 			return ctrl.Result{}, errors.Join(viewErr, client.IgnoreNotFound(err), r.shrink(ctx))

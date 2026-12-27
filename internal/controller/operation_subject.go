@@ -45,21 +45,32 @@ func (r *reconcileView) subject(ctx context.Context, c *claim, o incus.ServiceOw
 		}
 		return r.claimSubject(c, ip)
 	}
-	if o.UID == "" || o.DeploymentUID != r.DeploymentUID || !r.WatchNamespaces.Contains(o.Namespace) {
+	return r.serviceSubject(ctx, o, ip, false)
+}
+
+func (r *reconcileView) serviceSubject(ctx context.Context, o incus.ServiceOwner, ip netip.Addr, stop bool) (operationSubject, error) {
+	var empty operationSubject
+	if !r.allowedAddress(ip) || o.UID == "" || o.DeploymentUID != r.DeploymentUID || !r.WatchNamespaces.Contains(o.Namespace) {
 		return empty, errors.New("missing original Service identity")
 	}
-	var svc core.Service
-	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: o.Namespace, Name: o.Name}, &svc); err != nil {
+	svc := new(core.Service)
+	var err error
+	if stop {
+		svc, err = r.stopOwner(ctx, o)
+	} else {
+		err = r.Reader.Get(ctx, client.ObjectKey{Namespace: o.Namespace, Name: o.Name}, svc)
+	}
+	if err != nil {
 		return empty, err
 	}
-	if r.serviceOwner(&svc) != o {
+	if svc == nil || r.serviceOwner(svc) != o {
 		return empty, incus.ErrConflict
 	}
-	b, e := r.loadBinding(&svc)
+	b, e := r.loadBinding(svc)
 	if e != nil || b == nil {
 		return empty, errors.Join(e, errors.New("original Service lacks protected Binding"))
 	}
-	return operationSubject{service: &svc, binding: b}, nil
+	return operationSubject{service: svc, binding: b}, nil
 }
 
 func (r *reconcileView) claimSubject(c *claim, ip netip.Addr) (operationSubject, error) {
@@ -88,19 +99,21 @@ type heldOperation struct {
 }
 type operationSet map[netip.Addr][]heldOperation
 
-// A view collected before a previous Incus write is insufficient for
-// dispatch or finalization. Both gates require a fresh complete inventory.
-func (r *reconcileView) currentInventory(ctx context.Context) (claimSet, []core.Service, operationSet, error) {
-	cs, err := r.listClaims(ctx)
-	if err != nil {
+// The same gate supplies fresh facts for dispatch and positive checkpoints.
+// Partial reads can increase risk even when the decision must be refused.
+func (r *reconcileView) currentInventory(ctx context.Context, own terminalKey) (claimSet, []core.Service, operationSet, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, nil, nil, err
 	}
-	services, err := r.services(ctx)
-	if err != nil {
-		return nil, nil, nil, err
+	if r.CheckAdmission != nil {
+		if err := r.CheckAdmission(ctx); err != nil {
+			return nil, nil, nil, err
+		}
 	}
-	set, err := r.inventory(cs, services)
-	return cs, services, set, err
+	cs, claimErr := r.listClaims(ctx)
+	services, serviceErr := r.serviceInventory(ctx)
+	set, dataErr := r.observeOperations(cs, services, own)
+	return cs, services, set, errors.Join(claimErr, serviceErr, dataErr)
 }
 
 // Preserve conflicts as negative evidence even if finalizers or slots were

@@ -78,7 +78,7 @@ func (r *reconcileView) checkpointStop(ctx context.Context, res stopSubject, e l
 				s, err = r.claimSubject(s.claim, res.VIP)
 			}
 		} else {
-			s, err = r.subject(ctx, nil, res.Owner, res.VIP)
+			s, err = r.serviceSubject(ctx, res.Owner, res.VIP, true)
 		}
 		if err != nil {
 			return s, "", err
@@ -151,8 +151,8 @@ func (r *reconcileView) emergency(ctx context.Context, old, n incus.Snapshot, c 
 		e = *s.records()[ip.String()].EmergencyStop
 		delete(r.pendingStops, res)
 	}
-	blocked := r.unresolved(ip)
-	r.disputed[ip] = mayAffectForwarding
+	alreadyOpen := r.openWrites[ip]
+	r.openWrites[ip] = true
 	writeErr := r.Store.Commit(ctx, old, n, "")
 	outcome := incus.MutationOutcome(writeErr)
 	if outcome == incus.Indeterminate || e.Prior {
@@ -187,8 +187,8 @@ func (r *reconcileView) emergency(ctx context.Context, old, n incus.Snapshot, c 
 	} else {
 		delete(r.pendingStops, res)
 	}
-	if !blocked {
-		delete(r.disputed, ip)
+	if !alreadyOpen {
+		delete(r.openWrites, ip)
 	}
 	return writeErr
 }

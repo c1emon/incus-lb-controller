@@ -52,15 +52,7 @@ func (m mutation) operation(s operationSubject) lbapi.Operation {
 
 func (r *reconcileView) checkDispatch(ctx context.Context, s operationSubject, change mutation, id string) error {
 	ip := change.old.VIP
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if r.CheckAdmission != nil {
-		if err := r.CheckAdmission(ctx); err != nil {
-			return err
-		}
-	}
-	cs, services, set, e := r.currentInventory(ctx)
+	cs, services, set, e := r.currentInventory(ctx, terminalKey{subject: r.pendingFor(s, ip), id: id})
 	if e != nil {
 		return e
 	}
@@ -116,7 +108,7 @@ func (r *reconcileView) execute(ctx context.Context, change mutation, c *claim) 
 	if err != nil {
 		return sent, err
 	}
-	r.disputed[ip] = mayAffectForwarding
+	r.openWrites[ip] = true
 	sending, err := r.advance(ctx, prepared, ip, op.ID, "Prepared", "Dispatching", "")
 	if err != nil {
 		r.cancelUnsent(ctx, prepared, ip, op.ID)
@@ -161,7 +153,7 @@ func (r *reconcileView) execute(ctx context.Context, change mutation, c *claim) 
 	if e != nil {
 		return sent, errors.Join(err, e)
 	}
-	delete(r.disputed, ip)
+	delete(r.openWrites, ip)
 	if c != nil {
 		c.ResourceVersion = clean.claim.ResourceVersion
 	} else if active != nil && active.UID == clean.service.UID {
@@ -214,6 +206,6 @@ func (r *reconcileView) cancelUnsent(ctx context.Context, s operationSubject, ip
 	}
 	if err == nil {
 		delete(r.terminal, key)
-		delete(r.disputed, ip)
+		delete(r.openWrites, ip)
 	}
 }

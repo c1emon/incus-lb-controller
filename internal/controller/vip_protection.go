@@ -135,7 +135,7 @@ func (r *reconcileView) recordStop(ctx context.Context, s incus.Snapshot, n *inc
 	if claims == nil && r.stopHints != nil {
 		claims = r.stopHints(s.VIP)
 	}
-	r.observeStopRisk(s.VIP, claims, services)
+	r.observeOperations(claims, services, terminalKey{})
 	claims = claims.forScope(r.Reconciler)
 	// Mark unreadable members conservatively, then attribute each known
 	// request once, regardless of whether its mark needs restoration.
