@@ -18,12 +18,12 @@ func (r *reconcileView) unresolved(a netip.Addr) bool {
 
 func (r *reconcileView) recoverDisputes(ctx context.Context, all claimSet) error {
 	services, e := r.services(ctx)
-	if e != nil {
-		return e
-	}
 	r.operations, r.inventoryErr = r.inventory(all, services)
 	for ip := range r.operations {
 		r.disputed[ip] = true
+	}
+	if e != nil || all == nil {
+		return e
 	}
 	_, e = r.Store.Reservations(ctx, r.DeploymentUID)
 	return e
@@ -48,7 +48,18 @@ func (r *reconcileView) resume(ctx context.Context) bool {
 			if op == nil {
 				continue
 			}
+			key := terminalIdentity(p)
+			if op.Phase == "Settled" {
+				delete(r.terminal, key)
+			}
 			if op.Phase == "Dispatching" {
+				if outcome, ok := r.terminal[key]; ok {
+					if err := r.retrySettlement(ctx, ip, held, outcome); err == nil {
+						delete(r.terminal, key)
+						changed = true
+					}
+					continue
+				}
 				ctrl.LoggerFrom(ctx).Error(incus.ErrUncertain, "missing termination and rollback evidence", "subject", p.UID, "vip", ip.String(), "operation", op.ID, "phase", op.Phase)
 				continue
 			}
@@ -110,4 +121,32 @@ func pendingMethod(m map[string]lbapi.Pending, ip netip.Addr) string {
 		return op.Method
 	}
 	return ""
+}
+
+type terminalKey struct {
+	subject lbapi.Pending
+	id      string
+}
+
+func terminalIdentity(p lbapi.Pending) terminalKey {
+	id := p.Operation.ID
+	p.Operation, p.EmergencyStop = nil, nil
+	return terminalKey{p, id}
+}
+func (r *reconcileView) retrySettlement(ctx context.Context, ip netip.Addr, h heldOperation, outcome incus.Outcome) error {
+	var s operationSubject
+	switch obj := h.object.(type) {
+	case *claim:
+		s.claim = obj
+	case *core.Service:
+		s.service = obj
+	default:
+		return incus.ErrConflict
+	}
+	live, err := s.reload(ctx, r)
+	if err != nil {
+		return err
+	}
+	_, err = r.advance(ctx, live, ip, h.record.Operation.ID, "Dispatching", "Settled", outcome)
+	return err
 }

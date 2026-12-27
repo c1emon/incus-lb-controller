@@ -122,6 +122,9 @@ func retainedRules(s *corev1.Service, rules incus.Rules) incus.Rules {
 }
 
 func (r *reconcileView) reduce(ctx context.Context, snap incus.Snapshot, s *corev1.Service) error {
+	return r.reduceFor(ctx, snap, s, nil)
+}
+func (r *reconcileView) reduceFor(ctx context.Context, snap incus.Snapshot, s *corev1.Service, c *claim) error {
 	if !snap.RulesKnown || !snap.Exists || snap.Owner.DeploymentUID != r.DeploymentUID || !r.allowedAddress(snap.VIP) {
 		return errors.New("cannot verify forwarding rules")
 	}
@@ -153,7 +156,12 @@ func (r *reconcileView) reduce(ctx context.Context, snap incus.Snapshot, s *core
 				direct = append(direct, c)
 			}
 		}
-		err = r.emergency(ctx, snap, n)
+		if snap.Owner.UID == "" {
+			c = r.stopClaim(snap, c)
+		} else {
+			c = nil
+		}
+		err = r.emergencyFor(ctx, snap, n, c)
 	}
 	if err == nil && r.notify != nil && slices.ContainsFunc(n.Claims, func(m incus.Mark) bool {
 		return m.InvalidationPending != ""

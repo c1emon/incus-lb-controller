@@ -134,6 +134,7 @@ func (r *reconcileView) execute(ctx context.Context, old, next incus.Snapshot, u
 	r.disputed[ip] = true
 	sending, err := r.advance(ctx, prepared, ip, op.ID, "Prepared", "Dispatching", "")
 	if err != nil {
+		r.cancelUnsent(ctx, prepared, ip, op.ID)
 		return err
 	}
 	err = r.checkDispatch(ctx, sending, old, op.ID)
@@ -150,6 +151,11 @@ func (r *reconcileView) execute(ctx context.Context, old, next incus.Snapshot, u
 	}
 	settled, e := r.advance(ctx, sending, ip, op.ID, "Dispatching", "Settled", outcome)
 	if e != nil {
+		if r.terminal == nil {
+			r.terminal = map[terminalKey]incus.Outcome{}
+		}
+		key := terminalIdentity(sending.records()[ip.String()])
+		r.terminal[key] = outcome
 		// A concurrent intent change invalidates this pass, but does not
 		// invalidate terminal evidence for the exact operation we sent.
 		live, readErr := sending.reload(ctx, r)
@@ -157,6 +163,9 @@ func (r *reconcileView) execute(ctx context.Context, old, next incus.Snapshot, u
 			return errors.Join(err, e, readErr)
 		}
 		_, retryErr := r.advance(ctx, live, ip, op.ID, "Dispatching", "Settled", outcome)
+		if retryErr == nil {
+			delete(r.terminal, key)
+		}
 		return errors.Join(err, e, retryErr)
 	}
 	if err != nil && outcome == incus.Succeeded {
@@ -268,4 +277,29 @@ func (r *reconcileView) authorizeMutation(s operationSubject, old, next incus.Sn
 		return require(protection.TakeOver)
 	}
 	return nil
+}
+
+// This executor has not called Incus. Never cancel a different attempt.
+func (r *reconcileView) cancelUnsent(ctx context.Context, s operationSubject, ip netip.Addr, id string) {
+	live, err := s.reload(ctx, r)
+	if err != nil {
+		return
+	}
+	p := live.records()[ip.String()]
+	if p.Operation == nil || p.Operation.ID != id || p.EmergencyStop != nil {
+		return
+	}
+	switch p.Operation.Phase {
+	case "Prepared":
+		_, err = r.advance(ctx, live, ip, id, "Prepared", "", "")
+	case "Settled":
+		if p.Operation.Outcome != "Unsent" {
+			return
+		}
+	default:
+		return
+	}
+	if err == nil {
+		delete(r.disputed, ip)
+	}
 }

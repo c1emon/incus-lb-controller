@@ -28,16 +28,12 @@ func (r *Reconciler) view(ctx context.Context) (*reconcileView, error) {
 	for res := range r.pendingStops {
 		pass.disputed[res.VIP] = true
 	}
-	cs, e := r.listClaims(ctx)
-	if e != nil {
-		return pass, e
+	cs, claimErr := r.listClaims(ctx)
+	if claimErr == nil {
+		pass.claims = cs.forScope(r)
 	}
-	pass.claims = cs.forScope(r)
 	if r.watch != nil && !r.watch.HasSynced() {
-		return pass, errors.New("waiting for Claim ListWatch")
+		claimErr = errors.Join(claimErr, errors.New("waiting for Claim ListWatch"))
 	}
-	if e := pass.recoverDisputes(ctx, cs); e != nil {
-		return pass, e
-	}
-	return pass, nil
+	return pass, errors.Join(claimErr, pass.recoverDisputes(ctx, cs))
 }

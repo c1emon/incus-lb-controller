@@ -41,6 +41,14 @@
 - [x] 5.2 执行 `go test ./...`、`go build ./...` 和具备本地资产时的 `hack/test-envtest.sh`，记录实际覆盖和跳过项。确认 CRD 字段可读回、准入行为及切主恢复，不把缺资产跳过记为通过。
 - [x] 5.3 执行 `openspec validate refactor-vip-protection-state-model --strict`，逐项核对三份差异规格与测试证据，单列未验证的真实 Incus、External NAT 和 M3 行为。
 
+## 6. 复审修正
+
+- [x] 6.1 修复无使用者停转、清单不全、未发计划及终结结果补记，测试切主和临时故障。
+- [ ] 6.2 将准入缺口写入选主 Lease，验证跨主阻塞、条件解除和临时读取恢复。
+- [ ] 6.3 版本化普通 Finalizer，统一部署和代次核实，修复提前释放、跳代释放和多位置冲突。
+- [ ] 6.4 对称复核首次占址的竞争者，在发送前插入新增竞争并验证零写入。
+- [ ] 6.5 复测全部 Review 场景、Go、构建、envtest、清单和严格校验，复审证据边界。
+
 ## Workflow follow-up
 
 - 同步或归档时先处理 `add-vip-reservation-claims`，再核实四个 MODIFIED 要求与前置版本一致，避免覆盖后续变化。前置主规格缺失时禁止直接归档本变更。

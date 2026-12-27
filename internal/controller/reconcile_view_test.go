@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
-	"github.com/c1emon/incus-lb-controller/internal/incus"
 )
 
 func TestReconcileViewLifetime(t *testing.T) {
@@ -15,7 +14,7 @@ func TestReconcileViewLifetime(t *testing.T) {
 	a.stopHints = func(netip.Addr) claimSet { return nil }
 	a.claims["local"] = proposal("local", nil)
 	a.disputed[vipA] = true
-	a.pendingStops = map[incus.Reservation]lbapi.EmergencyStop{{VIP: vipB}: {}, {VIP: vipC}: {}}
+	a.pendingStops = map[stopSubject]lbapi.EmergencyStop{{VIP: vipB}: {}, {VIP: vipC}: {}}
 	b := f.view()
 	if b.incompleteView || b.stopHints != nil || len(b.claims) != 0 || b.unresolved(vipA) {
 		t.Fatal("new item inherited previous view")

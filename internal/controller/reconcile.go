@@ -20,9 +20,10 @@ import (
 // leaderState lives for one manager leadership term. Only the worker
 // changes pending checkpoints.
 type leaderState struct {
+	terminal     map[terminalKey]incus.Outcome
 	watch        cache.SharedIndexInformer
 	notify       func(context.Context, []string, client.ObjectKey)
-	pendingStops map[incus.Reservation]lbapi.EmergencyStop
+	pendingStops map[stopSubject]lbapi.EmergencyStop
 	vipReleased  func(context.Context, client.ObjectKey, netip.Addr)
 }
 
