@@ -71,40 +71,40 @@ func needsQualification(c *claim, ip netip.Addr, generation int64) bool {
 	return generation == c.Generation && requestFacts(c).Derive().History == protection.First
 }
 
-func (r *reconcileView) verifyFirst(ctx context.Context, c *claim, snap incus.Snapshot) error {
+func (r *reconcileView) verifyFirst(ctx context.Context, c *claim, snap incus.Snapshot) (protection.Impact, error) {
 	return r.qualifyReserve(ctx, c, snap, nil, true)
 }
 
 // Once Dispatching is recorded, reject a stale plan without starting a nested stop.
-func (r *reconcileView) qualifyReserve(ctx context.Context, c *claim, snap incus.Snapshot, services []corev1.Service, allowStop bool) error {
+func (r *reconcileView) qualifyReserve(ctx context.Context, c *claim, snap incus.Snapshot, services []corev1.Service, allowStop bool) (protection.Impact, error) {
 	if c.Spec.RequireAllocated {
 		if err := r.allocated(ctx, c, snap); err != nil {
-			return err
+			return protection.Uncertain, err
 		}
 	} else if c.Spec.Intent != lbapi.IntentReserve || snap.Owner.UID == "" {
-		return nil
+		return protection.Legal, nil
 	} else if !ownerMatches(c, snap.Owner) {
-		return incus.ErrConflict
+		return protection.Uncertain, incus.ErrConflict
 	}
 	if !snap.RulesKnown {
-		return errors.New("cannot verify allocation rules")
+		return protection.Uncertain, errors.New("cannot verify allocation rules")
 	}
 	if len(snap.Rules.Ports) != 0 {
 		if allowStop {
 			var err error
 			services, err = r.services(ctx)
 			if err != nil {
-				return err
+				return protection.Uncertain, err
 			}
 		}
-		if forwardingIssue(c, snap, services) != "" {
+		if impact := endpointImpact(c, snap, services); impact != protection.Legal {
 			if !allowStop {
-				return incus.ErrConflict
+				return protection.Uncertain, incus.ErrConflict
 			}
-			return errors.Join(errors.New("unexpected allocation backend"), r.stopAffected(ctx, c, snap, services))
+			return impact, errors.Join(errors.New("unexpected allocation backend"), r.stopAffected(ctx, c, snap, services))
 		}
 	}
-	return nil
+	return protection.Legal, nil
 }
 
 func (r *reconcileView) reserve(ctx context.Context, c *claim) error {
@@ -200,7 +200,7 @@ func (r *reconcileView) reserve(ctx context.Context, c *claim) error {
 	// retained address during renewal is not confirmation of the new ID.
 	established := !needsQualification(c, ip, c.Generation)
 	if !established {
-		if e := r.verifyFirst(ctx, c, snap); e != nil {
+		if _, e := r.verifyFirst(ctx, c, snap); e != nil {
 			return r.claimFailure(ctx, c, e)
 		}
 	}
@@ -250,8 +250,11 @@ func (r *reconcileView) reserve(ctx context.Context, c *claim) error {
 	if !snap.Exists || !snap.RulesKnown || i < 0 || snap.Claims[i].Generation != c.Generation || snap.Claims[i].InvalidationPending != "" {
 		return r.claimFailure(ctx, c, errors.New("protection not verified"))
 	}
+	if c.Spec.Intent == lbapi.IntentReserve {
+		return r.confirm(ctx, c, st, snap, r.snapshotObservation(c, snap, nil))
+	}
 	if !established {
-		if e := r.verifyFirst(ctx, c, snap); e != nil {
+		if _, e := r.verifyFirst(ctx, c, snap); e != nil {
 			return r.claimFailure(ctx, c, e)
 		}
 	}

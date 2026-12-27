@@ -144,14 +144,24 @@ func (f RequestFacts) Derive() State {
 	return State{h, NoRelease, duty}
 }
 
-// Observe never infers continuity from the presence of a marker alone.
-func (s State) Observe(interrupted bool) State {
-	if s.Release == NoRelease && s.History == Confirmed && interrupted {
+// Observation concerns a single reserve instance. Absence of a listener
+// (e.g. no ready backends) is independent of absence of the reservation.
+type Observation struct {
+	Reservation, Rules, Mark, Event Evidence
+	Impact                          Impact
+}
+
+func (s State) Observe(o Observation) State {
+	if s.Release == NoRelease && s.History == Confirmed &&
+		(o.Reservation == Absent || o.Reservation == Conflict || o.Event == Present || o.Impact == Misdirected) {
 		s.History = Invalidated
 	}
 	return s
 }
 
-func (s State) CanConfirm(deleting, firstEligible, continuous bool) bool {
-	return s.Release == NoRelease && (s.History == First && !deleting && firstEligible || s.History == Confirmed && continuous)
+func (s State) CanConfirm(deleting bool, firstEligible Evidence, o Observation) bool {
+	if s.Release != NoRelease || o.Reservation != Present || o.Rules != Present || o.Mark != Present || o.Event != Absent || o.Impact != Legal {
+		return false
+	}
+	return s.History == First && !deleting && firstEligible == Present || s.History == Confirmed && s.Duty == Held
 }

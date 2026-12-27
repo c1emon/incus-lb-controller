@@ -229,7 +229,7 @@ func (r *reconcileView) authorizeMark(ctx context.Context, f protection.Facts, s
 					return err
 				}
 			}
-			if err := r.qualifyReserve(ctx, c, old, services, false); err != nil {
+			if _, err := r.qualifyReserve(ctx, c, old, services, false); err != nil {
 				return err
 			}
 		}

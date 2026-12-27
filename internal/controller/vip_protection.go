@@ -27,8 +27,8 @@ func hasEndpoint(c *claim, rules incus.Rules) bool {
 
 // Attribute only a listener that demonstrably forwarded for another UID.
 // A removed Service port or a backend outage alone is not invalidation.
-func forwardingIssue(c *claim, s incus.Snapshot, others []corev1.Service) string {
-	issue := ""
+func endpointImpact(c *claim, s incus.Snapshot, others []corev1.Service) protection.Impact {
+	impact := protection.Legal
 	for _, p := range s.Rules.Ports {
 		if !endpoint(c, p.Protocol, p.ListenPort) {
 			continue
@@ -39,9 +39,9 @@ func forwardingIssue(c *claim, s incus.Snapshot, others []corev1.Service) string
 					continue
 				}
 				if s.Owner.UID == "" {
-					issue = "Unverified"
+					impact = protection.Endpoint(protection.Present, protection.Unreadable)
 				} else if !ownerMatches(c, s.Owner) {
-					return "Confirmed"
+					return protection.Endpoint(protection.Present, protection.Absent)
 				}
 				matched := false
 				for i := range others {
@@ -58,7 +58,7 @@ func forwardingIssue(c *claim, s incus.Snapshot, others []corev1.Service) string
 							target := address(b.TargetAddress)
 							if strconv.Itoa(int(sp.NodePort)) == b.TargetPort && target.IsValid() &&
 								addressFamily(target) == addressFamily(s.VIP) && slices.Contains(x.Spec.IPFamilies, addressFamily(s.VIP)) {
-								return "Confirmed"
+								return protection.Endpoint(protection.Present, protection.Absent)
 							}
 						} else if strconv.Itoa(int(sp.Port)) == p.ListenPort && strconv.Itoa(int(sp.NodePort)) == b.TargetPort {
 							matched = true
@@ -67,26 +67,32 @@ func forwardingIssue(c *claim, s incus.Snapshot, others []corev1.Service) string
 				}
 				// A removed port can also have been reassigned outside scope.
 				if !matched {
-					issue = "Unverified"
+					impact = protection.Endpoint(protection.Present, protection.Unreadable)
 				}
 			}
 		}
 	}
-	return issue
+	return impact
 }
 
-// A different NodePort must be stopped even if its recipient is unknown.
-// With a complete Service list and no other UID using it, a port change
-// alone does not establish an interruption.
-func (r *reconcileView) stopEvidence(c *claim, s incus.Snapshot, services []corev1.Service, listErr error) string {
-	issue := forwardingIssue(c, s, services)
-	if listErr != nil && issue != "Confirmed" && hasEndpoint(c, s.Rules) {
-		return "Unverified"
-	}
-	if issue == "Unverified" && s.Owner.UID != "" && len(r.WatchNamespaces) == 0 {
+// A partial list cannot disprove reuse, but a directly observed recipient
+// proves misdelivery even when another namespace is unavailable.
+func (r *Reconciler) stopEvidence(c *claim, s incus.Snapshot, services []corev1.Service, listErr error) string {
+	if !hasEndpoint(c, s.Rules) {
 		return ""
 	}
-	return issue
+	switch endpointImpact(c, s, services) {
+	case protection.Misdirected:
+		return "Confirmed"
+	case protection.Uncertain:
+		if s.Owner.UID == "" || len(r.WatchNamespaces) > 0 {
+			return "Unverified"
+		}
+	}
+	if listErr != nil {
+		return "Unverified"
+	}
+	return ""
 }
 
 // A Claim can run before the Service key. Apply the same NodePort pruning
@@ -106,7 +112,7 @@ func (r *reconcileView) stopAffected(ctx context.Context, c *claim, snap incus.S
 }
 
 // Capture evidence in the same conditional update that stops forwarding.
-func (r *reconcileView) recordStop(ctx context.Context, s incus.Snapshot, n *incus.Snapshot) (direct []*claim) {
+func (r *reconcileView) recordStop(ctx context.Context, s incus.Snapshot, n *incus.Snapshot) (confirmed []*claim) {
 	// retainedRules preserves listener order. Attribute only removed
 	// listeners, using their old backends to identify any misrouting.
 	if len(n.Rules.Ports) > 0 {
@@ -130,47 +136,44 @@ func (r *reconcileView) recordStop(ctx context.Context, s incus.Snapshot, n *inc
 		claims = r.stopHints(s.VIP)
 	}
 	r.observeStopRisk(s.VIP, claims, services)
-	if err != nil {
-		services = nil
+	// Mark unreadable members conservatively, then attribute each known
+	// request once, regardless of whether its mark needs restoration.
+	for i, m := range s.Claims {
+		if claims.uid(m.UID) == nil && m.InvalidationPending != "Confirmed" {
+			n.Claims[i].InvalidationPending = "Unverified"
+		}
 	}
 	for _, c := range claims {
-		if r.identified(c) && c.Spec.Intent == lbapi.IntentReserve && requestFacts(c).Derive().History == protection.Confirmed && address(c.Spec.VIP) == s.VIP && s.Index(string(c.UID)) < 0 {
-			issue := r.stopEvidence(c, s, services, err)
-			if issue == "" {
-				continue
+		if c.Spec.Intent != lbapi.IntentReserve || address(c.Spec.VIP) != s.VIP {
+			continue
+		}
+		history := requestFacts(c).Derive().History
+		if history != protection.Confirmed && history != protection.Invalidated {
+			continue
+		}
+		uid := string(c.UID)
+		i := s.Index(uid)
+		if i >= 0 && s.Claims[i].InvalidationPending == "Confirmed" {
+			continue
+		}
+		if !r.identified(c) || !sameRound(c) || i >= 0 && s.Claims[i].Generation != protectionGeneration(c) {
+			if i >= 0 {
+				n.Claims[i].InvalidationPending = "Unverified"
 			}
-			if r.unresolved(s.VIP) || r.incompleteView || r.verifyLocation(ctx, c, s.VIP, 0) != nil {
-				// Only an in-place stop with unchanged membership is safe.
-				if issue == "Confirmed" {
-					direct = append(direct, c)
-				}
-				continue
-			}
-			// Deletion can advance the observed generation without
-			// changing the original protection.
-			generation := protectionGeneration(c)
-			n.Claims = append(n.Claims, incus.Mark{UID: string(c.UID), Generation: generation, InvalidationPending: issue})
-		}
-	}
-	for i, m := range s.Claims {
-		if m.InvalidationPending == "Confirmed" {
 			continue
 		}
-		c := claims.uid(m.UID)
-		if c == nil {
-			n.Claims[i].InvalidationPending = "Unverified"
+		issue := r.stopEvidence(c, s, services, err)
+		if issue == "" {
 			continue
 		}
-		if c.Spec.Intent != lbapi.IntentReserve || requestFacts(c).Derive().History != protection.Confirmed {
-			continue
+		if issue == "Confirmed" && history == protection.Confirmed {
+			confirmed = append(confirmed, c)
 		}
-		if m.Generation != protectionGeneration(c) || !r.identified(c) {
-			n.Claims[i].InvalidationPending = "Unverified"
-			continue
-		}
-		if issue := r.stopEvidence(c, s, services, err); issue != "" {
+		if i >= 0 {
 			n.Claims[i].InvalidationPending = issue
+		} else if history == protection.Confirmed && !r.unresolved(s.VIP) && !r.incompleteView && r.verifyLocation(ctx, c, s.VIP, 0) == nil {
+			n.Claims = append(n.Claims, incus.Mark{UID: uid, Generation: protectionGeneration(c), InvalidationPending: issue})
 		}
 	}
-	return direct
+	return confirmed
 }

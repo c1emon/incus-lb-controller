@@ -29,11 +29,29 @@ func TestRequest(t *testing.T) {
 		{"done", RequestFacts{Observed: Request{"uid", "B", 3}, Reserve: a, History: Confirmed, Effective: 1, ReleaseKey: b, Release: Complete, Deleting: true, Releasing: true}, true, State{Confirmed, Complete, Released}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := tc.f.Derive().Observe(tc.interrupted)
-			if s != tc.want || s.CanConfirm(tc.f.Deleting, false, false) || s.CanConfirm(tc.f.Deleting, true, false) != tc.first || s.CanConfirm(tc.f.Deleting, false, true) != tc.continued {
+			o := Observation{Reservation: Present, Rules: Present, Mark: Present, Event: Seen(tc.interrupted), Impact: Legal}
+			s := tc.f.Derive().Observe(o)
+			if s != tc.want || s.CanConfirm(tc.f.Deleting, Present, Observation{}) || s.CanConfirm(tc.f.Deleting, Present, o) != (tc.first || tc.continued) || s.CanConfirm(tc.f.Deleting, Unchecked, o) != tc.continued {
 				t.Fatalf("%+v", s)
 			}
 		})
+	}
+}
+
+func TestObservationIsIndependentOfWriteAuthority(t *testing.T) {
+	s := State{Confirmed, NoRelease, Held}
+	for _, o := range []Observation{{Reservation: Conflict}, {Reservation: Absent}, {Event: Present}, {Impact: Misdirected}} {
+		if got := s.Observe(o); got.History != Invalidated || got.Duty != Held || got.CanConfirm(false, Present, o) {
+			t.Fatal("lost interruption", o)
+		}
+		if (State{First, NoRelease, Unestablished}).Observe(o).History != First {
+			t.Fatal("invalidated a new request", o)
+		}
+	}
+	for _, o := range []Observation{{Reservation: Unreadable}, {Mark: Absent}, {Event: Unreadable}, {Impact: Uncertain}} {
+		if s.Observe(o) != s || s.CanConfirm(false, Present, o) {
+			t.Fatal("uncertainty changed history or confirmed success", o)
+		}
 	}
 }
 

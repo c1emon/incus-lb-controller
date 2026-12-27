@@ -248,7 +248,8 @@ func TestClaimListFailureWithdrawsReadableSuccess(t *testing.T) {
 	delete(m.marks, vipA)
 	f.r.Reader = failedAPIList{f.k, false}
 	c = attemptClaim(t, f, c)
-	if c.Status.Result != "Unknown" || c.Status.Reason != lbapi.ReasonPreviouslyReserved {
+	// The Claim list failed, but a direct read proved the reservation gone.
+	if c.Status.Result != "Invalidated" || c.Status.Protection.History != "Invalidated" {
 		t.Fatal(c.Status)
 	}
 	f.restart()

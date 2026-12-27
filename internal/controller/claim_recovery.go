@@ -71,36 +71,44 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 	st := c.Status
 	uid := string(c.UID)
 	s, e := r.safeSnapshot(ctx, ip)
-	knownInvalid := requestFacts(c).Derive().History == protection.Invalidated
+	state := requestFacts(c).Derive()
+	knownInvalid := state.History == protection.Invalidated
+	o := r.snapshotObservation(c, s, e)
 	if e != nil {
-		if errors.Is(e, incus.ErrConflict) && requestFacts(c).Derive().History == protection.Confirmed {
-			return true, r.invalid(ctx, c)
-		}
-		if knownInvalid {
+		if state.Observe(o).History == protection.Invalidated {
 			return true, r.invalid(ctx, c)
 		}
 		return true, r.unknown(ctx, c, e)
 	}
 	i := s.Index(uid)
-	if len(s.Rules.Ports) > 0 && (r.unresolved(ip) || i >= 0 && s.Claims[i].InvalidationPending != "" && hasEndpoint(c, s.Rules)) {
-		services, err := r.services(ctx)
-		if err != nil {
-			return true, r.unknown(ctx, c, errors.Join(err, r.reduceOwner(ctx, s)))
+	// First qualification checks its own listener at the point of use.
+	// Established holds must record any misdelivery even if the stop fails.
+	if s.RulesKnown && len(s.Rules.Ports) > 0 && (state.History != protection.First || r.unresolved(ip) || i >= 0 && s.Claims[i].InvalidationPending != "") {
+		services, listErr := r.serviceInventory(ctx)
+		o.Impact = endpointImpact(c, s, services)
+		var stopErr error
+		if listErr != nil && ownerMatches(c, s.Owner) {
+			stopErr = r.reduceOwner(ctx, s)
+		} else if o.Impact != protection.Legal {
+			stopErr = r.stopAffected(ctx, c, s, services)
 		}
-		if forwardingIssue(c, s, services) != "" {
-			if err := r.stopAffected(ctx, c, s, services); err != nil {
-				return true, err
-			}
+		if state.History == protection.Confirmed && state.Observe(o).History == protection.Invalidated {
+			return true, errors.Join(stopErr, r.persistInterruption(ctx, c))
+		}
+		if err := errors.Join(listErr, stopErr); err != nil {
+			return true, r.unknown(ctx, c, err)
+		}
+		if o.Impact != protection.Legal {
 			return true, nil
 		}
+	}
+	if state.History == protection.Confirmed && state.Observe(o).History == protection.Invalidated {
+		return true, r.invalid(ctx, c)
 	}
 	if i >= 0 && s.Claims[i].InvalidationPending != "" {
 		m := s.Claims[i]
 		if (knownInvalid || renewingRequest(c)) && m.Generation == protectionGeneration(c) {
 			return true, r.clearEvent(ctx, c, s, i)
-		}
-		if r.confirmedInterruption(c, s) {
-			return true, r.invalid(ctx, c)
 		}
 		return true, r.unknown(ctx, c, errors.New("unattributed forwarding interruption"))
 	}
@@ -134,34 +142,11 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 	if s.Exists && !s.RulesKnown {
 		return true, r.unknown(ctx, c, errors.New("rules not observable"))
 	}
-	if !s.Exists && !knownInvalid && !restoreHold {
-		return true, r.invalid(ctx, c)
-	}
-	if s.Exists && len(s.Rules.Ports) > 0 {
-		services, err := r.services(ctx)
-		if err != nil && ownerMatches(c, s.Owner) {
-			// A failed list says nothing about the current user's NodePorts.
-			// Check the owner directly and prune only demonstrably stale rules.
-			return true, r.unknown(ctx, c, errors.Join(err, r.reduceOwner(ctx, s)))
-		}
-		if issue := forwardingIssue(c, s, services); issue != "" {
-			if e = r.stopAffected(ctx, c, s, services); e != nil {
-				return true, r.unknown(ctx, c, e)
-			}
-			if !restoreHold && issue == "Confirmed" && (i < 0 || s.Claims[i].Generation == protectionGeneration(c)) {
-				return true, r.invalid(ctx, c)
-			}
-			return true, nil
-		}
-		if err != nil {
-			return true, r.unknown(ctx, c, err)
-		}
-	}
 	if s.Owner.UID != "" && !ownerMatches(c, s.Owner) {
-		if restoreHold {
-			return true, incus.ErrConflict
+		if knownInvalid {
+			return true, r.invalid(ctx, c)
 		}
-		return true, r.invalid(ctx, c)
+		return true, incus.ErrConflict
 	}
 	if i < 0 {
 		// Do not mask an interruption for a sibling by immediately rebuilding.
@@ -205,7 +190,7 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 	if s.Claims[i].Generation != protectionGeneration(c) {
 		return true, r.unknown(ctx, c, fmt.Errorf("unexpected effective generation %d", s.Claims[i].Generation))
 	}
-	return true, r.report(ctx, c, st, lbapi.ResultReserved, lbapi.ReasonProtected, "VIP reservation verified")
+	return true, r.confirm(ctx, c, st, s, o)
 }
 
 // Report all demonstrable interruptions before any ordinary repair can
@@ -217,7 +202,7 @@ func (r *reconcileView) beforeRepair(ctx context.Context, c *claim, ip netip.Add
 		if x.UID == c.UID || x.Spec.Intent != lbapi.IntentReserve || address(x.Spec.VIP) != ip || requestFacts(x).Derive().History != protection.Confirmed {
 			continue
 		}
-		if errors.Is(e, incus.ErrConflict) || e == nil && !s.Exists {
+		if requestFacts(x).Derive().Observe(r.snapshotObservation(x, s, e)).History == protection.Invalidated {
 			failures = errors.Join(failures, r.invalid(ctx, x))
 			continue
 		}

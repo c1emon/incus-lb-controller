@@ -27,32 +27,28 @@ func (r *reconcileView) fresh(ctx context.Context, c *claim) error {
 
 func (r *reconcileView) report(ctx context.Context, c *claim, st receipt, result, reason, msg string) error {
 	st = st.DeepCopy()
-	if c.Spec.Intent == lbapi.IntentReserve && (result == lbapi.ResultReserved || result == lbapi.ResultInvalidated) {
-		if !r.identified(c) || !sameRound(c) || st.Protection == nil {
-			return errors.New("unverified request instance")
-		}
-		p := st.Protection
+	if c.Spec.Intent == lbapi.IntentReserve {
 		if result == lbapi.ResultReserved {
-			if !requestFacts(c).Derive().CanConfirm(c.DeletionTimestamp != nil, true, true) || r.unresolved(address(c.Spec.VIP)) {
-				return incus.ErrUncertain
+			return errors.New("explicit confirmation requires an observation")
+		}
+		if result == lbapi.ResultInvalidated {
+			if !r.identified(c) || !sameRound(c) || st.Protection == nil {
+				return errors.New("unverified request instance")
 			}
-			locations, err := r.locations(ctx, c)
-			if err != nil || len(locations) != 1 || locations[address(c.Spec.VIP)] != p.Generation {
-				return r.unknown(ctx, c, errors.Join(err, errors.New("cannot confirm unique protection location")))
-			}
-			p.History = "Confirmed"
-			p.Previous = nil
-		} else {
+			p := st.Protection
 			if p.History != "Confirmed" && p.History != "Invalidated" {
 				return errors.New("unconfirmed interruption")
 			}
-			p.History = "Invalidated"
+			p.History, p.Effective = "Invalidated", p.Generation
 		}
-		p.Effective = p.Generation
 	}
 	if c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete && result == lbapi.ResultReserved {
 		st.Protection = &lbapi.Protection{Version: lbapi.ProtectionVersion, DeploymentUID: r.DeploymentUID, ClaimUID: string(c.UID), VIP: c.Spec.VIP, Generation: c.Generation, Effective: c.Generation, History: "Confirmed"}
 	}
+	return r.writeReceipt(ctx, c, st, result, reason, msg)
+}
+
+func (r *reconcileView) writeReceipt(ctx context.Context, c *claim, st receipt, result, reason, msg string) error {
 	st.ObservedGeneration = c.Generation
 	st.RequestID = c.Spec.RequestID
 	st.Result = result
@@ -108,15 +104,6 @@ func (r *reconcileView) claimFailure(ctx context.Context, c *claim, e error) err
 	return err
 }
 
-func (r *Reconciler) confirmedInterruption(c *claim, s incus.Snapshot) bool {
-	if !s.Exists || s.VIP != address(c.Spec.VIP) || s.Owner.DeploymentUID != r.DeploymentUID ||
-		!r.identified(c) || !sameRound(c) || requestFacts(c).Derive().History != protection.Confirmed {
-		return false
-	}
-	i := s.Index(string(c.UID))
-	return i >= 0 && s.Claims[i].Generation == protectionGeneration(c) && s.Claims[i].InvalidationPending == "Confirmed"
-}
-
 // Incomplete views can withdraw success, never confirm or clear an event.
 func (r *reconcileView) withdrawReceipt(ctx context.Context, c *claim, cause error) error {
 	if c.Spec.Intent == lbapi.IntentReserve && requestFacts(c).Derive().History == protection.Confirmed {
@@ -124,7 +111,7 @@ func (r *reconcileView) withdrawReceipt(ctx context.Context, c *claim, cause err
 		readCtx, cancel := context.WithTimeout(ctx, time.Second)
 		s, err := r.Store.ReadVIP(readCtx, r.DeploymentUID, ip)
 		cancel()
-		if err == nil && r.confirmedInterruption(c, s) {
+		if requestFacts(c).Derive().Observe(r.snapshotObservation(c, s, err)).History == protection.Invalidated {
 			return r.invalid(ctx, c)
 		}
 	}

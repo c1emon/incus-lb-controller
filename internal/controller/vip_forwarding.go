@@ -135,7 +135,7 @@ func (r *reconcileView) reduceFor(ctx context.Context, snap incus.Snapshot, s *c
 	n := snap.Clone()
 	n.Rules = keep
 	// Attribute events to the unsafe subset before expanding a physical stop.
-	direct := r.recordStop(ctx, snap, &n)
+	confirmed := r.recordStop(ctx, snap, &n)
 	facts := protection.Facts{Owner: protection.Present, Rules: protection.Present, Pending: protection.Absent, Impact: protection.Revoked, Prunable: s != nil, NoForwardingRisk: !r.forwardingRisk(snap.VIP)}
 	if r.unresolved(snap.VIP) {
 		facts.Pending = protection.Present
@@ -149,11 +149,7 @@ func (r *reconcileView) reduceFor(ctx context.Context, snap incus.Snapshot, s *c
 	}
 	sent, err := r.execute(ctx, newMutation(snap, n), nil)
 	if err != nil && !sent {
-		for _, m := range n.Claims[len(snap.Claims):] {
-			if c := r.claims.uid(m.UID); c != nil && m.InvalidationPending == "Confirmed" {
-				direct = append(direct, c)
-			}
-		}
+		n.Claims = n.Claims[:len(snap.Claims)]
 		if snap.Owner.UID == "" {
 			c = r.stopClaim(snap, c)
 		} else {
@@ -166,8 +162,13 @@ func (r *reconcileView) reduceFor(ctx context.Context, snap incus.Snapshot, s *c
 	}) {
 		r.notify(ctx, []string{snap.VIP.String()}, client.ObjectKey{})
 	}
-	for _, c := range direct {
-		err = errors.Join(err, r.invalid(ctx, c))
+	// Only a verified successful PUT carrying this member can substitute for
+	// a direct invalidation. Never lose a known interruption on write failure.
+	writeErr := err
+	for _, c := range confirmed {
+		if writeErr != nil || n.Index(string(c.UID)) < 0 {
+			err = errors.Join(err, r.persistInterruption(ctx, c))
+		}
 	}
 	return err
 }
