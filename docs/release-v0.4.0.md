@@ -1,6 +1,6 @@
 # v0.4.0 发布说明草案
 
-拟从 v0.3.0 升级。版本号暂定，尚未发布。当前实现基线为 `814033f`。
+拟从 v0.3.0 升级。版本号暂定，尚未发布。当前实现基线为 `90b3b67`，包含 Service 准入策略渲染与镜像构建修复。
 
 **不支持原地替换旧镜像。** 请先完成[升级前检查](operations.md#升级前检查)。使用旧测试协议的环境还需按[切换与回退步骤](claims.md#旧测试协议切换与回退)结清旧责任。新旧协议不得混跑。
 
@@ -16,4 +16,4 @@ Service 退出后，仍有保护的 VIP 保留空 LB。多份保护独立释放�
 
 ## 验收状态
 
-本地 Go 测试和 Kubernetes 1.37 envtest 已通过，Incus 使用测试替身。发布前仍需记录[隔离 Incus 验收](vip-validation.md#隔离-incus-验收记录)和 [External NAT M3 联验](vip-validation.md#m3-联验记录)的结果。
+本地 Go 测试和 Kubernetes 1.37 envtest 已通过。[单节点 Incus OVN](vip-validation.md#隔离-incus-验收记录)和 [M3 同址交接](vip-validation.md#m3-联验记录)使用 `38d0f24` 镜像及修正后的准入清单，覆盖 IPv4 静态 TCP。撤销映射后仍可能有存量连接数据到达原后端。
