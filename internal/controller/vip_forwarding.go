@@ -149,7 +149,7 @@ func (r *reconcileView) reduceFor(ctx context.Context, snap incus.Snapshot, s *c
 		n.Rules = incus.Rules{}
 	}
 	var sent bool
-	err := r.execute(ctx, snap, n, "", nil, &sent)
+	err := r.execute(ctx, snap, n, writeOptions{sent: &sent})
 	if err != nil && !sent {
 		for _, m := range n.Claims[len(snap.Claims):] {
 			if c := r.claims.uid(m.UID); c != nil && m.InvalidationPending == "Confirmed" {

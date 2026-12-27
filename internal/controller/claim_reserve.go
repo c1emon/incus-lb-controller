@@ -185,7 +185,8 @@ func (r *reconcileView) reserve(ctx context.Context, c *claim) error {
 			return r.claimFailure(ctx, c, e)
 		}
 	}
-	if i < 0 && !established {
+	firstClaim := i < 0 && !established
+	if firstClaim {
 		cs, e := r.listClaims(ctx)
 		if e != nil {
 			return e
@@ -218,7 +219,7 @@ func (r *reconcileView) reserve(ctx context.Context, c *claim) error {
 		} else {
 			n.Claims[i] = mark
 		}
-		if e = r.commit(ctx, snap, n, "", c); e != nil {
+		if e = r.execute(ctx, snap, n, writeOptions{claim: c, firstClaim: firstClaim}); e != nil {
 			return r.claimFailure(ctx, c, e)
 		}
 	}

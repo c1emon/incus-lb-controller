@@ -216,3 +216,32 @@ func TestConcurrentApplicantBeforeDispatch(t *testing.T) {
 		})
 	}
 }
+
+func TestServiceArrivesBeforeClaimDispatch(t *testing.T) {
+	f, m := claimFixture(t)
+	f.request(vipB)
+	c := proposal("pure", nil)
+	if e := f.k.Create(f.ctx, c); e != nil {
+		t.Fatal(e)
+	}
+	c = runClaim(t, f, c, 1)
+	injected := false
+	f.r.CheckAdmission = func(context.Context) error {
+		live := runClaim(t, f, c, 0)
+		if op := live.Status.PendingOperations[vipA.String()].Operation; op != nil && op.Phase == "Dispatching" {
+			injected = true
+			f.request(vipA)
+		}
+		return nil
+	}
+	c = attemptClaim(t, f, c)
+	if !injected || c.Status.Result == "Reserved" || m.created[vipA] != 0 || len(m.marks[vipA]) != 0 || len(c.Status.PendingOperations) > 0 {
+		t.Fatal("stale claim allocation", injected, c.Status.Result, m.created[vipA])
+	}
+	f.r.CheckAdmission = nil
+	f.request(vipB)
+	c = runClaim(t, f, c, 2)
+	if c.Status.Result != "Reserved" || m.created[vipA] != 1 {
+		t.Fatal("did not resume after withdrawal")
+	}
+}
