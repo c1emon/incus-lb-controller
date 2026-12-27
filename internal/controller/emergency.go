@@ -65,21 +65,36 @@ type pendingStop struct {
 	outcome incus.Outcome
 }
 
+// An ordinary Claim may have moved since the stop. Its original UID
+// and deployment finalizer still own the negative evidence for this VIP.
+// This grants no rights to dispatch, settle or act on the new target.
+func (r *reconcileView) stopHolder(ctx context.Context, res stopSubject) (operationSubject, error) {
+	if res.ClaimUID == "" && res.ClaimName == "" {
+		return r.serviceSubject(ctx, res.Owner, res.VIP, true)
+	}
+	if res.ClaimUID == "" || res.ClaimName == "" || res.Owner.DeploymentUID != r.DeploymentUID || !r.allowedAddress(res.VIP) {
+		return operationSubject{}, incus.ErrConflict
+	}
+	ref := &claim{ObjectMeta: metav1.ObjectMeta{Name: res.ClaimName, UID: res.ClaimUID}}
+	s, err := (operationSubject{claim: ref}).reload(ctx, r)
+	if err != nil {
+		return s, err
+	}
+	c := s.claim
+	if c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete {
+		if len(c.Finalizers) != 1 || c.Finalizers[0] != r.marker() {
+			return operationSubject{}, incus.ErrConflict
+		}
+		return s, nil
+	}
+	return r.claimSubject(c, res.VIP)
+}
+
 // Appending negative evidence needs only the original protected object.
 // A conflict may rebase an append, never an acknowledgement or a send right.
 func (r *reconcileView) checkpointStop(ctx context.Context, res stopSubject, e lbapi.EmergencyStop) (operationSubject, string, error) {
 	for attempt := 0; ; attempt++ {
-		var s operationSubject
-		var err error
-		if res.ClaimUID != "" || res.ClaimName != "" {
-			ref := &claim{ObjectMeta: metav1.ObjectMeta{Name: res.ClaimName, UID: res.ClaimUID}}
-			s, err = (operationSubject{claim: ref}).reload(ctx, r)
-			if err == nil {
-				s, err = r.claimSubject(s.claim, res.VIP)
-			}
-		} else {
-			s, err = r.serviceSubject(ctx, res.Owner, res.VIP, true)
-		}
+		s, err := r.stopHolder(ctx, res)
 		if err != nil {
 			return s, "", err
 		}
@@ -161,10 +176,15 @@ func (r *reconcileView) emergency(ctx context.Context, old, n incus.Snapshot, c 
 	// Keep proof before the first fallible read or checkpoint. A new
 	// leader, a new revision or a batch of attempts cannot reuse it.
 	var key terminalKey
-	if err == nil {
-		key = stopIdentity(s.records()[ip.String()])
+	if version != "" {
+		// The append can have landed even when its response and readback
+		// were both lost. Only this exact revision may consume the proof.
+		p := r.pendingFor(s, ip)
+		p.EmergencyStop = &e
+		key = stopIdentity(p)
 		r.remember(key, terminalProof{outcome: outcome, owner: old.Owner})
-	} else {
+	}
+	if err != nil {
 		r.pendingStops[res] = pendingStop{stop: e, outcome: outcome}
 	}
 	if writeErr != nil {
