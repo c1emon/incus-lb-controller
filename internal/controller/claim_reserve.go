@@ -18,7 +18,7 @@ import (
 var errRejected = errors.New("allocation does not match")
 var errCandidate = errors.New("awaiting publication")
 
-func (r *reconcileView) allocated(ctx context.Context, c *claim, snap incus.Snapshot) error {
+func (r *reconcileView) allocated(ctx context.Context, c *claim, snap incus.Snapshot, services []corev1.Service, requireListed bool) error {
 	ref := c.Spec.ServiceRef
 	if ref == nil {
 		return errRejected
@@ -29,6 +29,11 @@ func (r *reconcileView) allocated(ctx context.Context, c *claim, snap incus.Snap
 			return errRejected
 		}
 		return e
+	}
+	if requireListed && !slices.ContainsFunc(services, func(listed corev1.Service) bool {
+		return listed.UID == s.UID && listed.ResourceVersion == s.ResourceVersion
+	}) {
+		return errors.New("allocation changed since Service inventory")
 	}
 	f := addressFamily(snap.VIP)
 	if !matches(ref, &s) || s.DeletionTimestamp != nil || !Managed(&s, r.WatchNamespaces) || removedFromSpec(&s, f) {
@@ -78,7 +83,7 @@ func (r *reconcileView) verifyFirst(ctx context.Context, c *claim, snap incus.Sn
 // Once Dispatching is recorded, reject a stale plan without starting a nested stop.
 func (r *reconcileView) qualifyReserve(ctx context.Context, c *claim, snap incus.Snapshot, services []corev1.Service, allowStop bool) (protection.Impact, error) {
 	if c.Spec.RequireAllocated {
-		if err := r.allocated(ctx, c, snap); err != nil {
+		if err := r.allocated(ctx, c, snap, services, !allowStop); err != nil {
 			return protection.Uncertain, err
 		}
 	} else if c.Spec.Intent != lbapi.IntentReserve || snap.Owner.UID == "" {

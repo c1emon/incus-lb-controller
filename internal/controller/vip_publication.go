@@ -10,32 +10,43 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-func (r *reconcileView) checkPublication(ctx context.Context, s *corev1.Service, records map[corev1.IPFamily]netip.Addr, expected map[corev1.IPFamily]incus.Rules) error {
+func (p *reconcilePass) verifyPublications(ctx context.Context, records map[corev1.IPFamily]netip.Addr, restoring map[corev1.IPFamily]bool) error {
+	r, s := p.reconcileView, p.s
 	b, e := r.loadBinding(s)
 	if e != nil || b == nil {
 		return e
 	}
 	for f, fb := range b.Families {
-		ip := fb.Candidate
-		if !ip.IsValid() || ip != records[f] {
+		ip := records[f]
+		current := fb.Current == ip && restoring[f]
+		if p.frozen[f] || !ip.IsValid() || !current && ip != fb.Candidate {
 			continue
-		}
-		snap, err := r.safeSnapshot(ctx, ip)
-		if err != nil {
-			return err
 		}
 		cs, err := r.progressInventory(ctx, ip)
 		if err != nil {
 			return err
 		}
-		err = r.checkLiveSource(ctx, s, snap, cs)
-		if errors.Is(err, errSourceRead) {
+		snap, err := r.safeSnapshot(ctx, ip)
+		if err != nil {
 			return err
+		}
+		err = r.checkLiveSource(ctx, s, snap, cs)
+		if errors.Is(err, errSourceRead) || errors.Is(err, errStaleService) {
+			return err
+		}
+		rules, checked := p.publicationRules[ip]
+		drift := checked && (!snap.RulesKnown || !incus.EqualRules(snap.Rules, rules))
+		if current {
+			if err != nil || !snap.Exists || snap.Owner != r.serviceOwner(s) || !snap.RulesKnown ||
+				drift || !incus.EqualRules(snap.Rules, retainedRules(s, snap.Rules)) {
+				return errors.Join(incus.ErrConflict, err)
+			}
+			continue
 		}
 		if err != nil || snap.Owner != r.serviceOwner(s) {
 			return errors.Join(errors.New("candidate publication disputed"), err, r.closeVIP(ctx, r.serviceOwner(s), ip))
 		}
-		if rules, ok := expected[f]; ok && (!snap.RulesKnown || !incus.EqualRules(snap.Rules, rules)) {
+		if drift {
 			return errors.Join(errors.New("candidate forwarding changed before publication"), r.closeVIP(ctx, r.serviceOwner(s), ip))
 		}
 	}
@@ -131,14 +142,4 @@ func (r *reconcileView) checkRecovered(ctx context.Context, s *corev1.Service, s
 		}
 	}
 	return r.checkApplicants(ctx, snap, cs, s, nil, nil)
-}
-
-func (p *reconcilePass) verifyCandidates(ctx context.Context, s *corev1.Service, records map[corev1.IPFamily]netip.Addr) error {
-	candidates := map[corev1.IPFamily]netip.Addr{}
-	for f, ip := range records {
-		if !p.frozen[f] {
-			candidates[f] = ip
-		}
-	}
-	return p.checkPublication(ctx, s, candidates, p.candidateRules)
 }

@@ -1,11 +1,17 @@
 package controller
 
 import (
+	"context"
 	"testing"
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 )
+
+// Low-level checkpoint tests supply an explicit full shutdown.
+func (r *reconcileView) emergency(ctx context.Context, old, n incus.Snapshot, c *claim) error {
+	return r.executeEmergency(ctx, old, &stopPlan{next: n}, c)
+}
 
 func TestIndependentEmergencyBatch(t *testing.T) {
 	f, _ := claimFixture(t)

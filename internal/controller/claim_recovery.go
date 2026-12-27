@@ -107,7 +107,7 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 	}
 	if i >= 0 && s.Claims[i].InvalidationPending != "" {
 		m := s.Claims[i]
-		if (knownInvalid || renewingRequest(c)) && m.Generation == protectionGeneration(c) {
+		if acknowledgedEvent(c, m.Generation) {
 			return true, r.clearEvent(ctx, c, s, i)
 		}
 		return true, r.unknown(ctx, c, errors.New("unattributed forwarding interruption"))
@@ -137,6 +137,9 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 		return false, nil
 	}
 	if !restoreHold && !knownInvalid && requestFacts(c).Derive().History != protection.Confirmed {
+		if st.Result == lbapi.ResultInvalidated {
+			return true, errors.New("inconsistent invalidation history")
+		}
 		return true, r.report(ctx, c, st, lbapi.ResultUnknown, lbapi.ReasonReserveHistoryUnknown, "cannot recover confirmation history")
 	}
 	if s.Exists && !s.RulesKnown {
@@ -162,9 +165,10 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 			}
 		}
 		mark := incus.Mark{UID: uid, Generation: generation}
-		if !knownInvalid && !restoreHold && s.Exists && !hasEndpoint(c, s.Rules) {
+		if !knownInvalid && !restoreHold && s.Exists && (c.Spec.Protocol == "" || !hasEndpoint(c, s.Rules)) {
 			// A stop during a Claim outage may have had neither a mark
 			// nor a readable Claim to associate with the lost endpoint.
+			// A surviving sibling cannot prove whole-address continuity.
 			mark.InvalidationPending = "Unverified"
 		}
 		n.Claims = append(n.Claims, mark)

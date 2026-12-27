@@ -61,6 +61,13 @@ func (r *reconcileView) observeOperations(claims claimSet, services []core.Servi
 	for ip, entries := range set {
 		for _, h := range entries {
 			p := h.record
+			if own.revision != "" && p.EmergencyStop != nil && !p.EmergencyStop.Prior && p.UID == string(h.object.GetUID()) && stopIdentity(p) == own {
+				// Discount only our own append, never a concurrent operation.
+				p.EmergencyStop = nil
+				if p.Operation == nil {
+					continue
+				}
+			}
 			if p.EmergencyStop == nil && p.Operation != nil && p.Operation.Phase == "Dispatching" && p.UID == string(h.object.GetUID()) && terminalIdentity(p) == own {
 				continue
 			}
@@ -76,14 +83,30 @@ func (r *reconcileView) recoverDisputes(ctx context.Context, all claimSet) error
 	if e != nil || all == nil {
 		return e
 	}
+	if len(r.terminal) != 0 {
+		r.versions = make(map[string]string)
+		for _, c := range all {
+			r.versions[string(c.UID)] = c.ResourceVersion
+		}
+		for i := range services {
+			r.versions[string(services[i].UID)] = services[i].ResourceVersion
+		}
+	}
 	_, e = r.Store.Reservations(ctx, r.DeploymentUID)
 	return e
 }
 
 func (r *reconcileView) resume(ctx context.Context) bool {
-	// Only evidence still tied to a live attempt survives a complete inventory.
+	// Absence is inconclusive while a timed-out CAS can still land on
+	// the inventoried version. Once that version moves, only an exact
+	// operation or stop revision below can keep the proof alive.
 	previous := r.terminal
 	r.terminal = nil
+	for key, proof := range previous {
+		if proof.casVersion != "" && r.versions[key.subject.UID] == proof.casVersion {
+			r.remember(key, proof)
+		}
+	}
 	changed := false
 	for ip, entries := range r.operations {
 		for _, held := range entries {
@@ -206,8 +229,9 @@ func stopIdentity(p lbapi.Pending) terminalKey {
 // Term-local evidence is tied to one exact operation or stop revision.
 // A Claim may have stopped a VIP with an active Service owner.
 type terminalProof struct {
-	outcome incus.Outcome
-	owner   incus.ServiceOwner
+	outcome    incus.Outcome
+	owner      incus.ServiceOwner
+	casVersion string
 }
 
 func (r *reconcileView) remember(key terminalKey, proof terminalProof) {

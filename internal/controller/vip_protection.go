@@ -118,7 +118,7 @@ func (r *reconcileView) stopAffected(ctx context.Context, c *claim, snap incus.S
 }
 
 // Capture evidence in the same conditional update that stops forwarding.
-func (r *reconcileView) recordStop(ctx context.Context, s incus.Snapshot, n *incus.Snapshot) (confirmed []*claim) {
+func (r *reconcileView) recordStop(ctx context.Context, s incus.Snapshot, n *incus.Snapshot, own terminalKey) (confirmed []*claim) {
 	// retainedRules preserves listener order. Attribute only removed
 	// listeners, using their old backends to identify any misrouting.
 	if len(n.Rules.Ports) > 0 {
@@ -145,7 +145,7 @@ func (r *reconcileView) recordStop(ctx context.Context, s incus.Snapshot, n *inc
 		}
 	}
 	claims := r.stopClaims(s.VIP)
-	r.observeOperations(claims, services, terminalKey{})
+	r.observeOperations(claims, services, own)
 	// Mark unreadable members conservatively, then attribute each known
 	// request once, regardless of whether its mark needs restoration.
 	for i, m := range s.Claims {

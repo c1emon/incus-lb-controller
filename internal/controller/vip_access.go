@@ -234,6 +234,7 @@ func (r *reconcileView) serviceSource(ctx context.Context, s *corev1.Service, ip
 // Temporary failure of the final point read blocks the checkpoint.
 // It is not evidence of a revoked candidate.
 var errSourceRead = errors.New("cannot verify current Service version")
+var errStaleService = errors.New("Service changed during allocation")
 
 func (r *reconcileView) checkLiveSource(ctx context.Context, s *corev1.Service, snap incus.Snapshot, cs claimSet) error {
 	var live corev1.Service
@@ -243,8 +244,13 @@ func (r *reconcileView) checkLiveSource(ctx context.Context, s *corev1.Service, 
 		}
 		return e
 	}
-	if live.UID != s.UID || live.ResourceVersion != s.ResourceVersion || live.DeletionTimestamp != nil || !Managed(&live, r.WatchNamespaces) {
-		return errors.New("Service changed during allocation")
+	if live.UID == s.UID && live.ResourceVersion != s.ResourceVersion && live.DeletionTimestamp == nil && Managed(&live, r.WatchNamespaces) {
+		// This pass lost its write authority. The new version may already
+		// have promoted this listener, so it is not evidence for a stop.
+		return errStaleService
+	}
+	if live.UID != s.UID || live.DeletionTimestamp != nil || !Managed(&live, r.WatchNamespaces) {
+		return incus.ErrConflict
 	}
 	b, e := r.loadBinding(&live)
 	if e != nil || b == nil {

@@ -21,7 +21,7 @@ type reconcilePass struct {
 	serviceInput
 	tracked                   map[netip.Addr]bool
 	published                 map[corev1.IPFamily]netip.Addr
-	candidateRules            map[corev1.IPFamily]incus.Rules
+	publicationRules          map[netip.Addr]incus.Rules
 	acknowledged              map[corev1.IPFamily]netip.Addr
 	unrecorded                []netip.Addr
 	retired                   []netip.Addr // retain addresses until the finalizer CAS

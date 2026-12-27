@@ -123,15 +123,56 @@ func (r *reconcileView) flushStops(ctx context.Context) bool {
 	return changed
 }
 
+type stopPlan struct {
+	next      incus.Snapshot
+	prune     bool
+	confirmed []*claim
+}
+
+// A failed ordinary dispatch or a rebased emergency append may span a
+// Service change. Recompute the unsafe subset before applying whole-VIP
+// policy. A successful append alone does not authorize the original plan.
+func (r *reconcileView) refreshStop(ctx context.Context, old incus.Snapshot, plan *stopPlan, holder operationSubject, version string, own terminalKey) {
+	if old.Owner.UID == "" || !plan.prune && (r.active == nil || r.serviceOwner(r.active) != old.Owner) {
+		return
+	}
+	live, err := r.stopOwner(ctx, old.Owner)
+	if err != nil {
+		// A retry of the append may itself have observed newer ports.
+		// Otherwise an outage cannot undo a previously proven danger.
+		if holder.service == nil || r.serviceOwner(holder.service) != old.Owner {
+			return
+		}
+		live = holder.service
+	}
+	keep := incus.Rules{}
+	if live != nil {
+		if !plan.prune && (live.ResourceVersion == r.active.ResourceVersion ||
+			holder.service != nil && live.ResourceVersion == holder.service.ResourceVersion && version == r.active.ResourceVersion) {
+			// The Service is unchanged apart from this checkpoint. Preserve
+			// explicit shutdowns (e.g. missing subnet or retirement).
+			return
+		}
+		b, _ := r.loadBinding(live)
+		keep = retainedRules(r.forwardingService(ctx, live, b, old), old.Rules)
+	}
+	if incus.EqualRules(keep, plan.next.Rules) {
+		return
+	}
+	n := old.Clone()
+	n.Rules = keep
+	plan.confirmed = append(plan.confirmed, r.recordStop(ctx, old, &n, own)...)
+	n.Claims = n.Claims[:len(old.Claims)]
+	plan.next = n
+}
+
 // The caller has proved a concrete danger. Store.Commit rechecks the
 // original snapshot and ETag. This path may never add a protection member.
-func (r *reconcileView) emergency(ctx context.Context, old, n incus.Snapshot, c *claim) error {
+func (r *reconcileView) executeEmergency(ctx context.Context, old incus.Snapshot, plan *stopPlan, c *claim) error {
+	n := plan.next
 	ip := old.VIP
 	if !old.Exists || !old.RulesKnown || old.Owner.DeploymentUID != r.DeploymentUID || old.Owner != n.Owner || !n.Exists || !r.allowedAddress(ip) {
 		return incus.ErrConflict
-	}
-	if r.dispute(ip) == mayAffectForwarding {
-		n.Rules = incus.Rules{}
 	}
 	if n.VIP != ip || len(n.Claims) != len(old.Claims) || !reducesRules(old.Rules, n.Rules) {
 		return incus.ErrConflict
@@ -153,9 +194,7 @@ func (r *reconcileView) emergency(ctx context.Context, old, n incus.Snapshot, c 
 	s, version, err := r.checkpointStop(ctx, res, e)
 	refreshClaim := err == nil && c != nil && c.ResourceVersion == version
 	refresh := err == nil && c == nil && r.active != nil && r.active.UID == s.service.UID && r.active.ResourceVersion == version
-	if r.dispute(ip) == mayAffectForwarding {
-		n.Rules = incus.Rules{}
-	}
+	var own terminalKey
 	if err != nil {
 		ctrl.LoggerFrom(ctx).Error(err, "cannot persist emergency stop", "vip", ip.String(), "subject", old.Owner.UID, "batch", e.Batch)
 		if r.pendingStops == nil {
@@ -164,12 +203,25 @@ func (r *reconcileView) emergency(ctx context.Context, old, n incus.Snapshot, c 
 		r.pendingStops[res] = pendingStop{stop: e}
 	} else {
 		e = *s.records()[ip.String()].EmergencyStop
+		own = stopIdentity(s.records()[ip.String()])
 		delete(r.pendingStops, res)
 	}
+	r.refreshStop(ctx, old, plan, s, version, own)
+	n = plan.next
 	alreadyOpen := r.openWrites[ip]
+	whole := r.dispute(ip) == mayAffectForwarding
 	r.openWrites[ip] = true
-	writeErr := r.Store.Commit(ctx, old, n, "")
-	outcome := incus.MutationOutcome(writeErr)
+	var writeErr error
+	outcome := incus.Unsent
+	if incus.EqualRules(old.Rules, n.Rules) {
+		writeErr = errStaleService
+	} else {
+		if whole {
+			n.Rules = incus.Rules{}
+		}
+		writeErr = r.Store.Commit(ctx, old, n, "")
+		outcome = incus.MutationOutcome(writeErr)
+	}
 	if outcome == incus.Indeterminate || e.Prior {
 		return errors.Join(writeErr, incus.ErrUncertain)
 	}
@@ -182,7 +234,7 @@ func (r *reconcileView) emergency(ctx context.Context, old, n incus.Snapshot, c 
 		p := r.pendingFor(s, ip)
 		p.EmergencyStop = &e
 		key = stopIdentity(p)
-		r.remember(key, terminalProof{outcome: outcome, owner: old.Owner})
+		r.remember(key, terminalProof{outcome: outcome, owner: old.Owner, casVersion: version})
 	}
 	if err != nil {
 		r.pendingStops[res] = pendingStop{stop: e, outcome: outcome}

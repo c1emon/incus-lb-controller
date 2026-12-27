@@ -107,6 +107,21 @@ go test -race -count=3 ./internal/controller -run 'Test(StopAppend|StopRetryFoll
 
 保留候选监听要求能核实实际使用者和当前授权。未完成交接且 Claim 清单不可读时仍会暂停无法核实的候选。旧主彻底失去持久化机会时，内存中的未决证据不能跨进程恢复。上述模拟不覆盖真实 Incus 或 M3 联验。
 
+### 首次确认、补发与迟到检查点回归
+
+在 `b1be24e` 上用临时 Go overlay 复现了 13 个失败用例。以下仓内测试合并了触发条件相同的用例，另加了紧急检查点期间撤回端口变更、补发前规则丢失和不同代次事件的对照。使用本地替身执行，未模拟真实流量。
+
+| 测试文件 | 断言 |
+| --- | --- |
+| [publication_boundary_test.go](../internal/controller/publication_boundary_test.go) | 最后一次清单已观察到端口变化或删除时不首次确认。补发 Current 的发布记录或 ingress 前检查归属、规则和同址争议。旧调谐不得因版本变化关闭已晋升的监听。 |
+| [stop_revalidation_test.go](../internal/controller/stop_revalidation_test.go) | 在普通发送授权或紧急检查点期间恢复原端口时不误停。撤销目标从 TCP 换到 UDP 时保留 TCP，去掉已转给其他 Service 的 UDP NodePort。 |
+| [late_checkpoint_test.go](../internal/controller/late_checkpoint_test.go) | Dispatching 或紧急停转记录在清单读取后才落地，原任期仍能用匹配的未发送或终结证明恢复。 |
+| [claim_history_test.go](../internal/controller/claim_history_test.go) | 缺标后不能凭剩余 UDP 证明整址连续。新请求只可核销已失效旧轮的匹配事件，不能清除当前或未知代次事件。公开失效回执与内部历史矛盾时，同轮不得恢复成功。 |
+
+```sh
+go test -race -count=3 ./internal/controller -run '^Test(WholeAddressMissingMark|RenewalClearsPrevious|InvalidatedReceiptConflicts|FirstEligibilityAtReceipt|RestoreCurrentDuringStop|MetadataChangePreserves|StaleWorkerPreserves|DoNotRestoreCurrent|LateCheckpointKeeps|AbortStaleStop|SwappedRevocation)'
+```
+
 ## External NAT 仓库接入要求
 
 - External NAT 按[创建示例](vip-reservation.md)只在新建时提供 unstarted 注解，更新禁止补发。逐轮生成新请求 ID。切换和回退均先完成[在用版本清理](claims.md#旧测试协议切换与回退)。

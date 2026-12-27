@@ -50,8 +50,25 @@ func (r *reconcileView) report(ctx context.Context, c *claim, st receipt, result
 
 func (r *reconcileView) writeReceipt(ctx context.Context, c *claim, st receipt, result, reason, msg string) error {
 	if result == lbapi.ResultReserved {
-		if _, err := r.progressInventory(ctx, address(c.Spec.VIP)); err != nil {
+		ip := address(c.Spec.VIP)
+		_, services, err := r.progressView(ctx, ip)
+		if err != nil {
 			return r.unknown(ctx, c, err)
+		}
+		if needsQualification(c, ip, c.Generation) {
+			// A pending operation is not the only negative evidence in the
+			// last inventory. Recheck the actual mark and allocation as well.
+			snap, err := r.safeSnapshot(ctx, ip)
+			if err != nil {
+				return r.claimFailure(ctx, c, err)
+			}
+			i := snap.Index(string(c.UID))
+			if !snap.Exists || !snap.RulesKnown || i < 0 || snap.Claims[i].Generation != c.Generation || snap.Claims[i].InvalidationPending != "" {
+				return r.claimFailure(ctx, c, errors.New("protection changed before confirmation"))
+			}
+			if _, err := r.qualifyReserve(ctx, c, snap, services, false); err != nil {
+				return r.claimFailure(ctx, c, err)
+			}
 		}
 	}
 	st.ObservedGeneration = c.Generation

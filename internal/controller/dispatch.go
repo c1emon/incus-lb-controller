@@ -207,7 +207,7 @@ func (r *reconcileView) authorizeMark(ctx context.Context, f protection.Facts, s
 		cleanup := releaseStarted(c) || c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete && (c.DeletionTimestamp != nil || address(c.Spec.VIP) != ip)
 		f.TargetMark = protection.Seen(validOld && actor && resolved == uid && cleanup)
 	case protection.ClearEvent:
-		acknowledged := c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete || c.Spec.Intent == lbapi.IntentReserve && requestFacts(c).History == protection.Invalidated && a.Generation == protectionGeneration(c)
+		acknowledged := c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete || acknowledgedEvent(c, a.Generation)
 		f.TargetMark = protection.Seen(validOld && actor && resolved == uid && acknowledged)
 	case protection.AddMark, protection.ChangeMark:
 		if !validOld || b.Generation <= a.Generation || !r.validProtection(c, ip, b.Generation) || c.Spec.Intent == lbapi.IntentRelease || a.InvalidationPending != "" {

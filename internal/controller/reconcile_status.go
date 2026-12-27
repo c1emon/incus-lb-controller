@@ -127,7 +127,8 @@ func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result,
 			// Only a verified candidate proves the Claim that authorized
 			// this publication. Restoring Current cannot infer its original
 			// source from an annotation that may have changed since.
-			_, candidate := p.candidateRules[f]
+			_, verified := p.publicationRules[ip]
+			candidate := verified && p.b != nil && p.b.Families[f] != nil && p.b.Families[f].Candidate == ip
 			if c := p.claims[s.Annotations[claimKey(f)]]; candidate && c != nil && p.request[f] == ip {
 				source.uid = string(c.UID)
 				source.generation = c.Generation
@@ -138,7 +139,13 @@ func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result,
 	writePublications(s, order, records, sources, ok)
 	statusChanged := !apiequality.Semantic.DeepEqual(before, &s.Status)
 	if statusChanged {
-		if e := p.verifyCandidates(ctx, s, records); e != nil {
+		// Re-advertising Current is a positive publication even when the
+		// durable condition survived and only ingress is missing.
+		restoring := map[corev1.IPFamily]bool{}
+		for f, ip := range p.published {
+			restoring[f] = ip.IsValid() && (old[f] != ip || !hasIngress(&corev1.Service{Status: *before}, ip))
+		}
+		if e := p.verifyPublications(ctx, records, restoring); e != nil {
 			return ctrl.Result{}, errors.Join(workErr, e)
 		}
 		// ResourceVersion covers the direct Service read, including its request,
@@ -146,7 +153,7 @@ func (p *reconcilePass) finish(ctx context.Context, workErr error) (ctrl.Result,
 		if err := p.Client.Status().Update(ctx, s); err != nil {
 			return ctrl.Result{}, errors.Join(workErr, err)
 		}
-		if e := p.verifyCandidates(ctx, s, records); e != nil {
+		if e := p.verifyPublications(ctx, records, restoring); e != nil {
 			return ctrl.Result{}, errors.Join(workErr, e)
 		}
 		if p.b != nil {

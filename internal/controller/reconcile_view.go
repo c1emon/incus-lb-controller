@@ -20,6 +20,7 @@ type reconcileView struct {
 	disputed       map[netip.Addr]operationRisk // supplementary evidence only grows
 	openWrites     map[netip.Addr]bool          // this executor's unsettled attempts
 	operations     operationSet
+	versions       map[string]string // checkpoint holder UID -> inventoried version while a CAS may be late
 	inventoryErr   error
 	observationErr error
 }

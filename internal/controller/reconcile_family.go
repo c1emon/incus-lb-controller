@@ -221,10 +221,6 @@ func (p *reconcilePass) reconcileFamilies(ctx context.Context, publishedOnly boo
 			if err := p.ensure(ctx, f, fb.Candidate, rules, true); err != nil {
 				result = errors.Join(result, err)
 			} else if fb.canPublishCandidate(len(rules.Ports) > 0) {
-				if p.candidateRules == nil {
-					p.candidateRules = make(map[corev1.IPFamily]incus.Rules)
-				}
-				p.candidateRules[f] = rules
 				p.published[f] = fb.Candidate
 				p.tracked[fb.Candidate] = true
 				fb.PreexistingIngress = false
@@ -253,6 +249,10 @@ func (p *reconcilePass) ensure(ctx context.Context, f corev1.IPFamily, addr neti
 		}
 		return p.failure(f, addr, err)
 	}
+	if p.publicationRules == nil {
+		p.publicationRules = make(map[netip.Addr]incus.Rules)
+	}
+	p.publicationRules[addr] = rules
 	p.metrics.observedOwned(p.store.reservation(addr))
 	if len(rules.Ports) == 0 {
 		p.warn(p.s, "NoEligibleBackends", fmt.Sprintf("%s VIP %s has no eligible backends", f, addr))

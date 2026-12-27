@@ -8,25 +8,31 @@ import (
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	"github.com/c1emon/incus-lb-controller/internal/protection"
+	core "k8s.io/api/core/v1"
 )
 
 // Only a complete, current inventory can authorize a positive checkpoint.
 // In particular, an Incus response does not prove that another subject
 // has not acquired a dispute since dispatch.
 func (r *reconcileView) progressInventory(ctx context.Context, addresses ...netip.Addr) (claimSet, error) {
+	cs, _, err := r.progressView(ctx, addresses...)
+	return cs, err
+}
+
+func (r *reconcileView) progressView(ctx context.Context, addresses ...netip.Addr) (claimSet, []core.Service, error) {
 	if r.incompleteView || r.inventoryErr != nil {
-		return nil, incus.ErrUncertain
+		return nil, nil, incus.ErrUncertain
 	}
-	cs, _, _, err := r.currentInventory(ctx, terminalKey{})
+	cs, services, _, err := r.currentInventory(ctx, terminalKey{})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, ip := range addresses {
 		if r.unresolved(ip) {
-			return nil, fmt.Errorf("%w: pending operation on %s", incus.ErrUncertain, ip)
+			return nil, nil, fmt.Errorf("%w: pending operation on %s", incus.ErrUncertain, ip)
 		}
 	}
-	return cs, nil
+	return cs, services, nil
 }
 
 // authorizeFinish is the last gate before acknowledging release or dropping a

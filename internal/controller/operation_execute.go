@@ -183,7 +183,7 @@ func stableClaims(before, after claimSet, subject operationSubject, ip netip.Add
 // This executor has not called Incus. Never cancel a different attempt.
 func (r *reconcileView) cancelUnsent(ctx context.Context, s operationSubject, ip netip.Addr, id string) {
 	key := terminalIdentity(s.records()[ip.String()])
-	r.remember(key, terminalProof{outcome: incus.Unsent})
+	r.remember(key, terminalProof{outcome: incus.Unsent, casVersion: s.object().GetResourceVersion()})
 	live, err := s.reload(ctx, r)
 	if err != nil {
 		return

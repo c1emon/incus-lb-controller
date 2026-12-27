@@ -19,7 +19,7 @@ func (r *reconcileView) applyService(ctx context.Context, s *corev1.Service, ip 
 		return incus.ErrUncertain
 	}
 	snap, e := r.serviceSource(ctx, s, ip)
-	if errors.Is(e, errSourceRead) {
+	if errors.Is(e, errSourceRead) || errors.Is(e, errStaleService) {
 		return e
 	}
 	if e != nil {
@@ -141,7 +141,7 @@ func (r *reconcileView) reduceFor(ctx context.Context, snap incus.Snapshot, s *c
 	n := snap.Clone()
 	n.Rules = keep
 	// Attribute events to the unsafe subset before expanding a physical stop.
-	confirmed := r.recordStop(ctx, snap, &n)
+	confirmed := r.recordStop(ctx, snap, &n, terminalKey{})
 	risk := r.dispute(snap.VIP)
 	facts := protection.Facts{
 		Owner: protection.Present, Rules: protection.Present, Impact: protection.Revoked,
@@ -157,8 +157,13 @@ func (r *reconcileView) reduceFor(ctx context.Context, snap incus.Snapshot, s *c
 	c = r.stopClaim(snap, c)
 	sent, err := r.execute(ctx, newMutation(snap, n), c)
 	if err != nil && !sent {
+		// Refresh attribution against the intended subset, even if the
+		// original operation had to expand to a whole-address stop.
+		n.Rules = keep
 		n.Claims = n.Claims[:len(snap.Claims)]
-		err = r.emergency(ctx, snap, n, c)
+		plan := stopPlan{next: n, prune: s != nil, confirmed: confirmed}
+		err = r.executeEmergency(ctx, snap, &plan, c)
+		n, confirmed = plan.next, plan.confirmed
 	}
 	if err == nil && r.notify != nil && slices.ContainsFunc(n.Claims, func(m incus.Mark) bool {
 		return m.InvalidationPending != ""

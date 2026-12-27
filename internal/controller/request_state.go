@@ -24,6 +24,13 @@ func requestFacts(c *claim) protection.RequestFacts {
 			f.Reserve = protection.Request{UID: p.ClaimUID, ID: p.RequestID, Generation: p.Generation}
 			f.History = protection.History(p.History)
 			f.Effective = p.Effective
+			// A matching negative receipt can disprove a history, never
+			// establish one. Do not revive this instance on the next retry.
+			if c.Status.Result == lbapi.ResultInvalidated && c.Status.RequestID == p.RequestID &&
+				(c.Status.ObservedGeneration == p.Generation || f.Deleting && c.Status.ObservedGeneration == p.Generation+1) &&
+				f.History != protection.Invalidated {
+				f.History = protection.Unknown
+			}
 		}
 	}
 	if release := c.Status.Release; release != nil {
@@ -58,6 +65,21 @@ func historyReason(c *claim) string {
 func renewingRequest(c *claim) bool {
 	f := requestFacts(c)
 	return !f.Releasing && f.History == protection.Invalidated && f.Derive().History == protection.First
+}
+
+// Previous is installed only after the old invalidation was acknowledged.
+// A late event for that mark cannot be charged to the new unconfirmed ID.
+func acknowledgedEvent(c *claim, generation int64) bool {
+	if c.Spec.Intent != lbapi.IntentReserve || generation <= 0 {
+		return false
+	}
+	f := requestFacts(c)
+	state := f.Derive()
+	if f.History == protection.Invalidated && state.History != protection.Unknown {
+		return generation == f.Reserve.Generation
+	}
+	return state.History == protection.First && f.Reserve.Matches(f.Observed, f.Deleting) &&
+		generation == f.Previous.Generation
 }
 
 func protectionGeneration(c *claim) int64 {
