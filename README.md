@@ -39,7 +39,7 @@ These instructions target `v0.4.0`. If you run `v0.3.0`, use the [Service exampl
 ### 1. Prepare the environment
 
 > [!WARNING]
-> **BREAKING CHANGE — Do not replace the v0.3.0 image in place.** The Service class, annotations, finalizers and Incus ownership markers are incompatible. Plan for downtime. Follow the [migration steps](docs/operations.md#升级前检查) before stopping the old controller. Never run both protocols together.
+> **BREAKING CHANGE — Do not upgrade in place.** The Service class, annotations, finalizers and Incus ownership markers are incompatible. Plan for downtime. Follow the [v0.4.0 migration guide](docs/migration-v0.4.0.md) before stopping the old controller. Never run both protocols together.
 
 Use a Kubernetes API server with CRD IP validation in CEL and stable ValidatingAdmissionPolicy support. The local test baseline is Kubernetes 1.37. For a new installation, use `ghcr.io/c1emon/incus-lb-controller:v0.4.0` with the [matching manifests](https://github.com/c1emon/incus-lb-controller/tree/v0.4.0/config). Test in an isolated environment first.
 
