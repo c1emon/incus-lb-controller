@@ -179,7 +179,12 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 		n.Exists = true
 		generation := protectionGeneration(c)
 		if restoreHold {
-			generation = c.Generation - 1
+			if !renewing {
+				generation = previousGeneration(st.Protection)
+				if generation == 0 {
+					return true, incus.ErrConflict
+				}
+			}
 		}
 		mark := incus.Mark{UID: uid, Generation: generation}
 		if !knownInvalid && !restoreHold && s.Exists && !hasEndpoint(c, s.Rules) {
@@ -226,6 +231,20 @@ func (r *reconcileView) beforeRepair(ctx context.Context, c *claim, ip netip.Add
 		}
 	}
 	return failures
+}
+
+func (r *reconcileView) verifyNewMark(ctx context.Context, c *claim) error {
+	if c == nil {
+		return incus.ErrConflict
+	}
+	if c.Spec.ReleasePolicy != lbapi.ReleasePolicyExplicit {
+		return nil
+	}
+	locations, err := r.locations(ctx, c)
+	if err != nil || len(locations) != 0 {
+		return errors.Join(err, incus.ErrConflict)
+	}
+	return nil
 }
 
 func (r *reconcileView) locations(ctx context.Context, c *claim) (map[netip.Addr]int64, error) {

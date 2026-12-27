@@ -96,7 +96,7 @@ func (r *Reconciler) validProtection(c *claim, ip netip.Addr, generation int64) 
 		return false
 	}
 	p := c.Status.Protection
-	return p.RequestID != "" && generation == p.Generation || p.Previous != nil && p.Previous.UID == string(c.UID) && p.Previous.Generation+1 == p.Generation && p.Previous.Generation == generation && p.Previous.RequestID != "" && p.Previous.RequestID != p.RequestID
+	return p.RequestID != "" && generation == p.Generation || generation > 0 && previousGeneration(p) == generation
 }
 
 func (r *reconcileView) verifiedSuccessor(s incus.Snapshot, c *claim, ip netip.Addr) bool {

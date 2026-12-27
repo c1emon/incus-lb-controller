@@ -52,7 +52,7 @@ func planOperation(s operationSubject, a, b incus.Snapshot) lbapi.Operation {
 	return op
 }
 
-func (r *reconcileView) checkDispatch(ctx context.Context, s operationSubject, old incus.Snapshot, id string, firstClaim bool) error {
+func (r *reconcileView) checkDispatch(ctx context.Context, s operationSubject, old, next incus.Snapshot, id string, qualify bool) error {
 	ip := old.VIP
 	if err := ctx.Err(); err != nil {
 		return err
@@ -85,19 +85,25 @@ func (r *reconcileView) checkDispatch(ctx context.Context, s operationSubject, o
 	if p.EmergencyStop != nil || p.Operation == nil || p.Operation.ID != id || p.Operation.Phase != "Dispatching" || current.object.GetUID() != s.object().GetUID() || current.object.GetResourceVersion() != s.object().GetResourceVersion() {
 		return incus.ErrConflict
 	}
-	if firstClaim || s.service != nil && old.Owner.UID == "" && p.Operation.TargetOwner != "" {
+	if qualify && s.claim == nil {
+		return incus.ErrConflict
+	}
+	if qualify && old.Index(string(s.claim.UID)) < 0 || s.service != nil && old.Owner.UID == "" && p.Operation.TargetOwner != "" {
 		if err := r.checkApplicants(ctx, old, cs, s.service, s.claim, services); err != nil {
 			return err
 		}
 	}
-	if c := s.claim; c != nil && c.Spec.Intent == lbapi.IntentReserve && old.Index(string(c.UID)) < 0 {
-		locations, err := r.locations(ctx, c)
-		if err != nil || len(locations) > 0 {
-			return errors.Join(err, incus.ErrConflict)
+	// Membership changes require the same proof regardless of who owns the checkpoint.
+	for _, mark := range next.Claims {
+		if old.Index(mark.UID) >= 0 {
+			continue
+		}
+		if err := r.verifyNewMark(ctx, cs.uid(mark.UID)); err != nil {
+			return err
 		}
 	}
-	if c := s.claim; firstClaim && c.Spec.RequireAllocated {
-		if err := r.allocated(ctx, c, old); err != nil {
+	if qualify {
+		if err := r.qualifyReserve(ctx, s.claim, old, services, false); err != nil {
 			return err
 		}
 	}
@@ -109,10 +115,10 @@ func (r *reconcileView) commit(ctx context.Context, old, next incus.Snapshot, ui
 }
 
 type writeOptions struct {
-	resolved   string
-	claim      *claim
-	firstClaim bool
-	sent       *bool
+	resolved string
+	claim    *claim
+	qualify  bool
+	sent     *bool
 }
 
 func (r *reconcileView) execute(ctx context.Context, old, next incus.Snapshot, opts writeOptions) error {
@@ -150,7 +156,7 @@ func (r *reconcileView) execute(ctx context.Context, old, next incus.Snapshot, o
 		r.cancelUnsent(ctx, prepared, ip, op.ID)
 		return err
 	}
-	err = r.checkDispatch(ctx, sending, old, op.ID, opts.firstClaim)
+	err = r.checkDispatch(ctx, sending, old, next, op.ID, opts.qualify)
 	outcome := incus.Unsent
 	if err == nil {
 		if sent != nil {

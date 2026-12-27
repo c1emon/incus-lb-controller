@@ -67,6 +67,18 @@ func releaseComplete(c *claim) bool {
 	return c.Spec.Intent == lbapi.IntentRelease && requestFacts(c).Derive().Release == protection.Complete && len(c.Status.PendingOperations) == 0
 }
 
+// Deletion may advance metadata.generation without starting another round.
+func previousGeneration(p *lbapi.Protection) int64 {
+	if p == nil || p.Previous == nil {
+		return 0
+	}
+	m := p.Previous
+	if m.UID != p.ClaimUID || m.Generation < 1 || m.Generation+1 != p.Generation || m.RequestID == "" || m.RequestID == p.RequestID {
+		return 0
+	}
+	return m.Generation
+}
+
 func validOriginal(p *lbapi.Protection, original *lbapi.Marker) bool {
 	if p == nil {
 		return false

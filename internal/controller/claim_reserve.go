@@ -64,6 +64,11 @@ func (r *reconcileView) allocated(ctx context.Context, c *claim, snap incus.Snap
 }
 
 func (r *reconcileView) verifyFirst(ctx context.Context, c *claim, snap incus.Snapshot) error {
+	return r.qualifyReserve(ctx, c, snap, nil, true)
+}
+
+// Once Dispatching is recorded, reject a stale plan without starting a nested stop.
+func (r *reconcileView) qualifyReserve(ctx context.Context, c *claim, snap incus.Snapshot, services []corev1.Service, allowStop bool) error {
 	if c.Spec.RequireAllocated {
 		if err := r.allocated(ctx, c, snap); err != nil {
 			return err
@@ -77,11 +82,17 @@ func (r *reconcileView) verifyFirst(ctx context.Context, c *claim, snap incus.Sn
 		return errors.New("cannot verify allocation rules")
 	}
 	if len(snap.Rules.Ports) != 0 {
-		services, err := r.services(ctx)
-		if err != nil {
-			return err
+		if allowStop {
+			var err error
+			services, err = r.services(ctx)
+			if err != nil {
+				return err
+			}
 		}
 		if forwardingIssue(c, snap, services) != "" {
+			if !allowStop {
+				return incus.ErrConflict
+			}
 			return errors.Join(errors.New("unexpected allocation backend"), r.stopAffected(ctx, c, snap, services))
 		}
 	}
@@ -219,7 +230,7 @@ func (r *reconcileView) reserve(ctx context.Context, c *claim) error {
 		} else {
 			n.Claims[i] = mark
 		}
-		if e = r.execute(ctx, snap, n, writeOptions{claim: c, firstClaim: firstClaim}); e != nil {
+		if e = r.execute(ctx, snap, n, writeOptions{claim: c, qualify: !established}); e != nil {
 			return r.claimFailure(ctx, c, e)
 		}
 	}
