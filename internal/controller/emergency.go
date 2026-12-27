@@ -7,7 +7,9 @@ import (
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	ctrl "sigs.k8s.io/controller-runtime"
 )
@@ -52,9 +54,10 @@ func (r *reconcileView) saveStop(ctx context.Context, s operationSubject, ip net
 }
 
 type stopSubject struct {
-	VIP      netip.Addr
-	Owner    incus.ServiceOwner
-	ClaimUID string
+	VIP       netip.Addr
+	Owner     incus.ServiceOwner
+	ClaimUID  types.UID
+	ClaimName string
 }
 
 type pendingStop struct {
@@ -62,18 +65,38 @@ type pendingStop struct {
 	outcome incus.Outcome
 }
 
+// Appending negative evidence needs only the original protected object.
+// A conflict may rebase an append, never an acknowledgement or a send right.
+func (r *reconcileView) checkpointStop(ctx context.Context, res stopSubject, e lbapi.EmergencyStop) (operationSubject, string, error) {
+	for attempt := 0; ; attempt++ {
+		var s operationSubject
+		var err error
+		if res.ClaimUID != "" || res.ClaimName != "" {
+			ref := &claim{ObjectMeta: metav1.ObjectMeta{Name: res.ClaimName, UID: res.ClaimUID}}
+			s, err = (operationSubject{claim: ref}).reload(ctx, r)
+			if err == nil {
+				s, err = r.claimSubject(s.claim, res.VIP)
+			}
+		} else {
+			s, err = r.subject(ctx, nil, res.Owner, res.VIP)
+		}
+		if err != nil {
+			return s, "", err
+		}
+		if p, ok := s.records()[res.VIP.String()]; ok {
+			r.disputed[res.VIP] = max(r.disputed[res.VIP], pendingRisk(p))
+		}
+		saved, err := r.saveStop(ctx, s, res.VIP, e, false)
+		if !apierrors.IsConflict(err) || attempt >= 2 {
+			return saved, s.object().GetResourceVersion(), err
+		}
+	}
+}
+
 func (r *reconcileView) flushStops(ctx context.Context) bool {
 	changed := false
 	for res, pending := range r.pendingStops {
-		c := r.claims.uid(res.ClaimUID)
-		if res.ClaimUID != "" && c == nil {
-			continue
-		}
-		s, err := r.subject(ctx, c, res.Owner, res.VIP)
-		if err != nil {
-			continue
-		}
-		if saved, e := r.saveStop(ctx, s, res.VIP, pending.stop, false); e == nil {
+		if saved, _, e := r.checkpointStop(ctx, res, pending.stop); e == nil {
 			p := saved.records()[res.VIP.String()]
 			if pending.outcome != "" && !p.EmergencyStop.Prior {
 				r.remember(stopIdentity(p), terminalProof{outcome: pending.outcome, owner: res.Owner})
@@ -106,30 +129,17 @@ func (r *reconcileView) emergency(ctx context.Context, old, n incus.Snapshot, c 
 	}
 	res := stopSubject{VIP: ip, Owner: old.Owner}
 	if c != nil {
-		res.ClaimUID = string(c.UID)
+		res.ClaimName, res.ClaimUID = c.Name, c.UID
 	}
 	e := appendStop(nil)
 	if prior, ok := r.pendingStops[res]; ok {
 		e = appendStop(&prior.stop)
 	}
-	s, err := r.subject(ctx, c, old.Owner, ip)
-	// A failed dispatch can have advanced the Claim checkpoint. Refresh
-	// only the same UID, and only for recording a reduction.
-	if err != nil && c != nil {
-		if live, reloadErr := (operationSubject{claim: c}).reload(ctx, r); reloadErr == nil {
-			s, err = r.subject(ctx, live.claim, old.Owner, ip)
-		}
-	}
-	refreshClaim := err == nil && c != nil && c.ResourceVersion == s.claim.ResourceVersion
-	refresh := err == nil && c == nil && r.active != nil && r.active.UID == s.service.UID && r.active.ResourceVersion == s.service.ResourceVersion
-	if err == nil {
-		if p, ok := s.records()[ip.String()]; ok && pendingRisk(p) == mayAffectForwarding {
-			n.Rules = incus.Rules{}
-		}
-		if prior := s.records()[ip.String()].EmergencyStop; prior != nil {
-			e = appendStop(prior)
-		}
-		s, err = r.saveStop(ctx, s, ip, e, false)
+	s, version, err := r.checkpointStop(ctx, res, e)
+	refreshClaim := err == nil && c != nil && c.ResourceVersion == version
+	refresh := err == nil && c == nil && r.active != nil && r.active.UID == s.service.UID && r.active.ResourceVersion == version
+	if r.dispute(ip) == mayAffectForwarding {
+		n.Rules = incus.Rules{}
 	}
 	if err != nil {
 		ctrl.LoggerFrom(ctx).Error(err, "cannot persist emergency stop", "vip", ip.String(), "subject", old.Owner.UID, "batch", e.Batch)
@@ -138,6 +148,7 @@ func (r *reconcileView) emergency(ctx context.Context, old, n incus.Snapshot, c 
 		}
 		r.pendingStops[res] = pendingStop{stop: e}
 	} else {
+		e = *s.records()[ip.String()].EmergencyStop
 		delete(r.pendingStops, res)
 	}
 	blocked := r.unresolved(ip)

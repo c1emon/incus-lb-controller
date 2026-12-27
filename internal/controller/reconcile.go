@@ -59,10 +59,12 @@ func (controller *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if r.inventoryErr != nil {
 		ctrl.LoggerFrom(ctx).Error(r.inventoryErr, "cannot localize Service operations")
 	}
-	viewErr = errors.Join(viewErr, admissionErr)
-	if viewErr == nil && r.inventoryErr == nil && (r.flushStops(ctx) || r.resume(ctx)) {
+	// Do not let a LIST or admission failure prevent a point-checked append.
+	flushed := r.flushStops(ctx)
+	if viewErr == nil && admissionErr == nil && r.inventoryErr == nil && (flushed || r.resume(ctx)) {
 		r, viewErr = controller.view(ctx)
 	}
+	viewErr = errors.Join(viewErr, admissionErr)
 	claimCtx := ctx
 	var hint *claim
 	if viewErr != nil {

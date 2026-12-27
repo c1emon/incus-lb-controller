@@ -40,16 +40,10 @@ func (r *reconcileView) subject(ctx context.Context, c *claim, o incus.ServiceOw
 		return empty, incus.ErrConflict
 	}
 	if c != nil {
-		if c.UID == "" || !r.scope(c) || len(c.Finalizers) == 0 || !r.protectionAddress(c, ip) {
-			return empty, incus.ErrConflict
-		}
-		if _, ok := c.Annotations[lbapi.UnstartedAnnotation]; ok || c.Spec.ReleasePolicy == lbapi.ReleasePolicyExplicit && !r.identified(c) {
-			return empty, errors.New("unverified Claim progress")
-		}
 		if err := r.fresh(ctx, c); err != nil {
 			return empty, err
 		}
-		return operationSubject{claim: c.DeepCopy()}, nil
+		return r.claimSubject(c, ip)
 	}
 	if o.UID == "" || o.DeploymentUID != r.DeploymentUID || !r.WatchNamespaces.Contains(o.Namespace) {
 		return empty, errors.New("missing original Service identity")
@@ -66,6 +60,18 @@ func (r *reconcileView) subject(ctx context.Context, c *claim, o incus.ServiceOw
 		return empty, errors.Join(e, errors.New("original Service lacks protected Binding"))
 	}
 	return operationSubject{service: &svc, binding: b}, nil
+}
+
+func (r *reconcileView) claimSubject(c *claim, ip netip.Addr) (operationSubject, error) {
+	var empty operationSubject
+	if c.UID == "" || !r.allowedAddress(ip) || !r.scope(c) || len(c.Finalizers) == 0 || !r.protectionAddress(c, ip) {
+		return empty, incus.ErrConflict
+	}
+	if _, ok := c.Annotations[lbapi.UnstartedAnnotation]; ok || c.Spec.ReleasePolicy == lbapi.ReleasePolicyExplicit && !r.identified(c) {
+		return empty, errors.New("unverified Claim progress")
+	}
+
+	return operationSubject{claim: c.DeepCopy()}, nil
 }
 
 func (r *Reconciler) pendingFor(s operationSubject, ip netip.Addr) lbapi.Pending {
