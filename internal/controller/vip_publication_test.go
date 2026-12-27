@@ -206,7 +206,7 @@ type changedRules struct {
 func (m *changedRules) Commit(ctx context.Context, old, n incus.Snapshot, uid string) error {
 	if !m.injected && m.conflict && n.VIP == vipA {
 		m.injected = true
-		return incus.ErrConflict
+		return &incus.CommitError{Outcome: incus.Rejected, Err: incus.ErrConflict}
 	}
 	if err := m.testLBStore.Commit(ctx, old, n, uid); err != nil {
 		return err

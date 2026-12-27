@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"net/netip"
-	"strings"
 	"testing"
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
@@ -12,6 +11,7 @@ import (
 )
 
 type uncertainDelete struct {
+	afterSend func()
 	*testLBStore
 	ip   netip.Addr
 	sent bool
@@ -23,6 +23,9 @@ func (m *uncertainDelete) Commit(ctx context.Context, a, b incus.Snapshot, uid s
 	}
 	if a.VIP == m.ip && !b.Exists {
 		m.sent = true
+		if m.afterSend != nil {
+			m.afterSend()
+		}
 		return incus.ErrUncertain
 	}
 	return nil
@@ -51,7 +54,7 @@ func TestExitDisputeOutsideSlots(t *testing.T) {
 		if e != nil || b == nil {
 			t.Fatal(e)
 		}
-		if b.UnresolvedWrites[vipB] == "DELETE" {
+		if pendingMethod(b.PendingOperations, vipB) == "DELETE" {
 			break
 		}
 		if i == 3 {
@@ -69,7 +72,7 @@ func TestExitDisputeOutsideSlots(t *testing.T) {
 	if f.step() == nil {
 		t.Fatal("removed exit responsibility")
 	}
-	if b, e := f.r.loadBinding(f.get()); e != nil || b == nil || b.UnresolvedWrites[vipB] != "DELETE" {
+	if b, e := f.r.loadBinding(f.get()); e != nil || b == nil || pendingMethod(b.PendingOperations, vipB) != "DELETE" {
 		t.Fatal("lost cleanup evidence", e)
 	}
 }
@@ -101,18 +104,19 @@ func TestRetryDisputeReceiptBeforeFailover(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			f, m := claimFixture(t)
 			c := emptyProtection(t, f, lbapi.ReleasePolicyExplicit)
-			f.r.Store = &uncertainDelete{testLBStore: m, ip: vipA}
+			store := &uncertainDelete{testLBStore: m, ip: vipA}
+			f.r.Store = store
 			if mode == "first-write" {
-				f.r.Client = &failFirstStatus{Client: f.k}
+				store.afterSend = func() { f.r.Client = &failFirstStatus{Client: f.k} }
 			} else {
-				f.r.Client = cleanupStatusConflict{f.k}
+				store.afterSend = func() { f.r.Client = cleanupStatusConflict{f.k} }
 			}
 			c = attemptClaim(t, f, c)
 			f.r.Client = f.k
 			if mode == "whole-pass" {
 				c = attemptClaim(t, f, c)
 			}
-			if !strings.HasPrefix(c.Status.Message, unresolvedPrefix+vipA.String()+" DELETE") {
+			if pendingMethod(c.Status.PendingOperations, vipA) != "DELETE" {
 				t.Error("did not retry lost dispute receipt", c.Status)
 			}
 			f.restart()
@@ -143,7 +147,7 @@ func TestDisputeCheckpointAfterAPIRecovery(t *testing.T) {
 			c := emptyProtection(t, f, policy)
 			store := &uncertainDelete{testLBStore: m, ip: vipA}
 			f.r.Store = store
-			f.r.Client = cleanupStatusConflict{f.k}
+			store.afterSend = func() { f.r.Client = cleanupStatusConflict{f.k} }
 			c = attemptClaim(t, f, c)
 			if !store.sent {
 				t.Fatal("missing DELETE")
@@ -151,7 +155,7 @@ func TestDisputeCheckpointAfterAPIRecovery(t *testing.T) {
 			f.r.Client = f.k
 			f.r.Store = failedList{store}
 			c = attemptClaim(t, f, c)
-			if !strings.HasPrefix(c.Status.Message, unresolvedPrefix+vipA.String()+" DELETE") {
+			if pendingMethod(c.Status.PendingOperations, vipA) != "DELETE" {
 				t.Fatal("lost dispute on inventory failure", c.Status)
 			}
 			f.restart()
@@ -170,7 +174,7 @@ func TestServiceCheckpointAfterPatchFailure(t *testing.T) {
 	m.lbs[vipB] = old
 	store := &uncertainDelete{testLBStore: m, ip: vipB}
 	f.r.Store = store
-	f.r.Client = failingBindingPatch{f.k}
+	store.afterSend = func() { f.r.Client = failingBindingPatch{f.k} }
 	if e := f.k.Delete(f.ctx, f.get()); e != nil {
 		t.Fatal(e)
 	}
@@ -186,7 +190,7 @@ func TestServiceCheckpointAfterPatchFailure(t *testing.T) {
 	f.r.Client = f.k
 	_ = f.step()
 	b, e := f.r.loadBinding(f.get())
-	if e != nil || b == nil || b.UnresolvedWrites[vipB] != "DELETE" {
+	if e != nil || b == nil || pendingMethod(b.PendingOperations, vipB) != "DELETE" {
 		t.Fatal("failed to retry patch", e)
 	}
 	f.restart()
@@ -204,14 +208,15 @@ func TestNewDisputeCannotOverwriteOldAddress(t *testing.T) {
 	c.Spec.VIP = vipB.String()
 	c.Finalizers = []string{f.r.marker()}
 	c.Generation = 2
-	const original = "UnresolvedIncusWrite 192.0.2.40 POST"
-	c.Status = receipt{Result: "Unknown", Reason: "WriteUnresolved", Message: original, ObservedGeneration: 1}
+	p := f.r.pendingFor(operationSubject{claim: c}, vipA)
+	p.Operation = &lbapi.Operation{ID: "first", Phase: "Dispatching", Method: "POST"}
+	c.Status = receipt{Result: "Unknown", Reason: "WriteUnresolved", PendingOperations: map[string]lbapi.Pending{p.VIP: p}, ObservedGeneration: 1}
 	if e := f.k.Create(f.ctx, c); e != nil {
 		t.Fatal(e)
 	}
 	f.r.Store = &uncertainDelete{testLBStore: m, ip: vipB, sent: true}
 	c = attemptClaim(t, f, c)
-	if c.Status.Message != original {
+	if pendingMethod(c.Status.PendingOperations, vipA) != "POST" {
 		t.Fatal("destroyed older evidence", c.Status)
 	}
 	f.r.Store = m
@@ -223,6 +228,7 @@ func TestNewDisputeCannotOverwriteOldAddress(t *testing.T) {
 }
 
 type lostCreation struct {
+	afterSend func()
 	*testLBStore
 	pending incus.Snapshot
 	sent    bool
@@ -231,6 +237,9 @@ type lostCreation struct {
 func (m *lostCreation) Commit(ctx context.Context, old, next incus.Snapshot, uid string) error {
 	if !old.Exists && old.VIP == vipA {
 		m.sent = true
+		if m.afterSend != nil {
+			m.afterSend()
+		}
 		m.pending = next.Clone()
 		return incus.ErrUncertain
 	}
@@ -256,12 +265,12 @@ func TestClaimCheckpointSurvivesAddressChange(t *testing.T) {
 	if e := f.k.Create(f.ctx, c); e != nil {
 		t.Fatal(e)
 	}
-	f.r.Client = cleanupStatusConflict{f.k}
 	store := &lostCreation{testLBStore: m}
+	store.afterSend = func() { f.r.Client = cleanupStatusConflict{f.k} }
 	f.r.Store = store
 	c = attemptClaim(t, f, c)
-	if !store.sent || c.Status.Result != "" {
-		t.Fatal("expected unrecorded POST")
+	if !store.sent || pendingMethod(c.Status.PendingOperations, vipA) != "POST" {
+		t.Fatal("expected recorded POST")
 	}
 	c.Spec.VIP = vipB.String()
 	c.Generation++
@@ -270,7 +279,7 @@ func TestClaimCheckpointSurvivesAddressChange(t *testing.T) {
 	}
 	f.r.Client = f.k
 	c = attemptClaim(t, f, c)
-	if c.Status.Message != unresolvedPrefix+vipA.String()+" POST" {
+	if pendingMethod(c.Status.PendingOperations, vipA) != "POST" {
 		t.Fatal("lost original evidence", c.Status)
 	}
 	f.restart()
@@ -293,7 +302,7 @@ func TestExtraClaimDeleteRetriesCheckpoint(t *testing.T) {
 	_ = attemptClaim(t, f, c)
 	f.r.Client = f.k
 	c = attemptClaim(t, f, c)
-	if c.Status.Message != unresolvedPrefix+vipB.String()+" DELETE" || len(c.Finalizers) != 1 {
+	if pendingMethod(c.Status.PendingOperations, vipB) != "DELETE" || len(c.Finalizers) != 1 {
 		t.Fatal("forgot extra VIP", c.Status)
 	}
 	f.restart()
@@ -322,7 +331,7 @@ func TestRenewalRestoreDisputeSurvivesFailover(t *testing.T) {
 		store := &lostCreation{testLBStore: m}
 		f.r.Store = store
 		if statusUnavailable {
-			f.r.Client = cleanupStatusConflict{f.k}
+			store.afterSend = func() { f.r.Client = cleanupStatusConflict{f.k} }
 		}
 		c = attemptClaim(t, f, c)
 		if !store.sent {
@@ -332,7 +341,7 @@ func TestRenewalRestoreDisputeSurvivesFailover(t *testing.T) {
 			f.r.Client = f.k
 			c = attemptClaim(t, f, c)
 		}
-		if c.Status.Message != unresolvedPrefix+vipA.String()+" POST" || c.Status.Result != "Invalidated" || c.Status.RequestID != "one" {
+		if pendingMethod(c.Status.PendingOperations, vipA) != "POST" || c.Status.Result != "Invalidated" || c.Status.RequestID != "one" {
 			t.Fatal("lost renewal dispute or previous invalidation", c.Status)
 		}
 		f.restart()
@@ -346,7 +355,7 @@ func TestRenewalRestoreDisputeSurvivesFailover(t *testing.T) {
 			c = attemptClaim(t, f, c)
 		}
 		if !sameRound(c) || c.Status.Result != "Unknown" || c.Status.Reason != "ReleaseUnverified" ||
-			c.Status.Message != unresolvedPrefix+vipA.String()+" POST" {
+			pendingMethod(c.Status.PendingOperations, vipA) != "POST" {
 			t.Fatal("unverified release", c.Status)
 		}
 	}

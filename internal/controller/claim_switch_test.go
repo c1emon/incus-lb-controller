@@ -159,7 +159,7 @@ func TestMoveAfterInterruptedAuthorizationUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.after = func() {
-		next := c.DeepCopy()
+		next := runClaim(t, f, c, 0)
 		next.Generation++
 		next.Spec.VIP = vipB.String()
 		if err := f.k.Update(f.ctx, next); err != nil {

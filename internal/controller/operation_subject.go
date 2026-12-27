@@ -1,0 +1,122 @@
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"strings"
+
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
+	"github.com/c1emon/incus-lb-controller/internal/incus"
+	core "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// Exactly one object holds the record. Never fall back to another UID.
+type operationSubject struct {
+	claim   *claim
+	service *core.Service
+	binding *binding
+}
+
+func (s operationSubject) object() client.Object {
+	if s.claim != nil {
+		return s.claim
+	}
+	return s.service
+}
+func (s operationSubject) records() map[string]lbapi.Pending {
+	if s.claim != nil {
+		return s.claim.Status.PendingOperations
+	}
+	return s.binding.PendingOperations
+}
+
+func (r *reconcileView) subject(ctx context.Context, c *claim, o incus.ServiceOwner, ip netip.Addr) (operationSubject, error) {
+	var empty operationSubject
+	if !r.allowedAddress(ip) {
+		return empty, incus.ErrConflict
+	}
+	if c != nil {
+		if c.UID == "" || !r.scope(c) || len(c.Finalizers) == 0 || !r.protectionAddress(c, ip) {
+			return empty, incus.ErrConflict
+		}
+		if _, ok := c.Annotations[lbapi.UnstartedAnnotation]; ok || c.Spec.ReleasePolicy == lbapi.ReleasePolicyExplicit && !r.identified(c) {
+			return empty, errors.New("unverified Claim progress")
+		}
+		if err := r.fresh(ctx, c); err != nil {
+			return empty, err
+		}
+		return operationSubject{claim: c.DeepCopy()}, nil
+	}
+	if o.UID == "" || o.DeploymentUID != r.DeploymentUID || !r.WatchNamespaces.Contains(o.Namespace) {
+		return empty, errors.New("missing original Service identity")
+	}
+	var svc core.Service
+	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: o.Namespace, Name: o.Name}, &svc); err != nil {
+		return empty, err
+	}
+	if r.serviceOwner(&svc) != o {
+		return empty, incus.ErrConflict
+	}
+	b, e := r.loadBinding(&svc)
+	if e != nil || b == nil {
+		return empty, errors.Join(e, errors.New("original Service lacks protected Binding"))
+	}
+	return operationSubject{service: &svc, binding: b}, nil
+}
+
+func (r *Reconciler) pendingFor(s operationSubject, ip netip.Addr) lbapi.Pending {
+	kind := "Service"
+	if s.claim != nil {
+		kind = "Claim"
+	}
+	return lbapi.Pending{Subject: kind, UID: string(s.object().GetUID()), DeploymentUID: r.DeploymentUID, Endpoint: strings.TrimSuffix(r.Endpoint, "/"), Project: r.Project, Network: r.Network, VIP: ip.String(), Family: string(addressFamily(ip))}
+}
+
+type heldOperation struct {
+	object client.Object
+	record lbapi.Pending
+}
+type operationSet map[netip.Addr][]heldOperation
+
+// Preserve conflicts as negative evidence even if finalizers or slots were
+// lost. An unknown address cannot safely be localized to one family.
+func (r *Reconciler) inventory(cs claimSet, services []core.Service) (operationSet, error) {
+	result := operationSet{}
+	collect := func(obj client.Object, entries map[string]lbapi.Pending) error {
+		for raw, p := range entries {
+			ip := address(raw)
+			if !ip.IsValid() || raw != ip.String() || ip.Is4In6() || ip.Zone() != "" || p.VIP != raw || p.Project == "" || p.Network == "" || p.Endpoint == "" {
+				return errors.New("pending operation has unknown network or VIP")
+			}
+			if strings.TrimSuffix(p.Endpoint, "/") != strings.TrimSuffix(r.Endpoint, "/") || p.Project != r.Project || p.Network != r.Network {
+				continue
+			}
+			result[ip] = append(result[ip], heldOperation{obj, p})
+		}
+		return nil
+	}
+	for _, c := range cs {
+		if err := collect(c, c.Status.PendingOperations); err != nil {
+			return result, err
+		}
+	}
+	for i := range services {
+		s := &services[i]
+		raw, ok := s.Annotations[lbapi.BindingAnnotation]
+		if !ok {
+			continue
+		}
+		var b binding
+		if err := json.Unmarshal([]byte(raw), &b); err != nil || b.Version != lbapi.ProtectionVersion {
+			return result, fmt.Errorf("unrecognized Service binding on %s/%s", s.Namespace, s.Name)
+		}
+		if err := collect(s, b.PendingOperations); err != nil {
+			return result, err
+		}
+	}
+	return result, nil
+}

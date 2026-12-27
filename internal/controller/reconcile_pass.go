@@ -77,7 +77,7 @@ func (p *reconcilePass) saveBinding(ctx context.Context) (bool, error) {
 	}
 	s := p.s
 	if len(p.b.Families) == 0 {
-		if len(p.b.UnresolvedWrites) != 0 {
+		if len(p.b.PendingOperations) != 0 {
 			return false, incus.ErrUncertain
 		}
 		if _, bound := s.Annotations[lbapi.BindingAnnotation]; !bound && !slices.Contains(s.Finalizers, lbapi.ServiceFinalizer) {

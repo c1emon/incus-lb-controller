@@ -3,8 +3,6 @@ package controller
 import (
 	"context"
 	"errors"
-	"fmt"
-	"strings"
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
@@ -26,22 +24,6 @@ func (r *reconcileView) fresh(ctx context.Context, c *claim) error {
 }
 
 func (r *reconcileView) report(ctx context.Context, c *claim, st receipt, result, reason, msg string) error {
-	// The initial checkpoint may have failed while Kubernetes was
-	// unreachable. Do not replace a known operation with a generic error
-	// once status writes recover.
-	if result == lbapi.ResultUnknown && !strings.HasPrefix(msg, unresolvedPrefix) {
-		ip := address(c.Spec.VIP)
-		if op := r.Store.UnresolvedOperation(ip); op != "" {
-			msg = fmt.Sprintf("%s%s %s", unresolvedPrefix, ip, op)
-		}
-	}
-	if strings.HasPrefix(c.Status.Message, unresolvedPrefix) && msg != c.Status.Message {
-		if result == lbapi.ResultInvalidated && sameRound(c) {
-			msg = c.Status.Message
-		} else {
-			return incus.ErrUncertain
-		}
-	}
 	st.ObservedGeneration = c.Generation
 	st.RequestID = c.Spec.RequestID
 	st.Result = result
@@ -152,8 +134,5 @@ func (r *reconcileView) unknown(ctx context.Context, c *claim, e error) error {
 		return e
 	}
 	msg := e.Error()
-	if strings.HasPrefix(c.Status.Message, unresolvedPrefix) {
-		msg = c.Status.Message
-	}
 	return errors.Join(e, r.report(ctx, c, c.Status, lbapi.ResultUnknown, reason, msg))
 }

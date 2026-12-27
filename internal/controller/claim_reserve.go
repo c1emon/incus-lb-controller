@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
-	"strings"
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
@@ -90,7 +89,7 @@ func (r *reconcileView) verifyFirst(ctx context.Context, c *claim, snap incus.Sn
 }
 
 func (r *reconcileView) reserve(ctx context.Context, c *claim) error {
-	if strings.HasPrefix(c.Status.Message, unresolvedPrefix) && c.Spec.Intent != lbapi.IntentReserve {
+	if len(c.Status.PendingOperations) > 0 {
 		if c.Spec.Intent == lbapi.IntentRelease {
 			return r.unknown(ctx, c, incus.ErrUncertain)
 		}
@@ -219,7 +218,7 @@ func (r *reconcileView) reserve(ctx context.Context, c *claim) error {
 		} else {
 			n.Claims[i] = mark
 		}
-		if e = r.commit(ctx, snap, n, ""); e != nil {
+		if e = r.commit(ctx, snap, n, "", c); e != nil {
 			return r.claimFailure(ctx, c, e)
 		}
 	}

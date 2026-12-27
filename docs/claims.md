@@ -30,7 +30,7 @@
 
 遇到残缺身份、重复 UID、未知代次或字段缺失时保留现场，核对 Kubernetes UID 和原部署。ETag 冲突后按新快照重新计算。已知 POST、PUT、DELETE 结果不明时，核实服务端原操作、回滚和最终规则，不能凭一次 GET、重试成功或等待固定时长解除争议。其他地址可独立继续。Confirmed 表示须补报失效，Unverified 需要额外证据才能归因。不要手工覆盖清单或删除再建空 LB。
 
-当实际后端端口与 Service 的 NodePort 不一致时，先检查同协议端口是否已由其他 UID 使用。全局观察能确认旧端口未复用时，正常变更可继续调谐。仅观察指定 Namespace 时，若无法排除范围外复用，控制器停止可疑转发并保留 Unverified。管理员应核查集群范围内的端口归属和变更时间，再核对网关流量与映射记录。清单无法读取时仍检查绑定中 unresolvedWrites 的地址，不能仅查看 Current、Candidate 和 Retiring。
+当实际后端端口与 Service 的 NodePort 不一致时，先检查同协议端口是否已由其他 UID 使用。全局观察能确认旧端口未复用时，正常变更可继续调谐。仅观察指定 Namespace 时，若无法排除范围外复用，控制器停止可疑转发并保留 Unverified。管理员应核查集群范围内的端口归属和变更时间，再核对网关流量与映射记录。清单无法读取时仍检查绑定中 pendingOperations 的地址，不能仅查看 Current、Candidate 和 Retiring。
 
 ## 换址与退出
 
@@ -57,7 +57,7 @@ Service 的 `IPRequestSatisfied` 按族记录发布所用的 Service `resourceVe
 - 同一 UID 出现在另一地址族，或禁止换址的 Claim 出现在其他 VIP 上时，先核对原始申请和 Incus 归属。控制器不会把不符合换址规则的地址当作历史地址自动回收。
 - 显式 Release 在确认前还会按 UID 查询整个目标网络的清单。异址残留或清单查询失败会阻止 `Released` 回执。请保留原请求和 Finalizer，核清残留归属后等待重试。
 - 若同址 TCP 和 UDP 分别受保护，且控制器能读到各自的 Claim，只撤销 TCP 时不会给仍保留的 UDP 写入失效事件。若连 Claim 都无法读取，仍须按 `Unverified` 核查可能受影响的保留。
-- 未决写入在 Service binding 的 unresolvedWrites 或 Claim message 的 UnresolvedIncusWrite 中记录。逐址核查服务端最终操作及回滚，保留证据，未能排除迟到写入前禁止交接。原进程仍持有争议记录时须在核实后重启，重新核对持久状态。未留下任何证据的在途写入无法由新主完整识别。
+- 逐址查看 Service Binding 或 Claim Status 的 pendingOperations，包括地址槽之外的记录。按下文条件核实，禁止批量清空。
 - 收窄范围、卸载和回退遵循[运维说明](operations.md)。先在原配置处理全部责任，保留共享 CRD、策略、Binding 和其他部署的权限。不要删除整个安装目录。只有全局清理完成并撤销全部外部写权限后才可单独移除共享准入和 CRD。
 
 ## 新协议的证据与动作边界（分阶段实施）
@@ -89,3 +89,11 @@ Service 的 `IPRequestSatisfied` 按族记录发布所用的 Service `resourceVe
 多部署由同一管理方维护 Service 策略首个变量的 JSON 字符串数组、Claim 策略的 LB 身份列表及两个共享 ClusterRoleBinding 的 subjects。每个身份形如 `system:serviceaccount:<部署命名空间>:incus-lb-controller`。退出前先完成本部署清理，停止写入，仅移除该账号，保留共享策略、绑定和其他账号。复核剩余部署的策略读权限与正常写入。
 
 控制器通过 SelfSubjectReview 核实自身身份，启动和接管后逐轮直读 Service 策略及拒绝绑定。要求类型检查已观察当前代次且无警告。读取失败、匹配范围或表达式改变、身份缺失时仅保留必要的紧急停转。恢复前核查缺口期间可能改动的 Binding、Finalizer、原 UID 和未决操作，排除迟到及回滚风险后恢复准入并重新核对责任清单。策略当前有效不能证明此前无人绕过。
+
+## 未决操作人工核实
+
+从日志按 subject、vip、operation 和 phase 定位原 UID，再核对部署 UID、Incus endpoint、项目和网络。Prepared 无发送权，可由控制器按原版本撤销。Settled 等待实际状态复核。Dispatching 缺少终结证据，即使当前规则符合预期也不能重发。不得以等待时长、连续 GET、ETag 变化或重启解阻。
+
+1. 隔离旧执行者，核实对应服务端调用、全部迟到执行与回滚已结束。无法核实就保留阻塞。核对当前归属、使用者、规则、标记、其他主体和待报事件。
+2. 例如，已证明指定 PUT 成功终结，重新直读原主体，检查 UID、resourceVersion、网络、VIP、operation.id 及 Dispatching 阶段仍与核实时一致。使用受信身份按该 resourceVersion 条件更新，仅将该 operation 的 phase 改为 Settled、outcome 改为 Succeeded。Claim 使用 status 子资源，Service 只改 Binding 内该记录。明确拒绝或已证明未发送时分别使用 Rejected 或 Unsent。冲突后重新核实，交由控制器复查后置条件及清除记录。
+3. emergencyStop 另行核对整批尝试，单次成功不能结清前序风险。只有核清整批并复查实际状态后，条件匹配相同主体、VIP、batch、revision 和 resourceVersion 才可移除该聚合。若还有常规 operation 必须原样保留。新增尝试会改变 revision，旧结论立即失效。进程仍持有本地未决记录时，核实并隔离该进程后重新读取持久记录。

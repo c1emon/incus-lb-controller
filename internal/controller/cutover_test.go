@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
+	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/types"
 )
 
 func TestCutover(t *testing.T) {
@@ -17,7 +17,7 @@ func TestCutover(t *testing.T) {
 			check := func(context.Context) error { return nil }
 			switch name {
 			case "pending":
-				f.r.pendingClaims = map[types.UID]claimWrite{"old": {ip: vipA, op: "POST"}}
+				f.r.pendingStops = map[incus.Reservation]lbapi.EmergencyStop{{VIP: vipA}: {}}
 			case "claim":
 				if err := f.k.Create(f.ctx, proposal("old", nil)); err != nil {
 					t.Fatal(err)

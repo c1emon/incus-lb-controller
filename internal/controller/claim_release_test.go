@@ -97,7 +97,7 @@ func TestReleaseCheckpointsAndLostResponses(t *testing.T) {
 		t.Fatal(c.Status)
 	}
 	m.blocked = netip.Addr{}
-	f.r.Client = cleanupStatusConflict{f.k}
+	f.r.Client = releaseReceiptConflict{f.k}
 	c = attemptClaim(t, f, c)
 	if c.Status.Result == "Released" || len(m.marks[vipA]) != 1 || m.marks[vipA][0].UID != string(other.UID) {
 		t.Fatal("partial cleanup", c.Status)
@@ -163,10 +163,10 @@ func TestReleaseCannotEraseUnreportedPost(t *testing.T) {
 	f.request(vipC)
 	store := &lostCreation{testLBStore: m}
 	f.r.Store = store
-	f.r.Client = cleanupStatusConflict{f.k}
+	store.afterSend = func() { f.r.Client = cleanupStatusConflict{f.k} }
 	c = attemptClaim(t, f, c)
 	if !store.sent || c.Status.Result != "Pending" {
-		t.Fatal("expected unrecorded POST", c.Status)
+		t.Fatal("expected pending POST", c.Status)
 	}
 	c.Generation++
 	c.Spec.Intent = lbapi.IntentRelease
@@ -180,7 +180,7 @@ func TestReleaseCannotEraseUnreportedPost(t *testing.T) {
 	for range 3 {
 		c = attemptClaim(t, f, c)
 	}
-	if c.Status.Result != "Unknown" || c.Status.Reason != "ReleaseUnverified" || c.Status.Message != unresolvedPrefix+vipA.String()+" POST" {
+	if c.Status.Result != "Unknown" || c.Status.Reason != "ReleaseUnverified" || pendingMethod(c.Status.PendingOperations, vipA) != "POST" {
 		t.Fatal(c.Status)
 	}
 }
@@ -232,7 +232,7 @@ func TestReleaseReceiptAfterForeignSuccession(t *testing.T) {
 			t.Fatal(err)
 		}
 		c = runClaim(t, f, c, 1)
-		f.r.Client = cleanupStatusConflict{f.k}
+		f.r.Client = releaseReceiptConflict{f.k}
 		c = attemptClaim(t, f, c)
 		if _, ok := m.lbs[vipA]; ok || c.Status.Reason != lbapi.ReasonReleaseInProgress {
 			t.Fatal("missed released object", c.Status)
@@ -531,4 +531,17 @@ func TestIntentChangeWithInitialCheckpoint(t *testing.T) {
 	if !released(c) || len(m.lbs) != 0 {
 		t.Fatal(c.Status)
 	}
+}
+
+type releaseReceiptConflict struct{ client.Client }
+type releaseReceiptWriter struct{ client.SubResourceWriter }
+
+func (w releaseReceiptConflict) Status() client.SubResourceWriter {
+	return releaseReceiptWriter{w.Client.Status()}
+}
+func (w releaseReceiptWriter) Update(ctx context.Context, o client.Object, opts ...client.SubResourceUpdateOption) error {
+	if c, ok := o.(*claim); ok && c.Status.Result == lbapi.ResultReleased {
+		return context.DeadlineExceeded
+	}
+	return w.SubResourceWriter.Update(ctx, o, opts...)
 }

@@ -136,23 +136,23 @@ func (m *testLBStore) Commit(ctx context.Context, old, n incus.Snapshot, uid str
 		return e
 	}
 	if cur.Exists != old.Exists || cur.Owner != old.Owner || !incus.EqualRules(cur.Rules, old.Rules) || !slices.Equal(cur.Claims, old.Claims) {
-		return incus.ErrConflict
+		return &incus.CommitError{Outcome: incus.Unsent, Err: incus.ErrConflict}
 	}
 	if !n.Exists {
 		if ip == m.deleteFailure {
-			return context.DeadlineExceeded
+			return &incus.CommitError{Outcome: incus.Unsent, Err: context.DeadlineExceeded}
 		}
 		delete(m.lbs, ip)
 		delete(m.marks, ip)
 	} else {
 		if !old.Exists {
 			if ip == m.createRejected {
-				return incus.ErrNotFound
+				return &incus.CommitError{Outcome: incus.Rejected, Err: incus.ErrNotFound}
 			}
 			m.created[ip]++
 		}
 		if old.Exists && ip == m.disableFailure && len(n.Rules.Ports) == 0 {
-			return context.DeadlineExceeded
+			return &incus.CommitError{Outcome: incus.Unsent, Err: context.DeadlineExceeded}
 		}
 		o := n.Owner
 		m.lbs[ip] = storedLB{o.UID, o.DeploymentUID, o.Namespace, o.Name, n.Rules}

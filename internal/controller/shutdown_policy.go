@@ -51,13 +51,14 @@ func (r *reconcileView) addRequestHints(s *corev1.Service, targets map[netip.Add
 func (p *reconcilePass) shutdownTargets(inventoryFailed bool) map[netip.Addr]bool {
 	targets := p.boundAndDiscoveredVIPs()
 	if p.b != nil {
-		for addr := range p.b.UnresolvedWrites {
+		for raw := range p.b.PendingOperations {
+			addr := address(raw)
 			if p.allowedAddress(addr) {
 				targets[addr] = true
 			}
 		}
 	}
-	for res := range p.pendingBindings {
+	for res := range p.pendingStops {
 		if res.Owner == p.serviceOwner(p.s) {
 			targets[res.VIP] = true
 		}

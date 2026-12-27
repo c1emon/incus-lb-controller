@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/netip"
 	"testing"
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
@@ -23,7 +22,7 @@ func TestIncompleteBindingStillBlocksLateDelete(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		b.UnresolvedWrites = map[netip.Addr]string{vipB: "DELETE"}
+		b.PendingOperations = map[string]lbapi.Pending{vipB.String(): {VIP: vipB.String(), Endpoint: b.Endpoint, Project: b.Project, Network: b.Network, Operation: &lbapi.Operation{Method: "DELETE", Phase: "Dispatching"}}}
 		raw, e := json.Marshal(b)
 		if e != nil {
 			t.Fatal(e)

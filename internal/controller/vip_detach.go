@@ -76,7 +76,7 @@ func (r *reconcileView) detach(ctx context.Context, res incus.Reservation) error
 	if n.Exists {
 		r.recordStop(ctx, old, &n)
 	}
-	return r.commit(ctx, old, n, "")
+	return r.commit(ctx, old, n, "", nil)
 }
 
 func (r *reconcileView) stop(ctx context.Context, res incus.Reservation) error {

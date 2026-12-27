@@ -31,7 +31,7 @@ func (r *reconcileView) applyService(ctx context.Context, s *corev1.Service, ip 
 		next.Exists = true
 		next.Owner = r.serviceOwner(s)
 		next.Rules = incus.Rules{}
-		if e = r.commit(ctx, snap, next, ""); e != nil {
+		if e = r.commit(ctx, snap, next, "", nil); e != nil {
 			return e
 		}
 		snap, e = r.authorize(ctx, s, ip)
@@ -66,7 +66,7 @@ func (r *reconcileView) applyService(ctx context.Context, s *corev1.Service, ip 
 	}
 	n := snap.Clone()
 	n.Rules = rules
-	if err := r.commit(ctx, snap, n, ""); err != nil {
+	if err := r.commit(ctx, snap, n, "", nil); err != nil {
 		return err
 	}
 	if len(rules.Ports) != requestedPorts {
@@ -136,7 +136,11 @@ func (r *reconcileView) reduce(ctx context.Context, snap incus.Snapshot, s *core
 	n := snap.Clone()
 	n.Rules = keep
 	direct := r.recordStop(ctx, snap, &n)
-	err := r.commit(ctx, snap, n, "")
+	var sent bool
+	err := r.execute(ctx, snap, n, "", nil, &sent)
+	if err != nil && !sent {
+		err = r.emergency(ctx, snap, n)
+	}
 	if err == nil && r.notify != nil && slices.ContainsFunc(n.Claims, func(m incus.Mark) bool {
 		return m.InvalidationPending != ""
 	}) {

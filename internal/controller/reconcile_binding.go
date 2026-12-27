@@ -16,7 +16,6 @@ import (
 type binding struct {
 	Version                    string                             `json:"version"`
 	PendingOperations          map[string]lbapi.Pending           `json:"pendingOperations,omitempty"`
-	UnresolvedWrites           map[netip.Addr]string              `json:"unresolvedWrites,omitempty"`
 	UID                        string                             `json:"uid"`
 	Endpoint                   string                             `json:"endpoint"`
 	Project                    string                             `json:"project"`

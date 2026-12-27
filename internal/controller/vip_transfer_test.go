@@ -176,7 +176,7 @@ type blockedDetach struct{ *testLBStore }
 
 func (s blockedDetach) Commit(ctx context.Context, old, n incus.Snapshot, uid string) error {
 	if n.VIP == vipB {
-		return context.DeadlineExceeded
+		return &incus.CommitError{Outcome: incus.Unsent, Err: context.DeadlineExceeded}
 	}
 	return s.testLBStore.Commit(ctx, old, n, uid)
 }

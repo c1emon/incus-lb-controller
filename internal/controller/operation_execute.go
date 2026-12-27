@@ -1,0 +1,156 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"slices"
+
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
+	"github.com/c1emon/incus-lb-controller/internal/incus"
+	"k8s.io/apimachinery/pkg/util/uuid"
+)
+
+func planOperation(s operationSubject, a, b incus.Snapshot) lbapi.Operation {
+	obj := s.object()
+	op := lbapi.Operation{ID: string(uuid.NewUUID()), Phase: "Prepared", SourceVersion: obj.GetResourceVersion(), Generation: obj.GetGeneration(), Method: "PUT", Action: "Protection", OriginalOwner: a.Owner.UID, TargetOwner: b.Owner.UID, Postcondition: "VerifyProtection"}
+	if s.claim != nil {
+		op.RequestID = s.claim.Spec.RequestID
+	}
+	switch {
+	case !b.Exists:
+		op.Method, op.Action, op.Postcondition = "DELETE", "Delete", "Absent"
+	case !a.Exists:
+		op.Method, op.Action, op.Postcondition = "POST", "Reserve", "Occupied"
+	case a.Owner != b.Owner:
+		op.Action, op.Postcondition = "ChangeUser", "VerifyUser"
+	case !incus.EqualRules(a.Rules, b.Rules):
+		op.Action, op.Postcondition = "Forwarding", "RecomputeRules"
+	}
+	for _, m := range a.Claims {
+		if i := b.Index(m.UID); i < 0 || b.Claims[i] != m {
+			op.Marks = append(op.Marks, lbapi.Marker{UID: m.UID, Generation: m.Generation})
+		}
+	}
+	for _, m := range b.Claims {
+		if i := a.Index(m.UID); i < 0 || a.Claims[i].Generation != m.Generation {
+			op.Marks = append(op.Marks, lbapi.Marker{UID: m.UID, Generation: m.Generation})
+		}
+	}
+	for _, p := range b.Rules.Ports {
+		op.Listeners = append(op.Listeners, p.Protocol+"/"+p.ListenPort)
+	}
+	return op
+}
+
+func (r *reconcileView) checkDispatch(ctx context.Context, s operationSubject, ip netip.Addr, id string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if r.CheckAdmission != nil {
+		if err := r.CheckAdmission(ctx); err != nil {
+			return err
+		}
+	}
+	cs, e := r.listClaims(ctx)
+	if e != nil {
+		return e
+	}
+	services, e := r.services(ctx)
+	if e != nil {
+		return e
+	}
+	set, e := r.inventory(cs, services)
+	if e != nil {
+		return e
+	}
+	if len(set[ip]) != 1 {
+		return incus.ErrUncertain
+	}
+	current := set[ip][0]
+	p := current.record
+	if p.EmergencyStop != nil || p.Operation == nil || p.Operation.ID != id || p.Operation.Phase != "Dispatching" || current.object.GetUID() != s.object().GetUID() || current.object.GetResourceVersion() != s.object().GetResourceVersion() {
+		return incus.ErrConflict
+	}
+	return ctx.Err()
+}
+
+func (r *reconcileView) commit(ctx context.Context, old, next incus.Snapshot, uid string, c *claim) error {
+	return r.execute(ctx, old, next, uid, c, nil)
+}
+func (r *reconcileView) execute(ctx context.Context, old, next incus.Snapshot, uid string, c *claim, sent *bool) error {
+	ip := old.VIP
+	if r.unresolved(ip) || r.incompleteView {
+		return incus.ErrUncertain
+	}
+	if old.Exists == next.Exists && old.Owner == next.Owner && slices.Equal(old.Claims, next.Claims) && incus.EqualRules(old.Rules, next.Rules) {
+		return nil
+	}
+	owner := old.Owner
+	if owner.UID == "" {
+		owner = next.Owner
+	}
+	s, err := r.subject(ctx, c, owner, ip)
+	if err != nil {
+		return err
+	}
+	active := r.active
+	if c == nil && active != nil && active.UID == s.service.UID && active.ResourceVersion != s.service.ResourceVersion {
+		return incus.ErrConflict
+	}
+	op := planOperation(s, old, next)
+	prepared, err := r.prepare(ctx, s, ip, op)
+	if err != nil {
+		return err
+	}
+	r.disputed[ip] = true
+	sending, err := r.advance(ctx, prepared, ip, op.ID, "Prepared", "Dispatching", "")
+	if err != nil {
+		return err
+	}
+	err = r.checkDispatch(ctx, sending, ip, op.ID)
+	outcome := incus.Unsent
+	if err == nil {
+		if sent != nil {
+			*sent = true
+		}
+		err = r.Store.Commit(ctx, old, next, uid)
+		outcome = incus.MutationOutcome(err)
+	}
+	if outcome == incus.Indeterminate {
+		return errors.Join(err, fmt.Errorf("%w: %s %s subject %s operation %s Dispatching lacks termination evidence", incus.ErrUncertain, op.Method, ip, s.object().GetUID(), op.ID))
+	}
+	settled, e := r.advance(ctx, sending, ip, op.ID, "Dispatching", "Settled", outcome)
+	if e != nil {
+		// A concurrent intent change invalidates this pass, but does not
+		// invalidate terminal evidence for the exact operation we sent.
+		live, readErr := sending.reload(ctx, r)
+		if readErr != nil {
+			return errors.Join(err, e, readErr)
+		}
+		_, retryErr := r.advance(ctx, live, ip, op.ID, "Dispatching", "Settled", outcome)
+		return errors.Join(err, e, retryErr)
+	}
+	if err != nil && outcome == incus.Succeeded {
+		return err
+	}
+	if err != nil {
+		if _, e = r.Store.ReadVIP(ctx, r.DeploymentUID, ip); e != nil {
+			return errors.Join(err, e)
+		}
+	}
+	// A nil Commit includes the store's verified post-write read.
+	clean, e := r.advance(ctx, settled, ip, op.ID, "Settled", "", "")
+	if e != nil {
+		return errors.Join(err, e)
+	}
+	delete(r.disputed, ip)
+	if c != nil {
+		c.ResourceVersion = clean.claim.ResourceVersion
+	} else if active != nil && active.UID == clean.service.UID {
+		active.ResourceVersion = clean.service.ResourceVersion
+		active.Annotations[lbapi.BindingAnnotation] = clean.service.Annotations[lbapi.BindingAnnotation]
+	}
+	return err
+}

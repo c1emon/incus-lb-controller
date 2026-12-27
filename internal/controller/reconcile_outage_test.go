@@ -97,8 +97,8 @@ func TestStopWithoutMarkerAndClaimList(t *testing.T) {
 	misroute(t, f, m)
 	f.r.Reader = failedAPIList{f.k, false}
 	c = attemptClaim(t, f, c)
-	if len(m.lbs[vipA].rules.Ports) != 0 || len(m.marks[vipA]) != 1 || m.marks[vipA][0].InvalidationPending != "Confirmed" {
-		t.Fatal("missing stop evidence", m.marks[vipA])
+	if len(m.lbs[vipA].rules.Ports) != 0 || len(m.marks[vipA]) != 0 || c.Status.Result != lbapi.ResultInvalidated {
+		t.Fatal("emergency stop must report directly without changing membership", c.Status)
 	}
 	f.restart()
 	c = attemptClaim(t, f, c)
@@ -117,8 +117,8 @@ func TestStopWithoutMarkerAndServiceList(t *testing.T) {
 	if f.step() == nil || len(m.lbs[vipA].rules.Ports) != 0 {
 		t.Fatal("failed to stop stale listener during outage")
 	}
-	if marks := m.marks[vipA]; len(marks) != 1 || marks[0].UID != string(c.UID) || marks[0].Generation != c.Generation || marks[0].InvalidationPending != "Unverified" {
-		t.Fatal("lost stop evidence", marks)
+	if marks := m.marks[vipA]; len(marks) != 0 {
+		t.Fatal("emergency stop changed membership", marks)
 	}
 	f.restart()
 	c = attemptClaim(t, f, c)
@@ -187,7 +187,7 @@ func testCandidateDuringOutage(t *testing.T, services bool) {
 type failedStop struct{ *testLBStore }
 
 func (m failedStop) Commit(context.Context, incus.Snapshot, incus.Snapshot, string) error {
-	return context.DeadlineExceeded
+	return &incus.CommitError{Outcome: incus.Unsent, Err: context.DeadlineExceeded}
 }
 
 func TestExitCountDuringClaimOutage(t *testing.T) {

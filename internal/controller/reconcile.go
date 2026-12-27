@@ -11,7 +11,6 @@ import (
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -21,11 +20,10 @@ import (
 // leaderState lives for one manager leadership term. Only the worker
 // changes pending checkpoints.
 type leaderState struct {
-	watch           cache.SharedIndexInformer
-	notify          func(context.Context, []string, client.ObjectKey)
-	pendingBindings map[incus.Reservation]string // single worker, until the Service patch succeeds
-	pendingClaims   map[types.UID]claimWrite
-	vipReleased     func(context.Context, client.ObjectKey, netip.Addr)
+	watch        cache.SharedIndexInformer
+	notify       func(context.Context, []string, client.ObjectKey)
+	pendingStops map[incus.Reservation]lbapi.EmergencyStop
+	vipReleased  func(context.Context, client.ObjectKey, netip.Addr)
 }
 
 // Reconciler holds the deployment dependencies shared across queue items.
@@ -55,11 +53,17 @@ func (r *Reconciler) warn(s *corev1.Service, reason, message string) {
 // request from publishing a candidate after an annotation or policy change.
 func (controller *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	r, viewErr := controller.view(ctx)
+	if r.inventoryErr != nil {
+		ctrl.LoggerFrom(ctx).Error(r.inventoryErr, "cannot localize Service operations")
+	}
 	if controller.CheckAdmission != nil {
 		if err := controller.CheckAdmission(ctx); err != nil {
 			r.incompleteView = true
 			return ctrl.Result{}, errors.Join(err, viewErr, r.shrink(ctx))
 		}
+	}
+	if viewErr == nil && r.inventoryErr == nil && (r.flushStops(ctx) || r.resume(ctx)) {
+		r, viewErr = controller.view(ctx)
 	}
 	claimCtx := ctx
 	var hint *claim
@@ -88,9 +92,6 @@ func (controller *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 				c = &live
 				hint = c
 			}
-		}
-		if c != nil {
-			viewErr = errors.Join(viewErr, r.retryClaimCheckpoint(claimCtx, c))
 		}
 	}
 	if req.Namespace == "" && viewErr != nil {
@@ -127,6 +128,7 @@ func (controller *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	r.active = s
 	r.metrics.listenerIdentity(req.NamespacedName, s.UID)
 	if viewErr != nil {
 		in := r.classify(s)
@@ -137,12 +139,6 @@ func (controller *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		}
 	}
 	pruneErr := r.prune(ctx, s)
-	for res, op := range r.pendingBindings {
-		if res.Owner == r.serviceOwner(s) {
-			err := r.checkpointBinding(ctx, res, op)
-			return ctrl.Result{RequeueAfter: time.Millisecond}, errors.Join(err, viewErr, pruneErr)
-		}
-	}
 	if viewErr != nil {
 		return ctrl.Result{}, r.reportSyncError(ctx, s, errors.Join(viewErr, pruneErr))
 	}

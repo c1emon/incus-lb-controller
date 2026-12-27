@@ -123,7 +123,13 @@ func sameSnapshot(a, b Snapshot) bool {
 
 // Commit changes only managed fields. resolvedUID is set only after a
 // durable receipt or verified release of that specific protection.
-func (c *Client) Commit(ctx context.Context, old, next Snapshot, resolvedUID string) error {
+func (c *Client) Commit(ctx context.Context, old, next Snapshot, resolvedUID string) (failureErr error) {
+	outcome := Unsent
+	defer func() {
+		if failureErr != nil {
+			failureErr = &CommitError{Outcome: outcome, Err: failureErr}
+		}
+	}()
 	if old.Unmarked() && (!next.Exists || next.Owner != old.Owner) {
 		return errors.New("cannot transfer or delete an unmarked VIP")
 	}
@@ -161,6 +167,7 @@ func (c *Client) Commit(ctx context.Context, old, next Snapshot, resolvedUID str
 		if !old.Exists || len(next.Claims) != 0 || next.Owner.UID != "" {
 			return ErrConflict
 		}
+		outcome = Indeterminate
 		err = server.DeleteNetworkLoadBalancer(c.network, vip.String())
 		if api.StatusErrorCheck(err, 404) {
 			deleteNotFound = err
@@ -208,6 +215,7 @@ func (c *Client) Commit(ctx context.Context, old, next Snapshot, resolvedUID str
 				return errors.New("missing VIP ETag")
 			}
 			op = "PUT"
+			outcome = Indeterminate
 			err = server.UpdateNetworkLoadBalancer(c.network, vip.String(), put, current.tag)
 		} else {
 			// OVN can report a forward overlap as HTTP 500. Check before
@@ -216,11 +224,13 @@ func (c *Client) Commit(ctx context.Context, old, next Snapshot, resolvedUID str
 				return ErrConflict
 			}
 			op = "POST"
+			outcome = Indeterminate
 			err = server.CreateNetworkLoadBalancer(c.network, api.NetworkLoadBalancersPost{ListenAddress: vip.String(), NetworkLoadBalancerPut: put})
 		}
 	}
 	if err != nil {
 		if api.StatusErrorCheck(err, 409, 412) {
+			outcome = Rejected
 			// The failed write and its diagnostic read are separate requests.
 			recordRequestFailure(err)
 			_, readErr := c.ReadVIP(ctx, dep, vip)
@@ -228,10 +238,15 @@ func (c *Client) Commit(ctx context.Context, old, next Snapshot, resolvedUID str
 		}
 		failure := requestError(op, err)
 		if api.StatusErrorCheck(err, 400, 401, 403, 404, 405, 422) {
+			outcome = Rejected
 			return failure
 		}
 		c.unresolved.Store(vip, op)
 		return fmt.Errorf("%w: %s %s: %w", ErrUncertain, op, vip, failure)
+	}
+	outcome = Succeeded
+	if deleteNotFound != nil {
+		outcome = Rejected
 	}
 	got, err := c.ReadVIP(ctx, dep, vip)
 	// A DELETE 404 is expected only when a fresh read confirms absence.

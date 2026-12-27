@@ -172,7 +172,7 @@ func TestFirstReserveStatusConflictAfterCommit(t *testing.T) {
 		t.Fatal(c.Status)
 	}
 	m.after = func() {
-		other := c.DeepCopy()
+		other := runClaim(t, f, c, 0)
 		other.Labels = map[string]string{"label": "new"}
 		if e := f.k.Update(f.ctx, other); e != nil {
 			t.Fatal(e)

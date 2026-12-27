@@ -41,7 +41,7 @@ func TestDelayedReservationRecoveredAfterRestart(t *testing.T) {
 		t.Helper()
 		s := f.get()
 		b, err := f.r.loadBinding(s)
-		if err != nil || b == nil || b.UnresolvedWrites[vipA] != "POST" || !slices.Contains(s.Finalizers, lbapi.ServiceFinalizer) || hasIngress(s, vipA) {
+		if err != nil || b == nil || pendingMethod(b.PendingOperations, vipA) != "POST" || !slices.Contains(s.Finalizers, lbapi.ServiceFinalizer) || hasIngress(s, vipA) {
 			t.Fatal("lost POST checkpoint or advertised unverified VIP", err)
 		}
 	}

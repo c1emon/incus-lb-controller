@@ -12,7 +12,7 @@ import (
 // CheckCutover is a one-shot read-only gate for coordinated upgrade and
 // downgrade. Never run the empty-inventory requirement on ordinary restarts.
 func (r *Reconciler) CheckCutover(ctx context.Context, writersSettled bool, networkCheck func(context.Context) error) error {
-	if !writersSettled || len(r.pendingBindings)+len(r.pendingClaims) > 0 {
+	if !writersSettled || len(r.pendingStops) > 0 {
 		return errors.New("previous writers, late operations or rollback remain unverified")
 	}
 	cs, err := r.listClaims(ctx)

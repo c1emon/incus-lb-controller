@@ -46,7 +46,7 @@ func (r *reconcileView) protectPrevious(ctx context.Context, c *claim) (int64, e
 	next := snap.Clone()
 	next.Exists = true
 	next.Claims = append(next.Claims, incus.Mark{UID: uid, Generation: g})
-	if err := r.commit(ctx, snap, next, ""); err != nil {
+	if err := r.commit(ctx, snap, next, "", c); err != nil {
 		return 0, err
 	}
 	return g, nil
@@ -58,7 +58,7 @@ func (r *reconcileView) clearEvent(ctx context.Context, c *claim, s incus.Snapsh
 	}
 	n := s.Clone()
 	n.Claims[i].InvalidationPending = ""
-	return r.commit(ctx, s, n, string(c.UID))
+	return r.commit(ctx, s, n, string(c.UID), c)
 }
 
 func (r *reconcileView) invalid(ctx context.Context, c *claim) error {
@@ -186,7 +186,7 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 			mark.InvalidationPending = "Unverified"
 		}
 		n.Claims = append(n.Claims, mark)
-		if err := r.commit(ctx, s, n, ""); err != nil {
+		if err := r.commit(ctx, s, n, "", c); err != nil {
 			return true, err
 		}
 		if mark.InvalidationPending != "" {

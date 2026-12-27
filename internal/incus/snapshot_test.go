@@ -249,3 +249,46 @@ func TestOfflineInventoryAndPointRead(t *testing.T) {
 		t.Fatal("offline VIP treated as absent", e)
 	}
 }
+
+func TestMutationOutcome(t *testing.T) {
+	for _, want := range []Outcome{Unsent, Rejected, Succeeded, Indeterminate} {
+		t.Run(string(want), func(t *testing.T) {
+			c, f, vip, _ := activeLBForRetry(t)
+			old, err := c.ReadVIP(t.Context(), "deployment", vip)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := old.Clone()
+			next.Rules = Rules{}
+			before := f.puts + f.posts
+			switch want {
+			case Unsent:
+				old.tag = "wrong"
+			case Rejected:
+				f.staleTag = true
+			case Succeeded:
+				f.object = nil
+				f.posts = 0
+				before = f.puts
+				old, err = c.ReadVIP(t.Context(), "deployment", vip)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.readAfterCreateFailure = 503
+			case Indeterminate:
+				f.loseResponseFor = "PUT"
+			}
+			err = c.Commit(t.Context(), old, next, "")
+			if err == nil || MutationOutcome(err) != want {
+				t.Fatalf("expected %s, got %s: %v", want, MutationOutcome(err), err)
+			}
+			writes := f.puts + f.posts - before
+			if (want == Succeeded || want == Indeterminate) && writes != 1 || (want == Unsent || want == Rejected) && writes != 0 {
+				t.Fatal("unexpected replay", writes)
+			}
+		})
+	}
+	if MutationOutcome(errors.New("unknown")) != Indeterminate {
+		t.Fatal("assumed termination")
+	}
+}
