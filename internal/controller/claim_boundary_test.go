@@ -46,29 +46,33 @@ func TestExplicitContinuationRejectsSecondMark(t *testing.T) {
 }
 
 func TestReleaseSkipsUnobservedRenewal(t *testing.T) {
-	f, m := claimFixture(t)
-	f.steps(5)
-	c := makeClaim(t, f, explicit("x", f.get()))
-	m.marks[vipA][0].InvalidationPending = "Confirmed"
-	c = runClaim(t, f, c, 1)
-	if c.Status.Result != "Invalidated" {
-		t.Fatal("setup")
-	}
-	c.Spec.RequestID = "B"
-	c.Generation++
-	if e := f.k.Update(f.ctx, c); e != nil {
-		t.Fatal(e)
-	}
-	c.Spec.Intent = lbapi.IntentRelease
-	c.Generation++
-	c.Spec.RequestID = "C"
-	if e := f.k.Update(f.ctx, c); e != nil {
-		t.Fatal(e)
-	}
-	f.restart()
-	c = runClaim(t, f, c, 4)
-	if !released(c) || c.Status.Release.Generation != 3 || c.Status.Release.Original.Generation != 1 {
-		t.Fatal("lost original hold", c.Status)
+	for _, id := range []string{"C", "one"} {
+		t.Run(id, func(t *testing.T) {
+			f, m := claimFixture(t)
+			f.steps(5)
+			c := makeClaim(t, f, explicit("x", f.get()))
+			m.marks[vipA][0].InvalidationPending = "Confirmed"
+			c = runClaim(t, f, c, 1)
+			if c.Status.Result != "Invalidated" {
+				t.Fatal("setup")
+			}
+			c.Spec.RequestID = "B"
+			c.Generation++
+			if e := f.k.Update(f.ctx, c); e != nil {
+				t.Fatal(e)
+			}
+			c.Spec.Intent = lbapi.IntentRelease
+			c.Generation++
+			c.Spec.RequestID = id
+			if e := f.k.Update(f.ctx, c); e != nil {
+				t.Fatal(e)
+			}
+			f.restart()
+			c = runClaim(t, f, c, 4)
+			if !released(c) || c.Status.Release.Generation != 3 || c.Status.Release.Original.Generation != 1 {
+				t.Fatal("lost original hold", c.Status)
+			}
+		})
 	}
 }
 

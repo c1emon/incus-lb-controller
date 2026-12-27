@@ -86,6 +86,7 @@ func (p *reconcilePass) cleanupExit(ctx context.Context) error {
 		return cleanupErr
 	}
 	clear(p.b.Families)
+	p.unrecorded = nil // every discovered address was retired above
 	if _, err := p.saveBinding(ctx); err != nil {
 		return fmt.Errorf("%w: release Service finalizer: %w", errRetirement, err)
 	}

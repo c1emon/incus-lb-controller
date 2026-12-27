@@ -61,17 +61,15 @@ func (r *reconcileView) release(ctx context.Context, c *claim) error {
 	if e != nil && !(errors.Is(e, incus.ErrConflict) && r.verifiedSuccessor(snap, c, ip)) {
 		return r.unknown(ctx, c, e)
 	}
-	if snap.Unmarked() || snap.Index(string(c.UID)) >= 0 || r.unresolved(ip) {
-		return r.unknown(ctx, c, errors.New("release incomplete"))
-	}
+	clean := !snap.Unmarked() && snap.Index(string(c.UID)) < 0
 	// An explicit Claim cannot move. A second location is evidence of
 	// inconsistent ownership, never authority to edit that other LB.
 	locations, err := r.locations(ctx, c)
 	if err != nil {
 		return r.unknown(ctx, c, err)
 	}
-	if len(locations) != 0 {
-		return r.unknown(ctx, c, errors.New("Claim mark remains in the VIP inventory"))
+	if err := r.authorizeFinish(ctx, operationSubject{claim: c}, clean && len(locations) == 0, ip); err != nil {
+		return r.unknown(ctx, c, err)
 	}
 	st.Release.Phase = "Complete"
 	if e = r.report(ctx, c, receipt{Protection: st.Protection, Release: st.Release}, lbapi.ResultReleased, lbapi.ReasonReleaseComplete, "protection removed"); e != nil {
@@ -175,8 +173,15 @@ func (r *reconcileView) deleteClaim(ctx context.Context, c *claim) error {
 		}
 	}
 	remaining, e := r.locations(ctx, c)
-	if e != nil || len(remaining) > 0 || len(c.Status.PendingOperations) > 0 {
-		return errors.Join(e, incus.ErrUncertain)
+	if e != nil {
+		return e
+	}
+	var addresses []netip.Addr
+	for ip := range entries {
+		addresses = append(addresses, ip)
+	}
+	if err := r.authorizeFinish(ctx, operationSubject{claim: c}, len(remaining) == 0, addresses...); err != nil {
+		return err
 	}
 	if e = r.fresh(ctx, c); e != nil {
 		return e

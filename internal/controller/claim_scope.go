@@ -66,6 +66,25 @@ func compatible(a, b *lbapi.ServiceReference) bool {
 	return a.Name == b.Name && a.Namespace == b.Namespace && (a.UID == "" || b.UID == "" || a.UID == b.UID)
 }
 
+// Slots track rotation. Missing slots cannot cancel an explicit hold or
+// turn unreadable protection into proof that the address is free.
+func responsible(c *claim, ip netip.Addr) bool {
+	if released(c) {
+		return false
+	}
+	if refers(c, ip) {
+		return true
+	}
+	if c.Spec.ReleasePolicy != lbapi.ReleasePolicyExplicit {
+		return false
+	}
+	p := c.Status.Protection
+	if address(c.Spec.VIP) != ip && (p == nil || address(p.VIP) != ip) {
+		return false
+	}
+	return requestFacts(c).Derive().Duty != protection.Unestablished
+}
+
 func refers(c *claim, ip netip.Addr) bool {
 	return address(c.Status.CurrentVIP) == ip || address(c.Status.CandidateVIP) == ip || address(c.Status.RetiringVIP) == ip
 }

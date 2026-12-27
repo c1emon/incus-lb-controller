@@ -13,6 +13,13 @@ func requestFacts(c *claim) protection.RequestFacts {
 			f.History = protection.Unknown
 			return f
 		}
+		if m := p.Previous; m != nil {
+			f.Previous = protection.Request{UID: m.UID, ID: m.RequestID, Generation: m.Generation}
+			if f.Previous == (protection.Request{}) {
+				f.History = protection.Unknown
+				return f
+			}
+		}
 		if p.RequestID != "" || !f.Releasing || p.History != "Unconfirmed" || p.Effective != 0 {
 			f.Reserve = protection.Request{UID: p.ClaimUID, ID: p.RequestID, Generation: p.Generation}
 			f.History = protection.History(p.History)
@@ -64,7 +71,7 @@ func releaseStarted(c *claim) bool {
 	return c.Spec.Intent == lbapi.IntentRelease && requestFacts(c).Derive().Release == protection.Started
 }
 func releaseComplete(c *claim) bool {
-	return c.Spec.Intent == lbapi.IntentRelease && requestFacts(c).Derive().Release == protection.Complete && len(c.Status.PendingOperations) == 0
+	return c.Spec.Intent == lbapi.IntentRelease && requestFacts(c).Derive().Duty == protection.Released && len(c.Status.PendingOperations) == 0
 }
 
 // Deletion may advance metadata.generation without starting another round.

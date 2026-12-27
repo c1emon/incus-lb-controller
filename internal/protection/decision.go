@@ -10,6 +10,14 @@ const (
 	Conflict
 )
 
+// Seen is used only after the corresponding observation succeeded.
+func Seen(present bool) Evidence {
+	if present {
+		return Present
+	}
+	return Absent
+}
+
 type Impact uint8
 
 const (

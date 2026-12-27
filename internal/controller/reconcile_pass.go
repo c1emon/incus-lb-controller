@@ -77,11 +77,11 @@ func (p *reconcilePass) saveBinding(ctx context.Context) (bool, error) {
 	}
 	s := p.s
 	if len(p.b.Families) == 0 {
-		if len(p.b.PendingOperations) != 0 {
-			return false, incus.ErrUncertain
-		}
 		if _, bound := s.Annotations[lbapi.BindingAnnotation]; !bound && !slices.Contains(s.Finalizers, lbapi.ServiceFinalizer) {
 			return false, nil
+		}
+		if err := p.authorizeFinish(ctx, operationSubject{service: s, binding: p.b}, len(p.unrecorded) == 0); err != nil {
+			return false, err
 		}
 		delete(s.Annotations, lbapi.BindingAnnotation)
 		s.Finalizers = slices.DeleteFunc(s.Finalizers, func(f string) bool { return f == lbapi.ServiceFinalizer })

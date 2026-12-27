@@ -125,7 +125,7 @@ func (r *reconcileView) checkApplicants(ctx context.Context, snap incus.Snapshot
 		if released(c) || snap.Index(string(c.UID)) >= 0 {
 			continue
 		}
-		if refers(c, ip) {
+		if responsible(c, ip) {
 			return fmt.Errorf("missing protection %s", c.Name)
 		}
 		if address(c.Spec.VIP) != ip || !r.scope(c) {
@@ -242,7 +242,7 @@ func (r *reconcileView) authorize(ctx context.Context, s *corev1.Service, ip net
 			return snap, incus.ErrConflict
 		}
 		for _, c := range cs {
-			if refers(c, ip) && !released(c) && snap.Index(string(c.UID)) < 0 && c.Spec.Intent != lbapi.IntentRelease {
+			if responsible(c, ip) && snap.Index(string(c.UID)) < 0 && c.Spec.Intent != lbapi.IntentRelease {
 				return snap, errors.New("missing protection on current VIP")
 			}
 		}

@@ -36,7 +36,7 @@ func (r *reconcileView) checkOthers(ctx context.Context, s incus.Snapshot, excep
 		}
 	}
 	for _, c := range cs {
-		if string(c.UID) != except && refers(c, s.VIP) && !released(c) && s.Index(string(c.UID)) < 0 {
+		if string(c.UID) != except && responsible(c, s.VIP) && s.Index(string(c.UID)) < 0 {
 			return errors.New("missing protection marker")
 		}
 	}

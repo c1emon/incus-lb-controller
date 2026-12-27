@@ -19,6 +19,8 @@ func TestRequest(t *testing.T) {
 		{"invalidated", RequestFacts{Observed: a, Reserve: a, Effective: 1, History: Invalidated}, false, State{Invalidated, NoRelease, Held}, false, false},
 		{"deletion", RequestFacts{Observed: Request{"uid", "A", 2}, Reserve: a, Effective: 1, History: Confirmed, Deleting: true}, false, State{Confirmed, NoRelease, Held}, false, true},
 		{"renewal", RequestFacts{Observed: next, Reserve: b, Effective: 2, History: Invalidated}, false, State{First, NoRelease, Held}, true, false},
+		{"pending renewal", RequestFacts{Observed: b, Reserve: b, Previous: a, History: First}, false, State{First, NoRelease, Held}, true, false},
+		{"invalid previous", RequestFacts{Observed: b, Reserve: b, Previous: next, History: First}, false, State{Unknown, NoRelease, Indeterminate}, false, false},
 		{"stale A", RequestFacts{Observed: next, Reserve: a, Effective: 1, History: Confirmed}, false, State{Unknown, NoRelease, Indeterminate}, false, false},
 		{"missing", RequestFacts{Observed: a}, false, State{Unknown, NoRelease, Indeterminate}, false, false},
 		{"resume early", RequestFacts{Observed: b, Releasing: true, ReleaseKey: b, Release: Started}, false, State{First, Started, Releasing}, false, false},
@@ -40,6 +42,11 @@ func TestSkippedRenewalReleaseBoundary(t *testing.T) {
 	f := RequestFacts{Observed: Request{"uid", "C", 3}, Reserve: a, Effective: 1, History: Invalidated, Releasing: true}
 	if f.Derive().Release != Checking {
 		t.Fatal("skipped renewal blocked")
+	}
+	adjacent := f
+	adjacent.Observed = Request{"uid", "A", 2}
+	if adjacent.Derive().Release != Unverified {
+		t.Fatal("same adjacent ID")
 	}
 	for _, change := range []func(*RequestFacts){
 		func(x *RequestFacts) { x.History = Confirmed },

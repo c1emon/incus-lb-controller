@@ -56,7 +56,7 @@ func (r *reconcileView) verifyRecovered(ctx context.Context, s *corev1.Service, 
 			}
 		}
 		for _, c := range cs {
-			if !released(c) && refers(c, ip) && (c.Spec.Intent == lbapi.IntentRelease || c.DeletionTimestamp != nil || !matches(c.Spec.ServiceRef, s)) {
+			if responsible(c, ip) && (c.Spec.Intent == lbapi.IntentRelease || c.DeletionTimestamp != nil || !matches(c.Spec.ServiceRef, s)) {
 				return errors.Join(errLostPublication, errDisputedPublication)
 			}
 		}

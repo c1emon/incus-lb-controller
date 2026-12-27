@@ -212,7 +212,7 @@ func (r *reconcileView) execute(ctx context.Context, old, next incus.Snapshot, o
 func stableClaims(before, after claimSet, subject operationSubject, ip netip.Addr) bool {
 	for _, set := range []claimSet{before, after} {
 		for name, c := range set {
-			if subject.claim != nil && subject.claim.UID == c.UID || address(c.Spec.VIP) != ip && !refers(c, ip) {
+			if subject.claim != nil && subject.claim.UID == c.UID || address(c.Spec.VIP) != ip && !responsible(c, ip) {
 				continue
 			}
 			a, b := before[name], after[name]

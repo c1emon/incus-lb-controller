@@ -46,11 +46,11 @@ const (
 )
 
 type RequestFacts struct {
-	Observed, Reserve, ReleaseKey  Request
-	Deleting, Releasing, Unstarted bool
-	History                        History
-	Effective                      int64
-	Release                        Release
+	Observed, Reserve, ReleaseKey, Previous Request
+	Deleting, Releasing, Unstarted          bool
+	History                                 History
+	Effective                               int64
+	Release                                 Release
 }
 
 type State struct {
@@ -68,6 +68,12 @@ func (f RequestFacts) Derive() State {
 		return bad
 	}
 	h := f.History
+	if old := f.Previous; old != (Request{}) {
+		if !old.valid() || old.UID != f.Reserve.UID || old.ID == f.Reserve.ID || old.Generation+1 != f.Reserve.Generation ||
+			h != First || f.Effective != 0 || f.Unstarted {
+			return bad
+		}
+	}
 	if f.Reserve == (Request{}) {
 		initial := f.Unstarted && !f.Deleting && ((!f.Releasing && f.Observed.Generation == 1) || (f.Releasing && f.Observed.Generation == 2))
 		early := f.Releasing && f.ReleaseKey.Generation == 2 && f.ReleaseKey.Matches(f.Observed, f.Deleting) && (f.Release == Started || f.Release == Complete)
@@ -100,7 +106,9 @@ func (f RequestFacts) Derive() State {
 		// A second renewal requires a matching durable invalidation. Only one
 		// unobserved renewal can precede Release of an invalidated hold.
 		gap := g - f.Reserve.Generation
-		if f.Reserve.valid() && (f.Reserve.ID == f.Observed.ID || gap != 1 && !(gap == 2 && h == Invalidated)) {
+		adjacent := gap == 1 && f.Reserve.ID != f.Observed.ID
+		skipped := gap == 2 && h == Invalidated
+		if f.Reserve.valid() && !adjacent && !skipped {
 			return bad
 		}
 		if f.ReleaseKey == (Request{}) && f.Release == NoRelease && !f.Deleting {
@@ -130,7 +138,7 @@ func (f RequestFacts) Derive() State {
 		return State{First, NoRelease, Held}
 	}
 	duty := Held
-	if h == First && f.Effective == 0 {
+	if h == First && f.Effective == 0 && f.Previous == (Request{}) {
 		duty = Unestablished
 	}
 	return State{h, NoRelease, duty}
