@@ -57,13 +57,34 @@ func claimKeys(obj any) ([]string, error) {
 	if ref := c.Spec.ServiceRef; ref != nil {
 		out = append(out, "service/"+ref.Namespace+"/"+ref.Name)
 	}
-	for _, raw := range []string{c.Spec.VIP, c.Status.CurrentVIP, c.Status.CandidateVIP, c.Status.RetiringVIP} {
-		if a, e := netip.ParseAddr(raw); e == nil {
-			out = append(out, a.String())
-		}
+	for ip := range claimVIPs(&c) {
+		out = append(out, ip.String())
 	}
 	return out, nil
 }
+
+// An address is an interest, never authority to operate on it. A previous
+// VIP can still hold an operation after both the target and slots change.
+func claimVIPs(c *claim) map[netip.Addr]struct{} {
+	ips := map[netip.Addr]struct{}{}
+	add := func(raw string) {
+		if ip := address(raw); ip.IsValid() {
+			ips[ip] = struct{}{}
+		}
+	}
+	add(c.Spec.VIP)
+	add(c.Status.CurrentVIP)
+	add(c.Status.CandidateVIP)
+	add(c.Status.RetiringVIP)
+	if p := c.Status.Protection; p != nil {
+		add(p.VIP)
+	}
+	for raw := range c.Status.PendingOperations {
+		add(raw)
+	}
+	return ips
+}
+
 func (r *Reconciler) startClaimWatch(ctx context.Context, m ctrl.Manager, add func(ctrl.Request)) error {
 	if e := m.GetFieldIndexer().IndexField(ctx, &core.Service{}, interestIndex, r.interests); e != nil {
 		return e
@@ -112,7 +133,7 @@ func (r *Reconciler) startClaimWatch(ctx context.Context, m ctrl.Manager, add fu
 // required even for stop evidence. Never use this partial set to allocate.
 func (r *Reconciler) readStopHints(ctx context.Context, ip netip.Addr, hint *claim) claimSet {
 	set := claimSet{}
-	if hint != nil && address(hint.Spec.VIP) == ip {
+	if hint != nil {
 		set[hint.Name] = hint
 	}
 	if r.watch != nil {
@@ -124,7 +145,7 @@ func (r *Reconciler) readStopHints(ctx context.Context, ip netip.Addr, hint *cla
 			}
 			var c claim
 			if err := r.Reader.Get(ctx, client.ObjectKey{Name: u.GetName()}, &c); err == nil &&
-				c.UID != "" && c.UID == u.GetUID() && c.Generation > 0 && address(c.Spec.VIP) == ip && r.scope(&c) {
+				c.UID != "" && c.UID == u.GetUID() && c.Generation > 0 {
 				set[c.Name] = &c
 			}
 		}

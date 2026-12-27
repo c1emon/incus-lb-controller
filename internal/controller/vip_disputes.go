@@ -12,35 +12,53 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 )
 
-func (r *reconcileView) unresolved(a netip.Addr) bool {
-	return len(r.operations[a]) != 0 || r.inventoryErr != nil || r.disputed[a] || r.Store.Unresolved(a)
+// Severity is monotone within a view. Supplementary GETs and incomplete
+// lists contribute only negative evidence, never records for resume().
+type operationRisk uint8
+
+const (
+	noDispute operationRisk = iota
+	blocksProgress
+	mayAffectForwarding
+)
+
+func pendingRisk(p lbapi.Pending) operationRisk {
+	op := p.Operation
+	if p.EmergencyStop == nil && op != nil {
+		if op.Phase == "Prepared" && op.Outcome == "" || op.Phase == "Settled" && (op.Outcome == "Unsent" || op.Outcome == "Rejected") {
+			return blocksProgress
+		}
+	}
+	return mayAffectForwarding
 }
 
-// Partial reads can add blockers, never establish permission to resume.
+func inventoryRisk(entries []heldOperation) operationRisk {
+	var risk operationRisk
+	for _, h := range entries {
+		risk = max(risk, pendingRisk(h.record))
+	}
+	return risk
+}
+
+func (r *reconcileView) dispute(ip netip.Addr) operationRisk {
+	if r.inventoryErr != nil || r.Store.Unresolved(ip) {
+		return mayAffectForwarding
+	}
+	return max(r.disputed[ip], inventoryRisk(r.operations[ip]))
+}
+
+func (r *reconcileView) unresolved(ip netip.Addr) bool {
+	return r.dispute(ip) != noDispute
+}
+
 func (r *reconcileView) observeStopRisk(ip netip.Addr, claims claimSet, services []core.Service) {
 	set, err := r.inventory(claims, services)
 	if err != nil {
 		r.inventoryErr = errors.Join(r.inventoryErr, err)
 	}
-	if hasForwardingRisk(set[ip]) {
-		r.disputed[ip] = true
+	if extra := inventoryRisk(set[ip]); extra > r.disputed[ip] {
+		r.disputed[ip] = extra
 	}
-}
-
-func (r *reconcileView) forwardingRisk(ip netip.Addr) bool {
-	if r.inventoryErr != nil || r.disputed[ip] || r.Store.Unresolved(ip) {
-		return true
-	}
-	return hasForwardingRisk(r.operations[ip])
-}
-
-func hasForwardingRisk(entries []heldOperation) bool {
-	for _, h := range entries {
-		if h.record == (lbapi.Pending{}) || risk(h.record) {
-			return true
-		}
-	}
-	return false
 }
 
 func (r *reconcileView) recoverDisputes(ctx context.Context, all claimSet) error {
@@ -176,13 +194,21 @@ func stopIdentity(p lbapi.Pending) terminalKey {
 	return terminalKey{subject: p, batch: e.Batch, revision: e.Revision}
 }
 
-func (r *reconcileView) remember(key terminalKey, outcome incus.Outcome) {
-	if r.terminal == nil {
-		r.terminal = map[terminalKey]incus.Outcome{}
-	}
-	r.terminal[key] = outcome
+// Term-local evidence is tied to one exact operation or stop revision.
+// A Claim may have stopped a VIP with an active Service owner.
+type terminalProof struct {
+	outcome incus.Outcome
+	owner   incus.ServiceOwner
 }
-func (r *reconcileView) retrySettlement(ctx context.Context, ip netip.Addr, h heldOperation, key terminalKey, outcome incus.Outcome) error {
+
+func (r *reconcileView) remember(key terminalKey, proof terminalProof) {
+	if r.terminal == nil {
+		r.terminal = map[terminalKey]terminalProof{}
+	}
+	r.terminal[key] = proof
+}
+
+func (r *reconcileView) retrySettlement(ctx context.Context, ip netip.Addr, h heldOperation, key terminalKey, proof terminalProof) error {
 	var s operationSubject
 	switch obj := h.object.(type) {
 	case *claim:
@@ -200,16 +226,12 @@ func (r *reconcileView) retrySettlement(ctx context.Context, ip netip.Addr, h he
 		return incus.ErrConflict
 	}
 	if key.batch != "" {
-		actual, e := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
-		if e != nil {
-			return e
-		}
-		if actual.VIP != ip || actual.Exists && (!actual.RulesKnown || actual.Owner.DeploymentUID != r.DeploymentUID || live.service != nil && actual.Owner != r.serviceOwner(live.service) || live.claim != nil && actual.Owner.UID != "") {
-			return incus.ErrConflict
+		if err := r.verifyStop(ctx, ip, proof.owner); err != nil {
+			return err
 		}
 		_, err = r.saveStop(ctx, live, ip, *h.record.EmergencyStop, true)
 		return err
 	}
-	_, err = r.advance(ctx, live, ip, key.id, "Dispatching", "Settled", outcome)
+	_, err = r.advance(ctx, live, ip, key.id, "Dispatching", "Settled", proof.outcome)
 	return err
 }

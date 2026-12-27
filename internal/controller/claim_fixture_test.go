@@ -141,7 +141,7 @@ func TestRestartOnlySharesServerState(t *testing.T) {
 	f.steps(5)
 	c := makeClaim(t, f, explicit("endpoint", f.get()))
 	old := f.r
-	old.pendingStops = map[stopSubject]lbapi.EmergencyStop{{VIP: vipB}: {}}
+	old.pendingStops = map[stopSubject]pendingStop{{VIP: vipB}: {}}
 	old.metrics = new(controllerMetrics)
 	m.blocked = vipC
 	m.after = func() { t.Fatal("inherited callback") }

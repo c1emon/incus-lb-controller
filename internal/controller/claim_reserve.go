@@ -109,10 +109,7 @@ func (r *reconcileView) qualifyReserve(ctx context.Context, c *claim, snap incus
 
 func (r *reconcileView) reserve(ctx context.Context, c *claim) error {
 	if len(c.Status.PendingOperations) > 0 {
-		if c.Spec.ReleasePolicy == lbapi.ReleasePolicyExplicit {
-			return r.unknown(ctx, c, incus.ErrUncertain)
-		}
-		return incus.ErrUncertain
+		return r.blockedClaim(ctx, c)
 	}
 	ip := address(c.Spec.VIP)
 	uid := string(c.UID)

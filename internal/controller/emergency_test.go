@@ -69,7 +69,7 @@ func TestRetryEmergencyCheckpoint(t *testing.T) {
 	stopped.Rules = incus.Rules{}
 	f.r.Client = failingBindingPatch{f.k}
 	f.r.Store = uncertainCommit{m}
-	if v.emergency(f.ctx, snap, stopped) == nil || len(v.pendingStops) != 1 || len(m.lbs[vipA].rules.Ports) != 0 {
+	if v.emergency(f.ctx, snap, stopped, nil) == nil || len(v.pendingStops) != 1 || len(m.lbs[vipA].rules.Ports) != 0 {
 		t.Fatal("missing fallback")
 	}
 	f.r.Client = f.k

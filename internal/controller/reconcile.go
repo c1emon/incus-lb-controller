@@ -6,9 +6,7 @@ import (
 	"net/netip"
 	"time"
 
-	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/config"
-	"github.com/c1emon/incus-lb-controller/internal/incus"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/tools/cache"
@@ -20,10 +18,10 @@ import (
 // leaderState lives for one manager leadership term. Only the worker
 // changes pending checkpoints.
 type leaderState struct {
-	terminal     map[terminalKey]incus.Outcome
+	terminal     map[terminalKey]terminalProof
 	watch        cache.SharedIndexInformer
 	notify       func(context.Context, []string, client.ObjectKey)
-	pendingStops map[stopSubject]lbapi.EmergencyStop
+	pendingStops map[stopSubject]pendingStop
 	vipReleased  func(context.Context, client.ObjectKey, netip.Addr)
 }
 

@@ -124,7 +124,7 @@ func (r *reconcileView) execute(ctx context.Context, change mutation, c *claim) 
 	if err != nil {
 		return sent, err
 	}
-	r.disputed[ip] = true
+	r.disputed[ip] = mayAffectForwarding
 	sending, err := r.advance(ctx, prepared, ip, op.ID, "Prepared", "Dispatching", "")
 	if err != nil {
 		r.cancelUnsent(ctx, prepared, ip, op.ID)
@@ -143,7 +143,7 @@ func (r *reconcileView) execute(ctx context.Context, change mutation, c *claim) 
 	settled, e := r.advance(ctx, sending, ip, op.ID, "Dispatching", "Settled", outcome)
 	if e != nil {
 		key := terminalIdentity(sending.records()[ip.String()])
-		r.remember(key, outcome)
+		r.remember(key, terminalProof{outcome: outcome})
 		// A concurrent intent change invalidates this pass, but does not
 		// invalidate terminal evidence for the exact operation we sent.
 		live, readErr := sending.reload(ctx, r)
@@ -199,7 +199,7 @@ func stableClaims(before, after claimSet, subject operationSubject, ip netip.Add
 // This executor has not called Incus. Never cancel a different attempt.
 func (r *reconcileView) cancelUnsent(ctx context.Context, s operationSubject, ip netip.Addr, id string) {
 	key := terminalIdentity(s.records()[ip.String()])
-	r.remember(key, incus.Unsent)
+	r.remember(key, terminalProof{outcome: incus.Unsent})
 	live, err := s.reload(ctx, r)
 	if err != nil {
 		return

@@ -81,34 +81,38 @@ func TestPreparedAllowsPartialStop(t *testing.T) {
 }
 
 func TestClaimHintCarriesDispatchRisk(t *testing.T) {
-	f, m := claimFixture(t)
-	f.edit(func(s *core.Service) {
-		s.Spec.Ports = append(s.Spec.Ports, core.ServicePort{Name: "udp", Protocol: "UDP", Port: 53, NodePort: 31053})
-	})
-	f.steps(5)
-	c := makeClaim(t, f, explicit("x", f.get()))
-	v := f.view()
-	a, _ := m.ReadVIP(f.ctx, v.DeploymentUID, vipA)
-	s, e := v.subject(f.ctx, c, a.Owner, vipA)
-	if e != nil {
-		t.Fatal(e)
-	}
-	n := a.Clone()
-	n.Claims[0].InvalidationPending = "Unverified"
-	op := newMutation(a, n).operation(s)
-	s, e = v.prepare(f.ctx, s, vipA, op)
-	if e != nil {
-		t.Fatal(e)
-	}
-	_, e = v.advance(f.ctx, s, vipA, op.ID, "Prepared", "Dispatching", "")
-	if e != nil {
-		t.Fatal(e)
-	}
-	f.edit(func(s *core.Service) { s.Spec.Ports = s.Spec.Ports[1:] })
-	f.restart()
-	f.r.Reader = failedAPIList{f.r.Reader, false}
-	c = attemptClaim(t, f, c)
-	if op := c.Status.PendingOperations[vipA.String()].Operation; len(m.lbs[vipA].rules.Ports) != 0 || op == nil || op.Phase != "Dispatching" {
-		t.Fatal("missed direct Claim operation")
+	for _, outage := range []bool{false, true} {
+		f, m := claimFixture(t)
+		f.edit(func(s *core.Service) {
+			s.Spec.Ports = append(s.Spec.Ports, core.ServicePort{Name: "udp", Protocol: "UDP", Port: 53, NodePort: 31053})
+		})
+		f.steps(5)
+		c := makeClaim(t, f, explicit("x", f.get()))
+		v := f.view()
+		a, _ := m.ReadVIP(f.ctx, v.DeploymentUID, vipA)
+		s, e := v.subject(f.ctx, c, a.Owner, vipA)
+		if e != nil {
+			t.Fatal(e)
+		}
+		n := a.Clone()
+		n.Claims[0].InvalidationPending = "Unverified"
+		op := newMutation(a, n).operation(s)
+		s, e = v.prepare(f.ctx, s, vipA, op)
+		if e != nil {
+			t.Fatal(e)
+		}
+		_, e = v.advance(f.ctx, s, vipA, op.ID, "Prepared", "Dispatching", "")
+		if e != nil {
+			t.Fatal(e)
+		}
+		f.edit(func(s *core.Service) { s.Spec.Ports = s.Spec.Ports[1:] })
+		f.restart()
+		if outage {
+			f.r.Reader = failedAPIList{f.r.Reader, false}
+		}
+		c = attemptClaim(t, f, c)
+		if op := c.Status.PendingOperations[vipA.String()].Operation; len(m.lbs[vipA].rules.Ports) != 0 || op == nil || op.Phase != "Dispatching" {
+			t.Fatal("missed direct Claim operation")
+		}
 	}
 }

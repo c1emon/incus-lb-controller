@@ -105,10 +105,10 @@ func (r *reconcileView) stopAffected(ctx context.Context, c *claim, snap incus.S
 		}
 		b, _ := r.loadBinding(s)
 		if r.forwardingService(ctx, s, b, snap) != nil && !incus.EqualRules(snap.Rules, retainedRules(s, snap.Rules)) {
-			return r.reduce(ctx, snap, s)
+			return r.reduceFor(ctx, snap, s, c)
 		}
 	}
-	return r.reduce(ctx, snap, nil)
+	return r.reduceFor(ctx, snap, nil, c)
 }
 
 // Capture evidence in the same conditional update that stops forwarding.
@@ -136,6 +136,7 @@ func (r *reconcileView) recordStop(ctx context.Context, s incus.Snapshot, n *inc
 		claims = r.stopHints(s.VIP)
 	}
 	r.observeStopRisk(s.VIP, claims, services)
+	claims = claims.forScope(r.Reconciler)
 	// Mark unreadable members conservatively, then attribute each known
 	// request once, regardless of whether its mark needs restoration.
 	for i, m := range s.Claims {

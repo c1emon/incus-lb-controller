@@ -115,7 +115,7 @@ func (r *reconcileView) withdrawReceipt(ctx context.Context, c *claim, cause err
 			return r.invalid(ctx, c)
 		}
 	}
-	if c.Status.Result == lbapi.ResultReserved && c.Spec.Intent != lbapi.IntentRelease || releaseStarted(c) {
+	if c.Status.Result == lbapi.ResultReserved && c.Spec.Intent != lbapi.IntentRelease || releaseStarted(c) || len(c.Status.PendingOperations) != 0 && c.Spec.ReleasePolicy == lbapi.ReleasePolicyExplicit {
 		return r.unknown(ctx, c, cause)
 	}
 	return nil

@@ -136,9 +136,10 @@ func (r *reconcileView) reduceFor(ctx context.Context, snap incus.Snapshot, s *c
 	n.Rules = keep
 	// Attribute events to the unsafe subset before expanding a physical stop.
 	confirmed := r.recordStop(ctx, snap, &n)
-	facts := protection.Facts{Owner: protection.Present, Rules: protection.Present, Pending: protection.Absent, Impact: protection.Revoked, Prunable: s != nil, NoForwardingRisk: !r.forwardingRisk(snap.VIP)}
-	if r.unresolved(snap.VIP) {
-		facts.Pending = protection.Present
+	risk := r.dispute(snap.VIP)
+	facts := protection.Facts{
+		Owner: protection.Present, Rules: protection.Present, Impact: protection.Revoked,
+		Pending: protection.Seen(risk != noDispute), NoForwardingRisk: risk < mayAffectForwarding, Prunable: s != nil,
 	}
 	decision := facts.Decide(protection.Stop)
 	if !decision.Allowed() {
@@ -147,15 +148,11 @@ func (r *reconcileView) reduceFor(ctx context.Context, snap incus.Snapshot, s *c
 	if decision.WholeVIP {
 		n.Rules = incus.Rules{}
 	}
-	sent, err := r.execute(ctx, newMutation(snap, n), nil)
+	c = r.stopClaim(snap, c)
+	sent, err := r.execute(ctx, newMutation(snap, n), c)
 	if err != nil && !sent {
 		n.Claims = n.Claims[:len(snap.Claims)]
-		if snap.Owner.UID == "" {
-			c = r.stopClaim(snap, c)
-		} else {
-			c = nil
-		}
-		err = r.emergencyFor(ctx, snap, n, c)
+		err = r.emergency(ctx, snap, n, c)
 	}
 	if err == nil && r.notify != nil && slices.ContainsFunc(n.Claims, func(m incus.Mark) bool {
 		return m.InvalidationPending != ""
@@ -251,28 +248,72 @@ func (r *reconcileView) shrink(ctx context.Context) error {
 		if !r.allowedAddress(o.VIP) || o.Owner.UID != "" && !r.WatchNamespaces.Contains(o.Owner.Namespace) {
 			continue
 		}
-		snap, err := r.Store.ReadVIP(ctx, r.DeploymentUID, o.VIP)
-		if err != nil || snap.Owner != o.Owner {
-			e = errors.Join(e, err)
-			continue
-		}
-		e = errors.Join(e, r.reduceOwner(ctx, snap))
+		e = errors.Join(e, r.shrinkVIP(ctx, o.VIP, &o.Owner))
 	}
 	return e
 }
 
-func (r *reconcileView) reduceOwner(ctx context.Context, snap incus.Snapshot) error {
-	var live *corev1.Service
-	if o := snap.Owner; o.UID != "" {
-		var s corev1.Service
-		err := r.Reader.Get(ctx, client.ObjectKey{Namespace: o.Namespace, Name: o.Name}, &s)
-		if client.IgnoreNotFound(err) != nil {
-			return err
+// A pending write prevents progress on the Claim, but never prevents
+// checking its own addresses for forwarding that must stop.
+func (r *reconcileView) blockedClaim(ctx context.Context, c *claim) error {
+	var err error
+	for ip := range claimVIPs(c) {
+		if !r.protectionAddress(c, ip) {
+			continue
 		}
-		if err == nil && r.serviceOwner(&s) == o {
-			b, _ := r.loadBinding(&s)
-			live = r.forwardingService(ctx, &s, b, snap)
+		r.observeStopRisk(ip, claimSet{c.Name: c}, nil)
+		if r.unresolved(ip) {
+			err = errors.Join(err, r.shrinkVIP(ctx, ip, nil))
 		}
 	}
-	return r.reduce(ctx, snap, live)
+	return errors.Join(incus.ErrUncertain, err, r.withdrawReceipt(ctx, c, incus.ErrUncertain))
+}
+
+func (r *reconcileView) shrinkVIP(ctx context.Context, ip netip.Addr, expected *incus.ServiceOwner) error {
+	snap, err := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
+	if err != nil || !snap.Exists {
+		return err
+	}
+	o := snap.Owner
+	if snap.VIP != ip || o.DeploymentUID != r.DeploymentUID || expected != nil && o != *expected ||
+		o.UID != "" && !r.WatchNamespaces.Contains(o.Namespace) {
+		return incus.ErrConflict
+	}
+	return r.reduceOwner(ctx, snap)
+}
+
+func (r *reconcileView) reduceOwner(ctx context.Context, snap incus.Snapshot) error {
+	if snap.Owner.UID == "" {
+		return r.reduce(ctx, snap, nil)
+	}
+	s, err := r.stopOwner(ctx, snap.Owner)
+	if err != nil {
+		return err
+	}
+	if s == nil {
+		return r.reduce(ctx, snap, nil)
+	}
+	r.observeStopRisk(snap.VIP, nil, []corev1.Service{*s})
+	b, _ := r.loadBinding(s)
+	return r.reduce(ctx, snap, r.forwardingService(ctx, s, b, snap))
+}
+
+// A positive UID match is usable even during a partial LIST. Absence
+// from that list cannot be substituted for an authoritative NotFound.
+func (r *reconcileView) stopOwner(ctx context.Context, o incus.ServiceOwner) (*corev1.Service, error) {
+	var s corev1.Service
+	err := r.Reader.Get(ctx, client.ObjectKey{Namespace: o.Namespace, Name: o.Name}, &s)
+	if client.IgnoreNotFound(err) != nil {
+		services, listErr := r.serviceInventory(ctx)
+		for i := range services {
+			if r.serviceOwner(&services[i]) == o {
+				return &services[i], nil
+			}
+		}
+		return nil, errors.Join(err, listErr)
+	}
+	if err != nil || r.serviceOwner(&s) != o {
+		return nil, nil
+	}
+	return &s, nil
 }

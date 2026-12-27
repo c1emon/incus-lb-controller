@@ -16,7 +16,7 @@ func TestCutover(t *testing.T) {
 			check := func(context.Context) error { return nil }
 			switch name {
 			case "pending":
-				f.r.pendingStops = map[stopSubject]lbapi.EmergencyStop{{VIP: vipA}: {}}
+				f.r.pendingStops = map[stopSubject]pendingStop{{VIP: vipA}: {}}
 			case "claim":
 				if err := f.k.Create(f.ctx, proposal("old", nil)); err != nil {
 					t.Fatal(err)

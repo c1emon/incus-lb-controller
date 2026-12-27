@@ -57,9 +57,14 @@ type stopSubject struct {
 	ClaimUID string
 }
 
+type pendingStop struct {
+	stop    lbapi.EmergencyStop
+	outcome incus.Outcome
+}
+
 func (r *reconcileView) flushStops(ctx context.Context) bool {
 	changed := false
-	for res, e := range r.pendingStops {
+	for res, pending := range r.pendingStops {
 		c := r.claims.uid(res.ClaimUID)
 		if res.ClaimUID != "" && c == nil {
 			continue
@@ -68,7 +73,11 @@ func (r *reconcileView) flushStops(ctx context.Context) bool {
 		if err != nil {
 			continue
 		}
-		if _, err = r.saveStop(ctx, s, res.VIP, e, false); err == nil {
+		if saved, e := r.saveStop(ctx, s, res.VIP, pending.stop, false); e == nil {
+			p := saved.records()[res.VIP.String()]
+			if pending.outcome != "" && !p.EmergencyStop.Prior {
+				r.remember(stopIdentity(p), terminalProof{outcome: pending.outcome, owner: res.Owner})
+			}
 			delete(r.pendingStops, res)
 			changed = true
 		}
@@ -78,39 +87,43 @@ func (r *reconcileView) flushStops(ctx context.Context) bool {
 
 // The caller has proved a concrete danger. Store.Commit rechecks the
 // original snapshot and ETag. This path may never add a protection member.
-func (r *reconcileView) emergency(ctx context.Context, old, n incus.Snapshot) error {
-	return r.emergencyFor(ctx, old, n, nil)
-}
-func (r *reconcileView) emergencyFor(ctx context.Context, old, n incus.Snapshot, c *claim) error {
+func (r *reconcileView) emergency(ctx context.Context, old, n incus.Snapshot, c *claim) error {
 	ip := old.VIP
 	if !old.Exists || !old.RulesKnown || old.Owner.DeploymentUID != r.DeploymentUID || old.Owner != n.Owner || !n.Exists || !r.allowedAddress(ip) {
 		return incus.ErrConflict
 	}
-	if r.forwardingRisk(ip) {
+	if r.dispute(ip) == mayAffectForwarding {
 		n.Rules = incus.Rules{}
 	}
-	if n.VIP != ip || len(n.Claims) < len(old.Claims) {
+	if n.VIP != ip || len(n.Claims) != len(old.Claims) || !reducesRules(old.Rules, n.Rules) {
 		return incus.ErrConflict
 	}
 	for i, m := range old.Claims {
 		x := n.Claims[i]
-		if x.UID != m.UID || x.Generation != m.Generation || m.InvalidationPending == "Confirmed" && x != m {
+		if x.UID != m.UID || x.Generation != m.Generation || x != m && (m.InvalidationPending == "Confirmed" || x.InvalidationPending != "Unverified" && x.InvalidationPending != "Confirmed") {
 			return incus.ErrConflict
 		}
 	}
-	n.Claims = n.Claims[:len(old.Claims)]
 	res := stopSubject{VIP: ip, Owner: old.Owner}
 	if c != nil {
 		res.ClaimUID = string(c.UID)
 	}
 	e := appendStop(nil)
 	if prior, ok := r.pendingStops[res]; ok {
-		e = appendStop(&prior)
+		e = appendStop(&prior.stop)
 	}
 	s, err := r.subject(ctx, c, old.Owner, ip)
+	// A failed dispatch can have advanced the Claim checkpoint. Refresh
+	// only the same UID, and only for recording a reduction.
+	if err != nil && c != nil {
+		if live, reloadErr := (operationSubject{claim: c}).reload(ctx, r); reloadErr == nil {
+			s, err = r.subject(ctx, live.claim, old.Owner, ip)
+		}
+	}
+	refreshClaim := err == nil && c != nil && c.ResourceVersion == s.claim.ResourceVersion
 	refresh := err == nil && c == nil && r.active != nil && r.active.UID == s.service.UID && r.active.ResourceVersion == s.service.ResourceVersion
 	if err == nil {
-		if risk(s.records()[ip.String()]) {
+		if p, ok := s.records()[ip.String()]; ok && pendingRisk(p) == mayAffectForwarding {
 			n.Rules = incus.Rules{}
 		}
 		if prior := s.records()[ip.String()].EmergencyStop; prior != nil {
@@ -121,30 +134,41 @@ func (r *reconcileView) emergencyFor(ctx context.Context, old, n incus.Snapshot,
 	if err != nil {
 		ctrl.LoggerFrom(ctx).Error(err, "cannot persist emergency stop", "vip", ip.String(), "subject", old.Owner.UID, "batch", e.Batch)
 		if r.pendingStops == nil {
-			r.pendingStops = map[stopSubject]lbapi.EmergencyStop{}
+			r.pendingStops = map[stopSubject]pendingStop{}
 		}
-		r.pendingStops[res] = e
+		r.pendingStops[res] = pendingStop{stop: e}
 	} else {
 		delete(r.pendingStops, res)
 	}
 	blocked := r.unresolved(ip)
-	r.disputed[ip] = true
+	r.disputed[ip] = mayAffectForwarding
 	writeErr := r.Store.Commit(ctx, old, n, "")
 	outcome := incus.MutationOutcome(writeErr)
 	if outcome == incus.Indeterminate || e.Prior {
 		return errors.Join(writeErr, incus.ErrUncertain)
 	}
+	// Keep proof before the first fallible read or checkpoint. A new
+	// leader, a new revision or a batch of attempts cannot reuse it.
+	var key terminalKey
+	if err == nil {
+		key = stopIdentity(s.records()[ip.String()])
+		r.remember(key, terminalProof{outcome: outcome, owner: old.Owner})
+	} else {
+		r.pendingStops[res] = pendingStop{stop: e, outcome: outcome}
+	}
 	if writeErr != nil {
-		actual, readErr := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
-		if readErr != nil || actual.Exists && (!actual.RulesKnown || actual.Owner != old.Owner) {
+		if readErr := r.verifyStop(ctx, ip, old.Owner); readErr != nil {
 			return errors.Join(writeErr, readErr, incus.ErrUncertain)
 		}
 	}
 	if err == nil {
 		clean, clearErr := r.saveStop(ctx, s, ip, e, true)
 		if clearErr != nil {
-			r.remember(stopIdentity(s.records()[ip.String()]), outcome)
-			return clearErr
+			return errors.Join(writeErr, clearErr)
+		}
+		delete(r.terminal, key)
+		if refreshClaim {
+			c.ResourceVersion = clean.claim.ResourceVersion
 		}
 		if refresh {
 			r.active.ResourceVersion = clean.service.ResourceVersion
@@ -158,22 +182,37 @@ func (r *reconcileView) emergencyFor(ctx context.Context, old, n incus.Snapshot,
 	return writeErr
 }
 
-// Only a verified member can carry the stop of an ownerless VIP. A
-// background scan cannot choose between multiple possible initiators.
+func (r *reconcileView) verifyStop(ctx context.Context, ip netip.Addr, owner incus.ServiceOwner) error {
+	actual, err := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
+	if err != nil {
+		return err
+	}
+	if actual.VIP != ip || actual.Exists && (!actual.RulesKnown || actual.Owner != owner) {
+		return incus.ErrConflict
+	}
+	return nil
+}
+
+// Choose once for both the normal and emergency paths. A background
+// scan cannot select an arbitrary Claim for a Service or among siblings.
 func (r *reconcileView) stopClaim(snap incus.Snapshot, c *claim) *claim {
-	if c == nil && len(snap.Claims) == 1 {
+	if c == nil && snap.Owner.UID == "" && len(snap.Claims) == 1 {
 		c = r.claims.uid(snap.Claims[0].UID)
 	}
-	if c == nil {
+	if c == nil || !r.scope(c) || !r.protectionAddress(c, snap.VIP) {
 		return nil
 	}
-	i := snap.Index(string(c.UID))
-	if i < 0 || !r.validProtection(c, snap.VIP, snap.Claims[i].Generation) {
-		return nil
+	if i := snap.Index(string(c.UID)); i >= 0 && r.validProtection(c, snap.VIP, snap.Claims[i].Generation) {
+		return c
 	}
-	return c
-}
-func risk(p lbapi.Pending) bool {
-	op := p.Operation
-	return p.EmergencyStop != nil || op != nil && op.Phase != "Prepared" && !(op.Phase == "Settled" && (op.Outcome == "Unsent" || op.Outcome == "Rejected"))
+	if p, ok := c.Status.PendingOperations[snap.VIP.String()]; ok {
+		p.Operation, p.EmergencyStop = nil, nil
+		if p == r.pendingFor(operationSubject{claim: c}, snap.VIP) {
+			return c
+		}
+	}
+	if r.identified(c) && sameRound(c) && responsible(c, snap.VIP) && ownerMatches(c, snap.Owner) {
+		return c
+	}
+	return nil
 }
