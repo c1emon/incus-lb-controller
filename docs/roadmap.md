@@ -2,11 +2,15 @@
 
 One controller deployment can serve selected application namespaces or the entire Kubernetes cluster on one Incus OVN network. All watched Services share the configured VIP ranges.
 
-## Under discussion
-
-The [VIP reservation draft (中文)](vip-reservation.md) covers per-family Service annotations, independent claims on a VIP, and coordination with External NAT Controller. For the current release, use the [existing Service examples](services.md).
-
 ## Completed milestones
+
+### VIP reservations on main (unreleased)
+
+`main` implements [per-family Service annotations](services.md) and the cluster-scoped [VIPReservationClaim protocol](vip-reservation.md). External NAT can keep a VIP reserved after a Service exits and explicitly release it once the gateway mapping is cleared.
+
+[Single-node Incus OVN tests](vip-validation.md#隔离-incus-验收记录) covered reservation, contention and recovery. [Two M3 handoffs](vip-validation.md#m3-联验记录) verified that the replacement Service received the VIP only after release. These runs covered static IPv4 TCP DNAT on one gateway.
+
+For `v0.3.0`, use the [tagged Service examples](https://github.com/c1emon/incus-lb-controller/blob/v0.3.0/docs/services.md). Read the [upgrade checklist](operations.md#升级前检查) before migrating. Replacing the image alone is unsafe.
 
 ### Service reconciliation in v0.3.0
 

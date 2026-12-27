@@ -1,6 +1,6 @@
 # VIP 保留与 Service 地址声明
 
-**开发分支协议，尚未发布。** 本文记录已确定的需求、与 External NAT Controller 的协议差异及验收范围。v0.3.0 不支持这些示例。参见 [Service 使用说明](services.md)、[安装与排障](claims.md) 和 [验证记录](vip-validation.md)。
+**`main` 已实现本协议，尚未发布。** 本文说明 VIP 保留、与 External NAT Controller 的协作方式及验收范围。使用 v0.3.0 时请参考[该版本的 Service 示例](https://github.com/c1emon/incus-lb-controller/blob/v0.3.0/docs/services.md)。新版参见 [Service 使用说明](services.md)、[安装与排障](claims.md) 和 [验证记录](vip-validation.md)。
 
 ## 目标和边界
 
@@ -8,7 +8,7 @@
 
 即使没有自动地址池，等待同一 VIP 的 Service 也可能在原使用者退出后自动接管。若旧公网映射仍指向该地址，就有跨业务转发风险。删除 Service 时必须能及时停止旧转发，不能要求 Service 等待外部网关恢复。
 
-本阶段将管理类名改为 `incus-lb.clemon.icu/ovn`。沿用现有 namespace 和 VIP CIDR 范围，一个部署管理一个 Incus 项目和 OVN 网络。支持双栈及 TCP、UDP。继续整址互斥，不增加多 Service 共享 VIP、自动选址、地址池或网关适配。M3 联验先覆盖 IPv4 TCP。
+管理类名为 `incus-lb.clemon.icu/ovn`。沿用现有 namespace 和 VIP CIDR 范围，一个部署管理一个 Incus 项目和 OVN 网络。支持双栈及 TCP、UDP。继续整址互斥，不增加多 Service 共享 VIP、自动选址、地址池或网关适配。已完成的 M3 同址交接仅覆盖 IPv4 TCP 静态 DNAT。
 
 ## 已确定的资源模型
 
@@ -284,12 +284,12 @@ spec:
 - **显式释放。** NAT 汇总跨申请、命名空间、网关和未决操作的责任，确认清理完成后写入 `Release` 和新 ID。LB 按问题 5.6 核实并解除本份保护，不要求原 Service 仍存在。消费者核实本轮 `Released` 后，按问题 4.4 移除自己的 Finalizer 并完成删除。
 - **状态与并发。** 回写 `observedGeneration`、`requestID`、`result`、`reason`、`message`、`lastTransitionTime`。核对资源 UID、意图、请求 ID 和代次，按实际状态变化记录时间。写前重读并使用资源版本条件更新。冲突后重新核实，不给旧结果换上新 ID 或代次。接管前须恢复保留，无法排除旧主写入影响时不得开放有争议的地址。
 
-### 与当前代码的差异
+### 迁移前后的协议差异
 
-| 基线 | 需要协调的变化 |
+| 迁移前基线 | 新协议实现 |
 | --- | --- |
-| LB `main@de31c8c` | [输入解析](../internal/controller/desired.go)只支持旧注解。[退出清理](../internal/controller/reconcile_cleanup.go)和[孤儿回收](../internal/controller/reservations.go)都可能删除 LB。保留检查还须覆盖新建、监听更新、等待方接管、换址和归属恢复。 |
-| External NAT `feat/c4-c5-recovery@2fac573` | 当前协议使用 `external-nat.clemon.icu/v1alpha1 VIPReservation`，按端点摘要唯一命名，原 Service UID 和端点必填。切换时需调整查找、监听、准入、失效传播和释放逻辑，允许同一端点存在多份独立 Claim。现有 `internal/controller/exit.go` 先请求删除再移除 Finalizer，新协议按问题 4.4 调整顺序，恢复时也要处理已移除 Finalizer 的待删对象。 |
+| LB `main@de31c8c` 只支持旧注解 | [按地址族解析直接地址和 Claim 引用](../internal/controller/desired.go)。[退出清理](../internal/controller/reconcile_cleanup.go)和[孤儿恢复](../internal/controller/reservations.go)核对归属及保护责任，保留仍受保护的空 LB。 |
+| External NAT `feat/c4-c5-recovery@2fac573` 使用旧 `VIPReservation` | 联测版本 `8026437` 使用 LB 提供的 `VIPReservationClaim`。按问题 4.4 核实本轮 Released 后，先移除消费者 Finalizer 再删除原对象。恢复时也检查已移除 Finalizer 的待删对象。 |
 
 ### 直接切换到新 CRD（问题 4.1）
 
@@ -610,9 +610,9 @@ Claim 为集群级资源，两种方式均通过共用的 ClusterRole 和 Cluste
 
 跨部署迁移时，管理员在目标范围另建 Claim，确认新地址已保留并完成业务迁移后，再删除原普通 Claim。原地址上的其他保留仍按各自的释放策略处理。
 
-## 后续验收重点
+## 验收范围与复验重点
 
-本地覆盖和待执行的现场验证见[验收记录](vip-validation.md)。保留原交接中的 L1–L15。同类输入用参数化测试覆盖，涉及错误转发、提前接管或误删后继资源的故障单独注入。先做本地模拟和隔离控制面验证，再安排真实 Incus 和 M3 联验。
+已完成[本地验证](vip-validation.md)、[单节点 Incus OVN 验证](vip-validation.md#隔离-incus-验收记录)和[两轮 M3 同址交接](vip-validation.md#m3-联验记录)。跨部署竞争、真实 BGP 路由撤告与多节点故障切主未由本轮覆盖。以下保留原交接中的 L1–L15 及复验方法。同类输入用参数化测试覆盖，涉及错误转发、提前接管或误删后继资源的故障单独注入。
 
 ### 1. 地址申请与冲突（L5、L15）
 

@@ -1,5 +1,13 @@
 # 本地验证与现场验收
 
+## VIP 保留与交接
+
+2026-12-27，`main` 上尚未发布的 Claim 协议通过了[单节点 Incus OVN 验证](vip-validation.md#隔离-incus-验收记录)和[两轮 M3 同址交接](vip-validation.md#m3-联验记录)。M3 覆盖单网关 IPv4 TCP 静态 DNAT。两轮均未发现旧流量误投给后继服务，第二轮原后端在交接后仍收到一条旧连接数据。
+
+下文的 sea 双栈记录来自更早版本。新版 Claim 的 UDP、IPv6 和多节点联测仍待验证。
+
+## 本地测试
+
 普通 Go 测试使用生成的证书、模拟的 Kubernetes 对象和本地 Incus HTTP 替身。以下命令运行包含双 manager 接管用例的全仓竞态测试。可通过 `KUBEBUILDER_ASSETS` 指定 envtest 目录，或在 PATH 中提供 `setup-envtest`。脚本会先检查 kube-apiserver 和 etcd 两个可执行文件。
 
 ```sh

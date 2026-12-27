@@ -34,7 +34,7 @@ For both policies, an ingress node must match the configured labels, be Ready an
 
 ## Quick start
 
-See the [draft v0.4.0 release notes](docs/release-v0.4.0.md) for breaking changes, migration steps and pending validation.
+These instructions target `main`. If you run `v0.3.0`, use the [Service examples for that release](https://github.com/c1emon/incus-lb-controller/blob/v0.3.0/docs/services.md). See the [draft v0.4.0 release notes](docs/release-v0.4.0.md) for breaking changes and migration steps.
 
 ### 1. Prepare the environment
 
@@ -139,6 +139,6 @@ Run `./hack/test-envtest.sh` for the full race-enabled test suite. See [local te
 - [Roadmap](docs/roadmap.md) covers completed milestones and plans for multi-network support.
 - [Service examples and troubleshooting (中文)](docs/services.md) covers dual stack, Local traffic policy, VIP changes and status conditions.
 - [Deployment and operations (中文)](docs/operations.md) covers authentication, RBAC, configuration changes, [per-Pod metrics](docs/operations.md#抓取控制器指标), recovery and downgrade.
-- [Testing and field validation (中文)](docs/validation.md) describes the local test suite and links to results from a dual-stack K3s deployment.
-
-See [VIP claim administration](docs/claims.md) and [local validation and M3 handoff](docs/vip-validation.md).
+- [VIP claim administration (中文)](docs/claims.md) covers consumer permissions, explicit release and recovery.
+- [Testing and field validation (中文)](docs/validation.md) covers local test prerequisites and earlier dual-stack K3s results.
+- [VIP reservation tests (中文)](docs/vip-validation.md) cover single-node Incus OVN and two IPv4 TCP handoffs with External NAT and OPNsense. Neither run delivered A's traffic to B. An existing connection still delivered data to A after the second handoff.
