@@ -87,6 +87,10 @@ func TestSourceErrorNamesActualAnnotation(t *testing.T) {
 			t.Fatal("expected Claim annotation", err)
 		}
 	}
+	s.Annotations[ref] = strings.Repeat("a", 40*1024)
+	if _, err := RequestedVIPs(s, f.r.Allowed); err == nil || len(err.Error()) > 1024 || !strings.Contains(err.Error(), ref) {
+		t.Fatal("invalid reference must produce a bounded diagnostic")
+	}
 }
 
 func TestOneFamilyAndStaleMapping(t *testing.T) {

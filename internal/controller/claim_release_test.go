@@ -189,6 +189,33 @@ func TestReleaseCannotEraseUnreportedPost(t *testing.T) {
 	}
 }
 
+func TestExplicitReleaseRequiresNoOtherMarkedAddress(t *testing.T) {
+	f, m := claimFixture(t)
+	f.steps(5)
+	c := makeClaim(t, f, explicit("hold", f.get()))
+	if c.Status.Result != lbapi.ResultReserved {
+		t.Fatal(c.Status)
+	}
+	m.lbs[vip6] = storedLB{deploymentUID: f.r.DeploymentUID}
+	m.marks[vip6] = []incus.Mark{{UID: string(c.UID), Generation: 1}}
+	c.Generation++
+	c.Spec.Intent, c.Spec.RequestID = lbapi.IntentRelease, "release"
+	if err := f.k.Update(f.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	c = runClaim(t, f, c, 1)
+	f.restart()
+	c = attemptClaim(t, f, c)
+	if released(c) || c.Status.Reason != lbapi.ReasonReleaseInProgress || len(m.marks[vip6]) != 1 {
+		t.Fatal("ignored or modified an unexpected Claim location", c.Status)
+	}
+	delete(m.marks, vip6)
+	delete(m.lbs, vip6)
+	if c = runClaim(t, f, c, 2); !released(c) {
+		t.Fatal(c.Status)
+	}
+}
+
 func TestReleaseReceiptAfterForeignSuccession(t *testing.T) {
 	for _, residual := range []bool{false, true} {
 		f, m := claimFixture(t)

@@ -89,7 +89,7 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 		return true, r.unknown(ctx, c, e)
 	}
 	i := s.Index(uid)
-	if len(s.Rules.Ports) > 0 && (r.unresolved(ip) || i >= 0 && s.Claims[i].InvalidationPending != "") {
+	if len(s.Rules.Ports) > 0 && (r.unresolved(ip) || i >= 0 && s.Claims[i].InvalidationPending != "" && hasEndpoint(c, s.Rules)) {
 		services, err := r.services(ctx)
 		if err != nil || forwardingIssue(c, s, services) != "" {
 			if err := r.stopAffected(ctx, c, s, services); err != nil {
@@ -180,16 +180,10 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 			generation = c.Generation - 1
 		}
 		mark := incus.Mark{UID: uid, Generation: generation}
-		if !knownInvalid && !restoreHold && s.Exists {
+		if !knownInvalid && !restoreHold && s.Exists && !hasEndpoint(c, s.Rules) {
 			// A stop during a Claim outage may have had neither a mark
 			// nor a readable Claim to associate with the lost endpoint.
 			mark.InvalidationPending = "Unverified"
-			for _, port := range s.Rules.Ports {
-				if endpoint(c, port.Protocol, port.ListenPort) {
-					mark.InvalidationPending = ""
-					break
-				}
-			}
 		}
 		n.Claims = append(n.Claims, mark)
 		if err := r.commit(ctx, s, n, ""); err != nil {

@@ -9,6 +9,47 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 )
 
+func TestPartialStopDuringServiceListFailure(t *testing.T) {
+	f, m := claimFixture(t)
+	f.edit(func(s *corev1.Service) {
+		s.Spec.Ports = []corev1.ServicePort{
+			{Name: "tcp", Protocol: corev1.ProtocolTCP, Port: 443, NodePort: 31443},
+			{Name: "udp", Protocol: corev1.ProtocolUDP, Port: 443, NodePort: 31444},
+		}
+	})
+	f.steps(5)
+	tcp, udp := explicit("tcp", f.get()), explicit("udp", f.get())
+	tcp.Spec.ServicePort, udp.Spec.ServicePort = 443, 443
+	udp.Spec.Protocol = lbapi.ProtocolUDP
+	tcp, udp = makeClaim(t, f, tcp), makeClaim(t, f, udp)
+	if tcp.Status.Result != lbapi.ResultReserved || udp.Status.Result != lbapi.ResultReserved {
+		t.Fatal(tcp.Status, udp.Status)
+	}
+	f.edit(func(s *corev1.Service) { s.Spec.Ports[0].NodePort++ })
+	r := f.view()
+	f.r.Reader = unavailableServiceInventory{f.r.Reader}
+	for pass := range 2 {
+		// The second pass handles the pending TCP event while LIST is still down.
+		_ = r.reserve(f.ctx, tcp)
+		tcp = runClaim(t, f, tcp, 0)
+		if ports := m.lbs[vipA].rules.Ports; len(ports) != 1 || ports[0].Protocol != "udp" {
+			t.Fatalf("pass %d: expected only UDP, got %v", pass, ports)
+		}
+		if len(m.marks[vipA]) != 2 {
+			t.Fatal("lost protection")
+		}
+		for _, mark := range m.marks[vipA] {
+			if mark.UID == "tcp" && mark.InvalidationPending != "Unverified" || mark.UID == "udp" && mark.InvalidationPending != "" {
+				t.Errorf("pass %d: wrong stop attribution %+v", pass, mark)
+			}
+		}
+	}
+	f.restart()
+	if udp = runClaim(t, f, udp, 2); udp.Status.Result != lbapi.ResultReserved {
+		t.Fatal(udp.Status)
+	}
+}
+
 func TestStopEvidenceSurvivesFailover(t *testing.T) {
 	for _, offline := range []bool{true, false} {
 		name := "confirmed"

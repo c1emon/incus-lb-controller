@@ -45,6 +45,15 @@ func (r *reconcileView) release(ctx context.Context, c *claim) error {
 	if snap.Unmarked() || snap.Index(string(c.UID)) >= 0 || r.unresolved(ip) {
 		return r.unknown(ctx, c, errors.New("release incomplete"))
 	}
+	// An explicit Claim cannot move. A second location is evidence of
+	// inconsistent ownership, never authority to edit that other LB.
+	locations, err := r.locations(ctx, c)
+	if err != nil {
+		return r.unknown(ctx, c, err)
+	}
+	if len(locations) != 0 {
+		return r.unknown(ctx, c, errors.New("Claim mark remains in the VIP inventory"))
+	}
 	if e = r.report(ctx, c, receipt{}, lbapi.ResultReleased, lbapi.ReasonReleaseComplete, "protection removed"); e != nil {
 		return e
 	}

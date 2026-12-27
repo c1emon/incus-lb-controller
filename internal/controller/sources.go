@@ -57,7 +57,7 @@ func (cs claimSet) resolve(s *core.Service, allowed []netip.Prefix) (map[core.IP
 		if ref {
 			c := cs[name]
 			if c == nil || c.Spec.RequireAllocated || c.Spec.Intent == lbapi.IntentRelease || c.DeletionTimestamp != nil || !matches(c.Spec.ServiceRef, s) {
-				fail("missing or unauthorized Claim " + name)
+				fail("missing or unauthorized Claim")
 				continue
 			}
 			raw = c.Spec.VIP

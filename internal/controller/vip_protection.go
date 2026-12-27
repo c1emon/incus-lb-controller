@@ -15,6 +15,15 @@ func endpoint(c *claim, proto, port string) bool {
 	return c.Spec.Protocol == "" || strings.EqualFold(c.Spec.Protocol, proto) && strconv.Itoa(int(c.Spec.ServicePort)) == port
 }
 
+func hasEndpoint(c *claim, rules incus.Rules) bool {
+	for _, p := range rules.Ports {
+		if endpoint(c, p.Protocol, p.ListenPort) {
+			return true
+		}
+	}
+	return false
+}
+
 // Attribute only a listener that demonstrably forwarded for another UID.
 // A removed Service port or a backend outage alone is not invalidation.
 func forwardingIssue(c *claim, s incus.Snapshot, others []corev1.Service) string {
@@ -70,12 +79,8 @@ func forwardingIssue(c *claim, s incus.Snapshot, others []corev1.Service) string
 // alone does not establish an interruption.
 func (r *reconcileView) stopEvidence(c *claim, s incus.Snapshot, services []corev1.Service, listErr error) string {
 	issue := forwardingIssue(c, s, services)
-	if listErr != nil && issue != "Confirmed" {
-		for _, p := range s.Rules.Ports {
-			if endpoint(c, p.Protocol, p.ListenPort) {
-				return "Unverified"
-			}
-		}
+	if listErr != nil && issue != "Confirmed" && hasEndpoint(c, s.Rules) {
+		return "Unverified"
 	}
 	if issue == "Unverified" && s.Owner.UID != "" && len(r.WatchNamespaces) == 0 {
 		return ""
@@ -101,6 +106,20 @@ func (r *reconcileView) stopAffected(ctx context.Context, c *claim, snap incus.S
 
 // Capture evidence in the same conditional update that stops forwarding.
 func (r *reconcileView) recordStop(ctx context.Context, s incus.Snapshot, n *incus.Snapshot) (direct []*claim) {
+	// retainedRules preserves listener order. Attribute only removed
+	// listeners, using their old backends to identify any misrouting.
+	if len(n.Rules.Ports) > 0 {
+		var stopped incus.Rules
+		kept := n.Rules.Ports
+		for _, p := range s.Rules.Ports {
+			if len(kept) > 0 && kept[0].Protocol == p.Protocol && kept[0].ListenPort == p.ListenPort && slices.Equal(kept[0].TargetBackend, p.TargetBackend) {
+				kept = kept[1:]
+				continue
+			}
+			stopped.Ports = append(stopped.Ports, p)
+		}
+		s.Rules.Ports = stopped.Ports
+	}
 	if len(s.Rules.Ports) == 0 {
 		return nil
 	}
