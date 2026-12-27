@@ -10,6 +10,7 @@ import (
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	"github.com/c1emon/incus-lb-controller/internal/protection"
 	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func endpoint(c *claim, proto, port string) bool {
@@ -82,6 +83,8 @@ func (r *Reconciler) stopEvidence(c *claim, s incus.Snapshot, services []corev1.
 		return ""
 	}
 	switch endpointImpact(c, s, services) {
+	case protection.Legal:
+		return ""
 	case protection.Misdirected:
 		return "Confirmed"
 	case protection.Uncertain:
@@ -131,12 +134,15 @@ func (r *reconcileView) recordStop(ctx context.Context, s incus.Snapshot, n *inc
 		return nil
 	}
 	services, err := r.serviceInventory(ctx)
-	claims := r.claims
-	if claims == nil && r.stopHints != nil {
-		claims = r.stopHints(s.VIP)
+	// A failed namespace does not negate an exact original owner.
+	if o := s.Owner; err != nil && o.UID != "" && r.WatchNamespaces.Contains(o.Namespace) && !slices.ContainsFunc(services, func(x corev1.Service) bool { return r.serviceOwner(&x) == o }) {
+		var owner corev1.Service
+		if e := r.Reader.Get(ctx, client.ObjectKey{Namespace: o.Namespace, Name: o.Name}, &owner); e == nil && r.serviceOwner(&owner) == o {
+			services = append(services, owner)
+		}
 	}
+	claims := r.stopClaims(s.VIP)
 	r.observeOperations(claims, services, terminalKey{})
-	claims = claims.forScope(r.Reconciler)
 	// Mark unreadable members conservatively, then attribute each known
 	// request once, regardless of whether its mark needs restoration.
 	for i, m := range s.Claims {
@@ -154,11 +160,8 @@ func (r *reconcileView) recordStop(ctx context.Context, s incus.Snapshot, n *inc
 		}
 		uid := string(c.UID)
 		i := s.Index(uid)
-		if i >= 0 && s.Claims[i].InvalidationPending == "Confirmed" {
-			continue
-		}
-		if !r.identified(c) || !sameRound(c) || i >= 0 && s.Claims[i].Generation != protectionGeneration(c) {
-			if i >= 0 {
+		if !r.identified(c) || !sameRound(c) {
+			if i >= 0 && s.Claims[i].InvalidationPending != "Confirmed" {
 				n.Claims[i].InvalidationPending = "Unverified"
 			}
 			continue
@@ -170,8 +173,12 @@ func (r *reconcileView) recordStop(ctx context.Context, s incus.Snapshot, n *inc
 		if issue == "Confirmed" && history == protection.Confirmed {
 			confirmed = append(confirmed, c)
 		}
+		// A stale mark cannot carry or disprove a newly observed
+		// interruption of the current request.
 		if i >= 0 {
-			n.Claims[i].InvalidationPending = issue
+			if s.Claims[i].Generation == protectionGeneration(c) && s.Claims[i].InvalidationPending != "Confirmed" {
+				n.Claims[i].InvalidationPending = issue
+			}
 		} else if history == protection.Confirmed && !r.unresolved(s.VIP) && !r.incompleteView && r.verifyLocation(ctx, c, s.VIP, 0) == nil {
 			n.Claims = append(n.Claims, incus.Mark{UID: uid, Generation: protectionGeneration(c), InvalidationPending: issue})
 		}

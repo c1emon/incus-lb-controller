@@ -21,6 +21,7 @@ type reconcileView struct {
 	openWrites     map[netip.Addr]bool          // this executor's unsettled attempts
 	operations     operationSet
 	inventoryErr   error
+	observationErr error
 }
 
 // A single pass owns a fresh view. Event indexes never authorize mutations.

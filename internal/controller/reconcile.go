@@ -50,7 +50,7 @@ func (r *Reconciler) warn(s *corev1.Service, reason, message string) {
 
 // A direct Service read and resourceVersion-guarded writes prevent an older
 // request from publishing a candidate after an annotation or policy change.
-func (controller *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (controller *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, reconcileErr error) {
 	var admissionErr error
 	if controller.CheckAdmission != nil {
 		admissionErr = controller.CheckAdmission(ctx)
@@ -65,6 +65,11 @@ func (controller *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		r, viewErr = controller.view(ctx)
 	}
 	viewErr = errors.Join(viewErr, admissionErr)
+	defer func() {
+		if r.observationErr != nil {
+			reconcileErr = errors.Join(reconcileErr, r.observationErr)
+		}
+	}()
 	claimCtx := ctx
 	var hint *claim
 	if viewErr != nil {

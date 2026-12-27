@@ -186,7 +186,7 @@ func (r *reconcileView) reserve(ctx context.Context, c *claim) error {
 	}
 	snap, e := r.safeSnapshot(ctx, ip)
 	if c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete {
-		if err := r.beforeRepair(ctx, c, ip, snap, e); err != nil {
+		if err := r.beforeRepair(c, snap); err != nil {
 			return err
 		}
 	}

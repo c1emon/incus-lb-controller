@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
 	"github.com/c1emon/incus-lb-controller/internal/protection"
 	corev1 "k8s.io/api/core/v1"
@@ -80,7 +81,7 @@ func (r *reconcileView) applyService(ctx context.Context, s *corev1.Service, ip 
 }
 
 func (r *reconcileView) closeVIP(ctx context.Context, owner incus.ServiceOwner, ip netip.Addr) error {
-	snap, e := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
+	snap, e := r.observeVIP(ctx, ip)
 	if e != nil || snap.Owner != owner || !snap.Exists {
 		return e
 	}
@@ -166,7 +167,8 @@ func (r *reconcileView) reduceFor(ctx context.Context, snap incus.Snapshot, s *c
 	// a direct invalidation. Never lose a known interruption on write failure.
 	writeErr := err
 	for _, c := range confirmed {
-		if writeErr != nil || n.Index(string(c.UID)) < 0 {
+		i := n.Index(string(c.UID))
+		if writeErr != nil || i < 0 || n.Claims[i].Generation != protectionGeneration(c) || n.Claims[i].InvalidationPending != "Confirmed" {
 			err = errors.Join(err, r.persistInterruption(ctx, c))
 		}
 	}
@@ -182,7 +184,7 @@ func (r *reconcileView) prune(ctx context.Context, s *corev1.Service) error {
 		if !r.allowedAddress(ip) {
 			continue
 		}
-		snap, e := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
+		snap, e := r.observeVIP(ctx, ip)
 		if errors.Is(e, incus.ErrConflict) {
 			continue
 		}
@@ -196,6 +198,12 @@ func (r *reconcileView) prune(ctx context.Context, s *corev1.Service) error {
 			continue
 		}
 		if snap.Owner != r.serviceOwner(s) {
+			// A different same-deployment owner is not a successor
+			// while an explicit hold excludes that user. Reduce only
+			// under the actual Incus identity, never the queued Service.
+			if r.excludedOwner(snap) {
+				err = errors.Join(err, r.reduce(ctx, snap, nil))
+			}
 			continue
 		}
 		live := r.forwardingService(ctx, s, b, snap)
@@ -204,6 +212,22 @@ func (r *reconcileView) prune(ctx context.Context, s *corev1.Service) error {
 		}
 	}
 	return err
+}
+
+func (r *reconcileView) excludedOwner(snap incus.Snapshot) bool {
+	if snap.Owner.DeploymentUID != r.DeploymentUID || snap.Owner.UID == "" || !r.WatchNamespaces.Contains(snap.Owner.Namespace) {
+		return false
+	}
+	for _, c := range r.stopClaims(snap.VIP) {
+		if c.Spec.Intent != lbapi.IntentReserve || address(c.Spec.VIP) != snap.VIP || !r.identified(c) || !sameRound(c) || ownerMatches(c, snap.Owner) {
+			continue
+		}
+		state := requestFacts(c).Derive()
+		if state.History == protection.Confirmed || state.History == protection.Invalidated {
+			return true
+		}
+	}
+	return false
 }
 
 // Called only after verifying the complete Incus owner. A failed Claim
@@ -219,7 +243,7 @@ func (r *reconcileView) forwardingService(ctx context.Context, s *corev1.Service
 		r.metrics.setCleanup(snap.Reservation, source, true)
 		return nil
 	}
-	if in.shutdown() || removedFromSpec(s, f) {
+	if in.shutdown() || removedFromSpec(s, f) || r.excludedOwner(snap) {
 		return nil
 	}
 	records, sources := readPublications(s)
@@ -286,7 +310,7 @@ func (r *reconcileView) blockedClaim(ctx context.Context, c *claim) error {
 }
 
 func (r *reconcileView) shrinkVIP(ctx context.Context, ip netip.Addr, expected *incus.ServiceOwner) error {
-	snap, err := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
+	snap, err := r.observeVIP(ctx, ip)
 	if err != nil || !snap.Exists {
 		return err
 	}

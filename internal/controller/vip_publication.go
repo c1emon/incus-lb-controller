@@ -42,7 +42,7 @@ func (r *reconcileView) checkPublication(ctx context.Context, s *corev1.Service,
 // A committed status alone cannot promote a candidate across authorization
 // changes. The same test applies when part or all of the binding was lost.
 func (r *reconcileView) verifyRecovered(ctx context.Context, s *corev1.Service, ip netip.Addr) error {
-	snap, e := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
+	snap, e := r.observeVIP(ctx, ip)
 	cs, err := r.progressInventory(ctx, ip)
 	if err != nil {
 		return err

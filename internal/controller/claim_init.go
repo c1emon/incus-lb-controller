@@ -88,7 +88,7 @@ func (r *reconcileView) initializeExplicit(ctx context.Context, c *claim) error 
 	}
 	// Initializing must not defer emergency pruning of a verified stale listener.
 	if !release {
-		snap, e := r.Store.ReadVIP(ctx, r.DeploymentUID, address(c.Spec.VIP))
+		snap, e := r.observeVIP(ctx, address(c.Spec.VIP))
 		if e == nil && snap.Exists && snap.RulesKnown && snap.Owner.DeploymentUID == r.DeploymentUID && ownerMatches(c, snap.Owner) && hasEndpoint(c, snap.Rules) {
 			return r.reduceOwner(ctx, snap)
 		}

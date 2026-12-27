@@ -106,7 +106,7 @@ func (r *reconcileView) drop(ctx context.Context, c *claim, ip netip.Addr) error
 	if !r.protectionAddress(c, ip) || r.unresolved(ip) {
 		return errors.New("cleanup address unverified")
 	}
-	s, e := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
+	s, e := r.observeVIP(ctx, ip)
 	cleaning := c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete || releaseStarted(c)
 	// Missing status cannot prove that an unreadable successor has no mark.
 	if errors.Is(e, incus.ErrConflict) && cleaning && r.verifiedSuccessor(s, c, ip) {

@@ -21,7 +21,7 @@ func (r *reconcileView) protectPrevious(ctx context.Context, c *claim) (int64, e
 		return 0, errors.New("unverified previous VIP")
 	}
 	snap, err := r.safeSnapshot(ctx, ip)
-	if e := r.beforeRepair(ctx, c, ip, snap, err); e != nil || err != nil {
+	if e := r.beforeRepair(c, snap); e != nil || err != nil {
 		return 0, errors.Join(e, err)
 	}
 	g := c.Status.CurrentVIPGeneration
@@ -76,7 +76,7 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 	o := r.snapshotObservation(c, s, e)
 	if e != nil {
 		if state.Observe(o).History == protection.Invalidated {
-			return true, r.invalid(ctx, c)
+			return true, r.persistInterruption(ctx, c)
 		}
 		return true, r.unknown(ctx, c, e)
 	}
@@ -103,7 +103,7 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 		}
 	}
 	if state.History == protection.Confirmed && state.Observe(o).History == protection.Invalidated {
-		return true, r.invalid(ctx, c)
+		return true, r.persistInterruption(ctx, c)
 	}
 	if i >= 0 && s.Claims[i].InvalidationPending != "" {
 		m := s.Claims[i]
@@ -149,14 +149,6 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 		return true, incus.ErrConflict
 	}
 	if i < 0 {
-		// Do not mask an interruption for a sibling by immediately rebuilding.
-		for _, other := range r.claims {
-			if other.UID != c.UID && address(other.Spec.VIP) == ip && other.Spec.Intent == lbapi.IntentReserve && requestFacts(other).Derive().History == protection.Confirmed && !s.Exists {
-				if err := r.invalid(ctx, other); err != nil {
-					return true, err
-				}
-			}
-		}
 		if e = r.fresh(ctx, c); e != nil {
 			return true, e
 		}
@@ -193,27 +185,19 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 	return true, r.confirm(ctx, c, st, s, o)
 }
 
-// Report all demonstrable interruptions before any ordinary repair can
-// obscure the original disappearance. Successful siblings are idempotent.
-// Use the actual write precondition, never an earlier independent read.
-func (r *reconcileView) beforeRepair(ctx context.Context, c *claim, ip netip.Addr, s incus.Snapshot, e error) error {
-	var failures error
-	for _, x := range r.claims {
-		if x.UID == c.UID || x.Spec.Intent != lbapi.IntentReserve || address(x.Spec.VIP) != ip || requestFacts(x).Derive().History != protection.Confirmed {
+// observeVIP has already applied conclusive evidence. Unknown or stale
+// events still forbid ordinary repair of a sibling.
+func (r *reconcileView) beforeRepair(c *claim, s incus.Snapshot) error {
+	for _, m := range s.Claims {
+		if m.InvalidationPending == "" || m.UID == string(c.UID) {
 			continue
 		}
-		if requestFacts(x).Derive().Observe(r.snapshotObservation(x, s, e)).History == protection.Invalidated {
-			failures = errors.Join(failures, r.invalid(ctx, x))
-			continue
-		}
-		if e != nil {
-			return e
-		}
-		if i := s.Index(string(x.UID)); i >= 0 && s.Claims[i].InvalidationPending != "" {
+		x := r.claims.uid(m.UID)
+		if x != nil && x.Spec.Intent == lbapi.IntentReserve && address(x.Spec.VIP) == s.VIP && requestFacts(x).Derive().History == protection.Confirmed {
 			return errors.New("unreported protection event")
 		}
 	}
-	return failures
+	return nil
 }
 
 func (r *reconcileView) locations(ctx context.Context, c *claim) (map[netip.Addr]int64, error) {
@@ -229,7 +213,7 @@ func (r *reconcileView) locations(ctx context.Context, c *claim) (map[netip.Addr
 	}
 	out := map[netip.Addr]int64{}
 	for _, entry := range entries {
-		s, e := r.Store.ReadVIP(ctx, r.DeploymentUID, entry.VIP)
+		s, e := r.observeVIP(ctx, entry.VIP)
 		if e != nil {
 			return nil, e
 		}
@@ -297,7 +281,7 @@ func (r *reconcileView) priorDestination(ctx context.Context, c *claim, ip netip
 	if !r.protectionAddress(c, ip) {
 		return 0, errors.New("invalid previous destination")
 	}
-	snap, e := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
+	snap, e := r.observeVIP(ctx, ip)
 	if errors.Is(e, incus.ErrConflict) && r.verifiedSuccessor(snap, c, ip) {
 		return 0, nil
 	}

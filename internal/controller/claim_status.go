@@ -114,7 +114,7 @@ func (r *reconcileView) withdrawReceipt(ctx context.Context, c *claim, cause err
 	if c.Spec.Intent == lbapi.IntentReserve && requestFacts(c).Derive().History == protection.Confirmed {
 		ip := address(c.Spec.VIP)
 		readCtx, cancel := context.WithTimeout(ctx, time.Second)
-		s, err := r.Store.ReadVIP(readCtx, r.DeploymentUID, ip)
+		s, err := r.observeVIP(readCtx, ip)
 		cancel()
 		o := r.snapshotObservation(c, s, err)
 		if o.Rules == protection.Present && hasEndpoint(c, s.Rules) {

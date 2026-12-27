@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"net/netip"
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
@@ -58,8 +59,44 @@ func (r *Reconciler) snapshotObservation(c *claim, s incus.Snapshot, readErr err
 	return o
 }
 
-// If the stop failed, its PUT cannot be relied upon to carry the event.
-// A checkpoint may have changed resourceVersion, so attest the original
+// Apply each business observation to every confirmed instance on the VIP.
+// Loss is address-wide. Each Claim handles its own marker events. A failed
+// receipt blocks repair but must not suppress a necessary safety stop.
+func (r *reconcileView) observeVIP(ctx context.Context, ip netip.Addr) (incus.Snapshot, error) {
+	s, err := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
+	if s.VIP != ip || err != nil && !errors.Is(err, incus.ErrConflict) {
+		return s, err
+	}
+	for _, c := range r.stopClaims(ip) {
+		if address(c.Spec.VIP) != ip || c.Spec.Intent != lbapi.IntentReserve {
+			continue
+		}
+		state := requestFacts(c).Derive()
+		if state.History != protection.Confirmed {
+			continue
+		}
+		o := r.snapshotObservation(c, s, err)
+		if o.Reservation == protection.Present || state.Observe(o).History != protection.Invalidated {
+			continue
+		}
+		if e := r.persistInterruption(ctx, c); e != nil {
+			r.disputed[ip] = max(r.disputed[ip], blocksProgress)
+			r.observationErr = errors.Join(r.observationErr, e)
+		}
+	}
+	return s, err
+}
+
+func (r *reconcileView) stopClaims(ip netip.Addr) claimSet {
+	if r.claims == nil && r.stopHints != nil {
+		hints := r.stopHints(ip)
+		r.observeOperations(hints, nil, terminalKey{})
+		return hints.forScope(r.Reconciler)
+	}
+	return r.claims
+}
+
+// A checkpoint may have changed resourceVersion. Attest the original
 // request again and retain all current operation records in the status CAS.
 func (r *reconcileView) persistInterruption(ctx context.Context, original *claim) error {
 	var live claim

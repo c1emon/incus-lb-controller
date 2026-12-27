@@ -30,14 +30,19 @@ func (r *reconcileView) serviceInventory(ctx context.Context) ([]corev1.Service,
 		ns = []string{""}
 	}
 	var services []corev1.Service
+	var failures error
 	for _, n := range ns {
 		var list corev1.ServiceList
 		if e := r.Reader.List(ctx, &list, client.InNamespace(n)); e != nil {
-			return services, e
+			failures = errors.Join(failures, e)
+			if ctx.Err() != nil {
+				break
+			}
+			continue
 		}
 		services = append(services, list.Items...)
 	}
-	return services, nil
+	return services, failures
 }
 
 func (r *reconcileView) userEvidence(s *corev1.Service, ip netip.Addr) bool {

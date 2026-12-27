@@ -165,7 +165,7 @@ func (c *reconcileView) recoverReservation(ctx context.Context, res incus.Reserv
 	}
 	// A listing is only a hint. Never attach cleanup to a replacement UID.
 	c.metrics.setCleanup(res, orphanCleanup, true)
-	snap, readErr := c.Store.ReadVIP(ctx, c.DeploymentUID, res.VIP)
+	snap, readErr := c.observeVIP(ctx, res.VIP)
 	if readErr != nil && !errors.Is(readErr, incus.ErrConflict) {
 		return false, readErr
 	}
