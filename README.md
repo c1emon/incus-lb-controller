@@ -34,6 +34,8 @@ For both policies, an ingress node must match the configured labels, be Ready an
 
 ## Quick start
 
+See the [draft v0.4.0 release notes](docs/release-v0.4.0.md) for breaking changes, migration steps and pending validation.
+
 ### 1. Prepare the environment
 
 This checkout includes an unreleased, breaking API change. Use a **new installation in an isolated test environment** with an image built from this checkout and matching manifests. The v0.3.0 image cannot process these Services or Claims. For an existing installation, read the [migration steps](docs/operations.md#升级前检查) first.
