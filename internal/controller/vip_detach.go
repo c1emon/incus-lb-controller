@@ -7,6 +7,7 @@ import (
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
+	"github.com/c1emon/incus-lb-controller/internal/protection"
 )
 
 // Check both sides before removing an identity. Never infer a free address
@@ -30,7 +31,7 @@ func (r *reconcileView) checkOthers(ctx context.Context, s incus.Snapshot, excep
 			return errors.New("unverified remaining protection")
 		}
 		if except == "" && (m.InvalidationPending != "" ||
-			c.Spec.Intent == lbapi.IntentReserve && history(c) == lbapi.ReasonPreviouslyReserved && !ownerMatches(c, s.Owner)) {
+			c.Spec.Intent == lbapi.IntentReserve && requestFacts(c).Derive().History == protection.Confirmed && !ownerMatches(c, s.Owner)) {
 			return errors.New("unreported protection interruption")
 		}
 	}

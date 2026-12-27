@@ -128,17 +128,24 @@ func TestOrphanReservationRecoveredAfterRestart(t *testing.T) {
 				}
 				f.store.lbs[vipB] = storedLB{uid: owner.UID}
 			}
-			if err := f.view().collectReservations(f.ctx); err != nil {
-				t.Fatal(err)
-			}
-			if kind == "type exit" {
-				s := f.get()
-				if slices.Contains(s.Finalizers, lbapi.ServiceFinalizer) || !hasIngress(s, vipA) || f.store.lbs[vipB].uid != owner.UID {
-					t.Fatal("collector changed the surviving Service or its unlisted VIP")
+			err := f.view().collectReservations(f.ctx)
+			if kind != "type exit" {
+				if !errors.Is(err, errNoSubject) || notified || f.store.lbs[vipA].uid != owner.UID {
+					t.Fatal("unprotected orphan collected", err)
 				}
+				return
 			}
-			if _, exists := f.store.lbs[vipA]; exists || !notified {
-				t.Fatal("orphan reservation survived recovery")
+			s := f.get()
+			if err != nil || !slices.Contains(s.Finalizers, lbapi.ServiceFinalizer) || !hasIngress(s, vipA) || f.store.lbs[vipB].uid != owner.UID || notified {
+				t.Fatal("failed to restore protected original subject", err)
+			}
+			if err := f.step(); !errors.Is(err, errOwnership) || f.store.lbs[vipA].uid != owner.UID {
+				t.Fatal("incomplete sibling identity permitted cleanup", err)
+			}
+			f.store.lbs[vipB] = foreignLB("verified-other")
+			f.steps(2)
+			if _, exists := f.store.lbs[vipA]; exists || slices.Contains(f.get().Finalizers, lbapi.ServiceFinalizer) {
+				t.Fatal("recovered subject did not complete cleanup")
 			}
 		})
 	}
@@ -192,19 +199,19 @@ func TestOrphanDeleteFailureStopsForwarding(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.store.deleteFailure = vipA
-	if err := f.view().collectReservations(f.ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("missing delete failure: %v", err)
+	if err := f.view().collectReservations(f.ctx); !errors.Is(err, errNoSubject) {
+		t.Fatalf("missing orphan warning: %v", err)
 	}
 	obj, ok := f.store.lbs[vipA]
 	if !ok || len(obj.rules.Backends)+len(obj.rules.Ports) != 0 {
 		t.Fatal("ambiguous orphan delete left forwarding active")
 	}
 	f.store.deleteFailure = netip.Addr{}
-	if err := f.view().collectReservations(f.ctx); err != nil {
+	if err := f.view().collectReservations(f.ctx); !errors.Is(err, errNoSubject) {
 		t.Fatal(err)
 	}
-	if _, ok := f.store.lbs[vipA]; ok {
-		t.Fatal("collector did not finish deletion")
+	if _, ok := f.store.lbs[vipA]; !ok {
+		t.Fatal("collector deleted an unprotected orphan")
 	}
 }
 

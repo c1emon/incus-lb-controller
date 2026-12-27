@@ -8,29 +8,45 @@ import (
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
+	"github.com/c1emon/incus-lb-controller/internal/protection"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func (r *reconcileView) release(ctx context.Context, c *claim) error {
-	st := c.Status
+	st := c.Status.DeepCopy()
 	ip := address(c.Spec.VIP)
-	done := sameRound(c) && st.Result == lbapi.ResultReleased
-	if !r.identified(c) {
+	state := requestFacts(c).Derive()
+	if !r.identified(c) || state.Release == protection.Unverified {
 		return r.missingProgress(ctx, c)
 	}
 	if released(c) {
 		return nil
 	}
-	if !done && (!sameRound(c) || st.Reason != lbapi.ReasonReleaseInProgress) {
+	if state.Release == protection.Complete {
+		return r.report(ctx, c, st, lbapi.ResultReleased, lbapi.ReasonReleaseComplete, "protection removed")
+	}
+	if state.Release == protection.Checking {
+		p := st.Protection
+		st.Release = &lbapi.ReleaseProgress{RequestID: c.Spec.RequestID, Generation: c.Generation, Checkpoint: c.Generation, Phase: "Started", Original: p.Previous}
+		if p.Effective > 0 {
+			st.Release.Original = &lbapi.Marker{UID: p.ClaimUID, RequestID: p.RequestID, Generation: p.Effective}
+		}
 		return r.report(ctx, c, st, lbapi.ResultPending, lbapi.ReasonReleaseInProgress, "verifying release")
 	}
 	if r.unresolved(ip) {
 		return r.unknown(ctx, c, incus.ErrUncertain)
 	}
-	if !done {
-		if e := r.drop(ctx, c, ip); e != nil {
-			return r.unknown(ctx, c, e)
+	before, err := r.locations(ctx, c)
+	if err != nil {
+		return r.unknown(ctx, c, err)
+	}
+	for a, g := range before {
+		if a != ip || !r.validProtection(c, a, g) {
+			return r.unknown(ctx, c, incus.ErrConflict)
 		}
+	}
+	if e := r.drop(ctx, c, ip); e != nil {
+		return r.unknown(ctx, c, e)
 	}
 	snap, e := r.safeSnapshot(ctx, ip)
 	if e != nil && !(errors.Is(e, incus.ErrConflict) && r.verifiedSuccessor(snap, c, ip)) {
@@ -48,6 +64,7 @@ func (r *reconcileView) release(ctx context.Context, c *claim) error {
 	if len(locations) != 0 {
 		return r.unknown(ctx, c, errors.New("Claim mark remains in the VIP inventory"))
 	}
+	st.Release.Phase = "Complete"
 	if e = r.report(ctx, c, receipt{Protection: st.Protection, Release: st.Release}, lbapi.ResultReleased, lbapi.ReasonReleaseComplete, "protection removed"); e != nil {
 		return e
 	}
@@ -60,7 +77,17 @@ func (r *reconcileView) release(ctx context.Context, c *claim) error {
 // A superseded address can still carry an earlier effective generation.
 // Release is a distinct spec change and cannot itself establish protection.
 func (r *Reconciler) validProtection(c *claim, ip netip.Addr, generation int64) bool {
-	return r.claimScope(c).ValidMark(ip, generation)
+	if !r.claimScope(c).ValidMark(ip, generation) {
+		return false
+	}
+	if c.Spec.ReleasePolicy != lbapi.ReleasePolicyExplicit {
+		return true
+	}
+	if !r.identified(c) {
+		return false
+	}
+	p := c.Status.Protection
+	return p.RequestID != "" && generation == p.Generation || p.Previous != nil && p.Previous.UID == string(c.UID) && p.Previous.Generation+1 == p.Generation && p.Previous.Generation == generation && p.Previous.RequestID != "" && p.Previous.RequestID != p.RequestID
 }
 
 func (r *reconcileView) verifiedSuccessor(s incus.Snapshot, c *claim, ip netip.Addr) bool {
@@ -73,7 +100,7 @@ func (r *reconcileView) drop(ctx context.Context, c *claim, ip netip.Addr) error
 		return errors.New("cleanup address unverified")
 	}
 	s, e := r.Store.ReadVIP(ctx, r.DeploymentUID, ip)
-	cleaning := c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete || c.Spec.Intent == lbapi.IntentRelease && sameRound(c) && c.Status.Reason == lbapi.ReasonReleaseInProgress
+	cleaning := c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete || releaseStarted(c)
 	// Missing status cannot prove that an unreadable successor has no mark.
 	if errors.Is(e, incus.ErrConflict) && cleaning && r.verifiedSuccessor(s, c, ip) {
 		return nil
@@ -137,6 +164,10 @@ func (r *reconcileView) deleteClaim(ctx context.Context, c *claim) error {
 		if e = r.drop(ctx, c, a); e != nil {
 			return e
 		}
+	}
+	remaining, e := r.locations(ctx, c)
+	if e != nil || len(remaining) > 0 || len(c.Status.PendingOperations) > 0 {
+		return errors.Join(e, incus.ErrUncertain)
 	}
 	if e = r.fresh(ctx, c); e != nil {
 		return e

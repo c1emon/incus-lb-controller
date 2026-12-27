@@ -99,7 +99,7 @@ func (controller *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		// still revoke a stale success while the Kubernetes API is healthy.
 		stopErr := r.shrink(ctx)
 		if c != nil && sameRound(c) && (c.Status.Result == lbapi.ResultReserved && c.Spec.Intent != lbapi.IntentRelease ||
-			c.Spec.Intent == lbapi.IntentRelease && c.Status.Reason == lbapi.ReasonReleaseInProgress) {
+			c.Spec.Intent == lbapi.IntentRelease && releaseStarted(c)) {
 			// The Incus scan may have consumed the entire read budget.
 			writeCtx, cancel := context.WithTimeout(ctx, time.Second)
 			defer cancel()

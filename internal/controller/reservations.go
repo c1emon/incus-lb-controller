@@ -14,6 +14,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+var errNoSubject = errors.New("orphan VIP requires verification: no protected original Service")
+
 func (c *reconcileView) disableUnboundReservations(ctx context.Context, s *corev1.Service) (bool, error) {
 	leaving := !s.DeletionTimestamp.IsZero() || !Managed(s, c.WatchNamespaces)
 	owner := c.serviceOwner(s)
@@ -161,23 +163,36 @@ func (c *reconcileView) recoverReservation(ctx context.Context, res incus.Reserv
 			}
 		}
 	}
-	// The Service has no checkpoint for this reservation. Recover only the
-	// listed Incus object, without changing Service metadata or shared status.
+	// A listing is only a hint. Never attach cleanup to a replacement UID.
 	c.metrics.setCleanup(res, orphanCleanup, true)
-	if err := c.detach(ctx, res); err != nil {
-		// A denied or ambiguous DELETE can leave an active listener. The
-		// disable operation performs its own identity check before the PUT.
-		disableErr := c.stop(ctx, res)
-		if errors.Is(disableErr, incus.ErrNotFound) || errors.Is(disableErr, incus.ErrConflict) {
-			c.metrics.released(res)
-			disableErr = nil
+	snap, readErr := c.Store.ReadVIP(ctx, c.DeploymentUID, res.VIP)
+	if readErr != nil && !errors.Is(readErr, incus.ErrConflict) {
+		return false, readErr
+	}
+	if !snap.Exists || snap.Owner != res.Owner || readErr != nil {
+		if c.unresolved(res.VIP) {
+			return true, incus.ErrUncertain
 		}
-		return true, errors.Join(err, disableErr)
+		c.metrics.released(res)
+		return true, nil
 	}
-	c.metrics.released(res)
-	if c.vipReleased != nil {
-		// A new Service with the previous owner's name can also be waiting.
-		c.vipReleased(ctx, client.ObjectKey{Namespace: key.Namespace}, res.VIP)
+	if !snap.RulesKnown {
+		return false, errOwnership
 	}
-	return true, nil
+	if err != nil || c.serviceOwner(&s) != res.Owner || s.DeletionTimestamp != nil {
+		return true, errors.Join(errNoSubject, c.reduce(ctx, snap, nil))
+	}
+	if e := c.checkOthers(ctx, snap, ""); e != nil {
+		return true, errors.Join(e, c.reduce(ctx, snap, nil))
+	}
+	// Restore a non-published slot and Finalizer first. The next Service
+	// pass rechecks intent and inventory before any destructive change.
+	b := c.newBinding(&s)
+	b.InventoryPending = true
+	b.Families[addressFamily(res.VIP)] = &familyBinding{Candidate: res.VIP, PreexistingIngress: hasIngress(&s, res.VIP)}
+	run := newReconcilePass(c, c.storeFor(&s), &s, b)
+	if _, e := run.saveBinding(ctx); e != nil {
+		return true, errors.Join(e, c.reduce(ctx, snap, nil))
+	}
+	return true, c.stop(ctx, res)
 }

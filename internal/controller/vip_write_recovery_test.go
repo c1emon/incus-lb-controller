@@ -354,7 +354,7 @@ func TestRenewalRestoreDisputeSurvivesFailover(t *testing.T) {
 		for range 3 {
 			c = attemptClaim(t, f, c)
 		}
-		if !sameRound(c) || c.Status.Result != "Unknown" || c.Status.Reason != "ReleaseUnverified" ||
+		if c.Status.RequestID != c.Spec.RequestID || c.Status.ObservedGeneration != c.Generation || c.Status.Release != nil || c.Status.Result != "Unknown" || c.Status.Reason != "ReleaseUnverified" ||
 			pendingMethod(c.Status.PendingOperations, vipA) != "POST" {
 			t.Fatal("unverified release", c.Status)
 		}

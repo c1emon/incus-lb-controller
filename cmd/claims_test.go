@@ -286,7 +286,7 @@ func (m admissionLB) Unresolved(netip.Addr) bool            { return false }
 func (m admissionLB) UnresolvedOperation(netip.Addr) string { return "" }
 func (m admissionLB) reconcile(t *testing.T, api client.Client, dep, cidr, name string) {
 	t.Helper()
-	r := controller.Reconciler{Client: api, Reader: api, DeploymentUID: dep, WatchNamespaces: []string{"git"}, Allowed: []netip.Prefix{netip.MustParsePrefix(cidr)}, Store: m}
+	r := controller.Reconciler{Endpoint: "https://incus.example", Project: "p", Network: "n", Client: api, Reader: api, DeploymentUID: dep, WatchNamespaces: []string{"git"}, Allowed: []netip.Prefix{netip.MustParsePrefix(cidr)}, Store: m}
 	_, e := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Name: name}})
 	if e != nil {
 		t.Fatal(e)
@@ -455,7 +455,7 @@ func verifySharedClaimPolicy(t *testing.T, admin, first, second, nat, other clie
 	}
 	next := &lbapi.VIPReservationClaim{ObjectMeta: metav1.ObjectMeta{Name: "owner-b"}, Spec: lbapi.VIPReservationClaimSpec{VIP: "192.0.3.10"}}
 	must(admin.Create(ctx, next))
-	r := controller.Reconciler{Client: second, Reader: second, DeploymentUID: string(b.UID), Allowed: []netip.Prefix{netip.MustParsePrefix("192.0.3.0/24")}, WatchNamespaces: []string{"app-b"}, Store: store}
+	r := controller.Reconciler{Endpoint: "https://incus.example", Project: "p", Network: "n", Client: second, Reader: second, DeploymentUID: string(b.UID), Allowed: []netip.Prefix{netip.MustParsePrefix("192.0.3.0/24")}, WatchNamespaces: []string{"app-b"}, Store: store}
 	// Wait for the updated policy and role binding to reach admission.
 	for {
 		probe := next.DeepCopy()

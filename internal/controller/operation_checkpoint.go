@@ -9,6 +9,7 @@ import (
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
+	core "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -26,7 +27,7 @@ func (s operationSubject) reload(ctx context.Context, r *reconcileView) (operati
 		}
 		return operationSubject{claim: &c}, nil
 	}
-	live := s.service.DeepCopy()
+	live := new(core.Service)
 	if e := r.Reader.Get(ctx, client.ObjectKeyFromObject(s.service), live); e != nil {
 		return operationSubject{}, e
 	}
@@ -76,6 +77,9 @@ func (r *reconcileView) saveRecord(ctx context.Context, s operationSubject, p lb
 		next.Annotations[lbapi.BindingAnnotation] = string(raw)
 		err = r.Client.Patch(ctx, next, client.MergeFromWithOptions(s.service, client.MergeFromWithOptimisticLock{}))
 		updated = operationSubject{service: next, binding: &b}
+		if err == nil && next.Annotations[lbapi.BindingAnnotation] != string(raw) {
+			return s, incus.ErrConflict
+		}
 	}
 	if err != nil {
 		live, e := s.reload(ctx, r)
@@ -87,6 +91,9 @@ func (r *reconcileView) saveRecord(ctx context.Context, s operationSubject, p lb
 			// without sending, and may revoke only this exact unsent attempt.
 			_, cancelErr := r.advance(ctx, live, address(p.VIP), p.Operation.ID, "Dispatching", "Settled", incus.Unsent)
 			return s, errors.Join(err, cancelErr)
+		}
+		if !sameCheckpoint(updated, live) {
+			return s, incus.ErrConflict
 		}
 		updated = live
 	}
@@ -129,4 +136,18 @@ func (r *reconcileView) advance(ctx context.Context, s operationSubject, ip neti
 		p.Operation = &next
 	}
 	return r.saveRecord(ctx, s, p, to == "Dispatching")
+}
+
+// A read after a lost response can confirm progress, never adopt a
+// concurrent change of intent as authority for the original plan.
+func sameCheckpoint(expected, actual operationSubject) bool {
+	a, b := expected.object(), actual.object()
+	if a.GetGeneration() != b.GetGeneration() || !equality.Semantic.DeepEqual(a.GetDeletionTimestamp(), b.GetDeletionTimestamp()) ||
+		!maps.Equal(a.GetAnnotations(), b.GetAnnotations()) || !maps.Equal(a.GetLabels(), b.GetLabels()) || !equality.Semantic.DeepEqual(a.GetFinalizers(), b.GetFinalizers()) {
+		return false
+	}
+	if expected.claim != nil {
+		return expected.claim.Status.Equal(actual.claim.Status) && equality.Semantic.DeepEqual(expected.claim.Spec, actual.claim.Spec)
+	}
+	return equality.Semantic.DeepEqual(expected.service.Spec, actual.service.Spec) && equality.Semantic.DeepEqual(expected.service.Status, actual.service.Status)
 }

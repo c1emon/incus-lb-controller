@@ -9,7 +9,7 @@
 3. [RBAC](../config/rbac/common/access.yaml) 允许按名称读取控制器 namespace 的 UID，将 Node 读取授予集群范围，通过公共 ClusterRole 定义 Service、状态、EndpointSlice 和业务事件权限，Lease 权限授予控制器 namespace。调整 namespace 时同步修改 Deployment、ConfigMap generator、Role、RoleBinding、ClusterRole 中的 namespace resourceNames 及绑定的 ServiceAccount 引用。
 4. 从仓库根目录运行 `kubectl kustomize <安装目录>`，核对生成的 ConfigMap 中的 Incus 目标、VIP 范围、节点选择器和业务 namespace，并核对对应的应用 RBAC 绑定。在选定集群执行 `kubectl apply -k <安装目录>`。Deployment 的 `--config` 指向只读挂载的 ConfigMap，TLS 文件来自独立的只读 Secret 卷。两者在启动时加载，更新后滚动重启。每个副本完成 Incus 认证、API 能力检查和目标 OVN 网络校验，并同步 Service、Node、EndpointSlice 三类缓存后，`/readyz` 探针才会通过。多副本在 Downward API 提供的 Pod namespace 竞争同一个 `incus-lb-controller` Lease，备用副本也可就绪，获选副本执行调谐。
 
-两个安装入口均包含[集群级 Claim 资源](../config/claims)。新集群先安装 `config/claims`，等 CRD 就绪再部署控制器。受限模式只扩大到集群级读取和监听 Claim、维护普通 Claim 清理标记、更新 Claim 状态，Service 和 EndpointSlice 权限仍按业务 namespace 授予。外部消费者另行授权，步骤见[安装与授权](claims.md)。更换部署 namespace 时同步更新共享策略的 LB 用户名和 Claim 绑定。多部署统一维护共享资源，分别使用独立的控制器 namespace、互不重叠的 VIP 范围和业务 namespace。
+两个安装入口均包含[集群级 Claim 资源](../config/claims)。新集群先安装 `config/claims`，等 CRD 就绪再部署控制器。受限模式需要集群级读取和监听 Claim、维护普通 Claim 清理标记、单向消耗 Explicit 初始注解、更新 Claim 状态、核验 Service 准入和自身身份，Service 和 EndpointSlice 权限仍按业务 namespace 授予。外部消费者另行授权，步骤见[安装与授权](claims.md)。更换部署 namespace 时同步更新共享策略的 LB 用户名和 Claim 绑定。多部署统一维护共享资源，分别使用独立的控制器 namespace、互不重叠的 VIP 范围和业务 namespace。
 
 Claim 独立监听，`/readyz` 通过不代表 Claim 已同步或地址可以接管。切主后先核实 Claim、Incus 清单和现有 Service 绑定。Claim API 不可读时仍尝试关闭可核实的旧转发，暂停新增分配、发布、解绑、删除 LB 和确认释放。先检查 CRD、角色绑定及列表权限，再核实实际状态。
 
@@ -113,3 +113,16 @@ sum(rate(incus_lb_controller_incus_api_errors_total[5m]))
 kubectl get events -A --field-selector involvedObject.kind=Service,reason=NoEligibleBackends \
   -o custom-columns='NAMESPACE:.metadata.namespace,SERVICE:.involvedObject.name,MESSAGE:.message'
 ```
+
+## VIP 保护协议故障处置
+
+切换与回退先执行[只读核查](claims.md#旧测试协议切换与回退)。禁止混跑或自动接管旧协议。两套安装均须保留共享 Service 策略、Deny 绑定、预检读取权限和身份自查权限。Explicit 初始注解只能由 LB 在检查点持久化后移除。
+
+| 现象 | 核实与处理 |
+| --- | --- |
+| 首次读取失败、切主 | 恢复 API，按初始凭据和 protection 核实原轮。不得根据 watch、公开消息或 ManagedFields 补历史。 |
+| Service 准入未生效 | 恢复共享策略、受信身份及绑定，检查缺口期间原 UID 的保障和未决记录。保留紧急停转。 |
+| 旧 Service 消失或同名重建 | 只关闭核实失效的自有转发，保留 LB、保护和归属线索，人工核实后处理。不得借新 UID 执行旧清理。 |
+| Prepared 或 Settled | 恢复读取，控制器按原操作版本撤销未发计划或复核实际状态。不重放旧请求体。 |
+| Dispatching 或 emergencyStop | 依照[人工核实步骤](claims.md#未决操作人工核实)分别核清迟到与回滚风险。禁止整体清空或仅凭重启解阻。 |
+| 端点误投 | 独立核对每个协议的原监听和后端。连带停转不能单独证明保护失效。 |

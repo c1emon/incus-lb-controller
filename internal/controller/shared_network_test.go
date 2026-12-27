@@ -148,7 +148,7 @@ func TestRestartCollectsAcrossWatchedNamespacesWithoutServices(t *testing.T) {
 			_, first := f.store.lbs[vipA]
 			_, second := f.store.lbs[vipB]
 			_, outside := f.store.lbs[vipC]
-			if first || second || outside != tc.wantOutside {
+			if !first || !second || !outside {
 				t.Fatalf("unexpected surviving reservations: %+v", f.store.lbs)
 			}
 		})

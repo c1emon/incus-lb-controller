@@ -24,6 +24,29 @@ func (r *reconcileView) fresh(ctx context.Context, c *claim) error {
 }
 
 func (r *reconcileView) report(ctx context.Context, c *claim, st receipt, result, reason, msg string) error {
+	st = st.DeepCopy()
+	if c.Spec.Intent == lbapi.IntentReserve && (result == lbapi.ResultReserved || result == lbapi.ResultInvalidated) {
+		if !r.identified(c) || !sameRound(c) || st.Protection == nil {
+			return errors.New("unverified request instance")
+		}
+		p := st.Protection
+		if result == lbapi.ResultReserved {
+			if !requestFacts(c).Derive().CanConfirm(c.DeletionTimestamp != nil, true, true) || r.unresolved(address(c.Spec.VIP)) {
+				return incus.ErrUncertain
+			}
+			p.History = "Confirmed"
+			p.Previous = nil
+		} else {
+			if p.History != "Confirmed" && p.History != "Invalidated" {
+				return errors.New("unconfirmed interruption")
+			}
+			p.History = "Invalidated"
+		}
+		p.Effective = p.Generation
+	}
+	if c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete && result == lbapi.ResultReserved {
+		st.Protection = &lbapi.Protection{Version: lbapi.ProtectionVersion, DeploymentUID: r.DeploymentUID, ClaimUID: string(c.UID), VIP: c.Spec.VIP, Generation: c.Generation, Effective: c.Generation, History: "Confirmed"}
+	}
 	st.ObservedGeneration = c.Generation
 	st.RequestID = c.Spec.RequestID
 	st.Result = result
@@ -76,58 +99,14 @@ func (r *reconcileView) claimFailure(ctx context.Context, c *claim, e error) err
 	return err
 }
 
-func sameRound(c *claim) bool {
-	st := c.Status
-	return st.RequestID == c.Spec.RequestID && (st.ObservedGeneration == c.Generation || c.DeletionTimestamp != nil && st.ObservedGeneration+1 == c.Generation)
-}
-
-func history(c *claim) string {
-	if !sameRound(c) {
-		if c.Status.Result == lbapi.ResultInvalidated && c.Status.RequestID != c.Spec.RequestID && c.Status.ObservedGeneration+1 == c.Generation {
-			return lbapi.ReasonReserveUnverified
-		}
-		if c.Status.Result == "" && c.Generation == 1 {
-			for _, field := range c.ManagedFields {
-				if field.Subresource == "status" {
-					return lbapi.ReasonReserveHistoryUnknown
-				}
-			}
-			return lbapi.ReasonReserveUnverified
-		}
-		return lbapi.ReasonReserveHistoryUnknown
-	}
-	switch c.Status.Result {
-	case lbapi.ResultReserved:
-		return lbapi.ReasonPreviouslyReserved
-	case lbapi.ResultPending, lbapi.ResultRejected:
-		return lbapi.ReasonReserveUnverified
-	case lbapi.ResultUnknown:
-		if c.Status.Reason == lbapi.ReasonPreviouslyReserved || c.Status.Reason == lbapi.ReasonReserveUnverified {
-			return c.Status.Reason
-		}
-	}
-	return lbapi.ReasonReserveHistoryUnknown
-}
-
 func (r *reconcileView) unknown(ctx context.Context, c *claim, e error) error {
 	if c.Status.Result == lbapi.ResultReleased && sameRound(c) {
 		return e
 	}
-	reason := history(c)
-	if c.Status.Result == "" {
-		locations, err := r.locations(ctx, c)
-		if err != nil && !errors.Is(err, incus.ErrConflict) && c.Spec.Intent == lbapi.IntentReserve &&
-			c.Status.Equal(receipt{}) && reason == lbapi.ReasonReserveUnverified && !r.unresolved(address(c.Spec.VIP)) {
-			// Preserve the first-read evidence until we can rule out a lost receipt.
-			return errors.Join(e, err)
-		}
-		if err != nil || len(locations) > 0 {
-			reason = lbapi.ReasonReserveHistoryUnknown
-		}
-	}
+	reason := historyReason(c)
 	if c.Spec.Intent == lbapi.IntentRelease {
 		reason = lbapi.ReasonReleaseUnverified
-		if sameRound(c) && c.Status.Reason == lbapi.ReasonReleaseInProgress {
+		if sameRound(c) && releaseStarted(c) {
 			reason = lbapi.ReasonReleaseInProgress
 		}
 	} else if c.Status.Result == lbapi.ResultInvalidated {

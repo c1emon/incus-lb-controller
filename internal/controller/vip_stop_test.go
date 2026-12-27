@@ -233,3 +233,42 @@ func TestSameEndpointEvidenceAcrossEntries(t *testing.T) {
 		})
 	}
 }
+
+func TestWholeStopDoesNotInvalidateLegalSibling(t *testing.T) {
+	f, m := claimFixture(t)
+	f.edit(func(s *corev1.Service) {
+		s.Spec.Ports = []corev1.ServicePort{
+			{Name: "tcp", Protocol: corev1.ProtocolTCP, Port: 443, NodePort: 31443},
+			{Name: "udp", Protocol: corev1.ProtocolUDP, Port: 443, NodePort: 31444},
+		}
+	})
+	f.steps(5)
+	tcp, udp := explicit("tcp", f.get()), explicit("udp", f.get())
+	tcp.Spec.ServicePort, udp.Spec.ServicePort, udp.Spec.Protocol = 443, 443, "UDP"
+	tcp = makeClaim(t, f, tcp)
+	udp = makeClaim(t, f, udp)
+	m.blocked = vipA
+	v := f.view()
+	if err := v.prune(f.ctx, f.get()); err != nil || len(m.lbs[vipA].rules.Ports) != 2 {
+		t.Fatal("dispute alone stopped listeners", err)
+	}
+	misroute(t, f, m)
+	v = f.view()
+	if err := v.prune(f.ctx, f.get()); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.lbs[vipA].rules.Ports) != 0 || len(m.lbs[vipA].rules.Backends) != 0 || len(m.marks[vipA]) != 2 {
+		t.Fatal("incomplete stop")
+	}
+	for _, mark := range m.marks[vipA] {
+		if mark.UID == "tcp" && mark.InvalidationPending != "Confirmed" || mark.UID == "udp" && mark.InvalidationPending != "" {
+			t.Fatal("incorrect attribution", mark)
+		}
+	}
+	f.restart()
+	tcp = attemptClaim(t, f, tcp)
+	udp = attemptClaim(t, f, udp)
+	if tcp.Status.Result != "Invalidated" || udp.Status.Result != "Reserved" {
+		t.Fatal(tcp.Status, udp.Status)
+	}
+}

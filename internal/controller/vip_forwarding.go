@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/c1emon/incus-lb-controller/internal/incus"
+	"github.com/c1emon/incus-lb-controller/internal/protection"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -121,24 +122,37 @@ func retainedRules(s *corev1.Service, rules incus.Rules) incus.Rules {
 }
 
 func (r *reconcileView) reduce(ctx context.Context, snap incus.Snapshot, s *corev1.Service) error {
-	if !snap.RulesKnown {
+	if !snap.RulesKnown || !snap.Exists || snap.Owner.DeploymentUID != r.DeploymentUID || !r.allowedAddress(snap.VIP) {
 		return errors.New("cannot verify forwarding rules")
 	}
 	keep := retainedRules(s, snap.Rules)
 	if incus.EqualRules(snap.Rules, keep) {
 		return nil
 	}
-	// An uncertain write permits a full stop only. Leave unrelated VIPs
-	// alone and preserve the owner and every outstanding protection.
+	facts := protection.Facts{Owner: protection.Present, Rules: protection.Present, Pending: protection.Absent, Impact: protection.Revoked, Prunable: s != nil}
 	if r.unresolved(snap.VIP) {
-		keep = incus.Rules{}
+		facts.Pending = protection.Present
+	}
+	decision := facts.Decide(protection.Stop)
+	if !decision.Allowed() {
+		return errors.New(decision.Missing)
 	}
 	n := snap.Clone()
 	n.Rules = keep
+	// Compute events against the unsafe subset before expanding the
+	// physical stop. A legal sibling is not evidence of misdelivery.
 	direct := r.recordStop(ctx, snap, &n)
+	if decision.WholeVIP {
+		n.Rules = incus.Rules{}
+	}
 	var sent bool
 	err := r.execute(ctx, snap, n, "", nil, &sent)
 	if err != nil && !sent {
+		for _, m := range n.Claims[len(snap.Claims):] {
+			if c := r.claims.uid(m.UID); c != nil && m.InvalidationPending == "Confirmed" {
+				direct = append(direct, c)
+			}
+		}
 		err = r.emergency(ctx, snap, n)
 	}
 	if err == nil && r.notify != nil && slices.ContainsFunc(n.Claims, func(m incus.Mark) bool {

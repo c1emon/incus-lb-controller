@@ -8,6 +8,7 @@ import (
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
+	"github.com/c1emon/incus-lb-controller/internal/protection"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -65,22 +66,14 @@ func (r *reconcileView) invalid(ctx context.Context, c *claim) error {
 	return r.report(ctx, c, c.Status, lbapi.ResultInvalidated, lbapi.ReasonProtectionInterrupted, "a new Reserve request is required")
 }
 
-func protectionGeneration(c *claim) int64 {
-	generation := c.Status.ObservedGeneration
-	if c.DeletionTimestamp != nil && generation == c.Generation && generation > 1 {
-		generation--
-	}
-	return generation
-}
-
 func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, error) {
 	ip := address(c.Spec.VIP)
 	st := c.Status
 	uid := string(c.UID)
 	s, e := r.safeSnapshot(ctx, ip)
-	knownInvalid := st.Result == lbapi.ResultInvalidated && sameRound(c)
+	knownInvalid := requestFacts(c).Derive().History == protection.Invalidated
 	if e != nil {
-		if errors.Is(e, incus.ErrConflict) && history(c) == lbapi.ReasonPreviouslyReserved {
+		if errors.Is(e, incus.ErrConflict) && requestFacts(c).Derive().History == protection.Confirmed {
 			return true, r.invalid(ctx, c)
 		}
 		if knownInvalid {
@@ -100,11 +93,10 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 	}
 	if i >= 0 && s.Claims[i].InvalidationPending != "" {
 		m := s.Claims[i]
-		if st.Result == lbapi.ResultInvalidated && st.ObservedGeneration >= m.Generation &&
-			(sameRound(c) || st.ObservedGeneration+1 == c.Generation && st.RequestID != c.Spec.RequestID) {
+		if (knownInvalid || renewingRequest(c)) && m.Generation == protectionGeneration(c) {
 			return true, r.clearEvent(ctx, c, s, i)
 		}
-		if m.InvalidationPending == "Confirmed" && sameRound(c) && history(c) == lbapi.ReasonPreviouslyReserved &&
+		if m.InvalidationPending == "Confirmed" && sameRound(c) && requestFacts(c).Derive().History == protection.Confirmed &&
 			(m.Generation == c.Generation || c.DeletionTimestamp != nil && m.Generation+1 == c.Generation) {
 			return true, r.invalid(ctx, c)
 		}
@@ -113,20 +105,27 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 	if r.unresolved(ip) {
 		return true, r.unknown(ctx, c, incus.ErrUncertain)
 	}
-	renewing := st.Result == lbapi.ResultInvalidated && !sameRound(c) && st.RequestID != c.Spec.RequestID && st.ObservedGeneration+1 == c.Generation
+	renewing := renewingRequest(c)
 	if renewing && i >= 0 {
+		if s.Claims[i].Generation != protectionGeneration(c) {
+			return true, incus.ErrConflict
+		}
+		st = st.DeepCopy()
+		p := st.Protection
+		p.Previous = &lbapi.Marker{UID: p.ClaimUID, Generation: p.Generation, RequestID: p.RequestID}
+		p.Generation, p.RequestID, p.History, p.Effective = c.Generation, c.Spec.RequestID, "Unconfirmed", 0
 		return true, r.report(ctx, c, st, lbapi.ResultPending, lbapi.ReasonCheckingRequest, "checking new Reserve")
 	}
 	// Restore the old hold before acknowledging a new round. A lost LB
 	// during a pending renewal must not turn this into a fresh allocation.
-	restoreHold := renewing || (i < 0 && sameRound(c) && history(c) == lbapi.ReasonReserveUnverified && refers(c, ip) && c.Generation > 1)
-	if !restoreHold && !knownInvalid && history(c) == lbapi.ReasonReserveUnverified && !(st.Result == "" && i >= 0) {
+	restoreHold := renewing || (i < 0 && sameRound(c) && requestFacts(c).Derive().History == protection.First && refers(c, ip) && c.Generation > 1)
+	if !restoreHold && !knownInvalid && requestFacts(c).Derive().History == protection.First && !(st.Result == "" && i >= 0) {
 		if c.DeletionTimestamp != nil {
 			return true, r.report(ctx, c, st, lbapi.ResultRejected, lbapi.ReasonDeleting, "waiting for Release")
 		}
 		return false, nil
 	}
-	if !restoreHold && !knownInvalid && history(c) != lbapi.ReasonPreviouslyReserved {
+	if !restoreHold && !knownInvalid && requestFacts(c).Derive().History != protection.Confirmed {
 		return true, r.report(ctx, c, st, lbapi.ResultUnknown, lbapi.ReasonReserveHistoryUnknown, "cannot recover confirmation history")
 	}
 	if s.Exists && !s.RulesKnown {
@@ -164,7 +163,7 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 	if i < 0 {
 		// Do not mask an interruption for a sibling by immediately rebuilding.
 		for _, other := range r.claims {
-			if other.UID != c.UID && address(other.Spec.VIP) == ip && other.Spec.Intent == lbapi.IntentReserve && history(other) == lbapi.ReasonPreviouslyReserved && !s.Exists {
+			if other.UID != c.UID && address(other.Spec.VIP) == ip && other.Spec.Intent == lbapi.IntentReserve && requestFacts(other).Derive().History == protection.Confirmed && !s.Exists {
 				if err := r.invalid(ctx, other); err != nil {
 					return true, err
 				}
@@ -209,7 +208,7 @@ func (r *reconcileView) recoverExplicit(ctx context.Context, c *claim) (bool, er
 func (r *reconcileView) beforeRepair(ctx context.Context, c *claim, ip netip.Addr, s incus.Snapshot, e error) error {
 	var failures error
 	for _, x := range r.claims {
-		if x.UID == c.UID || x.Spec.Intent != lbapi.IntentReserve || address(x.Spec.VIP) != ip || history(x) != lbapi.ReasonPreviouslyReserved {
+		if x.UID == c.UID || x.Spec.Intent != lbapi.IntentReserve || address(x.Spec.VIP) != ip || requestFacts(x).Derive().History != protection.Confirmed {
 			continue
 		}
 		if errors.Is(e, incus.ErrConflict) || e == nil && !s.Exists {
@@ -258,7 +257,17 @@ func (r *reconcileView) restoreLocations(ctx context.Context, c *claim) (bool, e
 		return false, e
 	}
 	st := c.Status
-	if len(known) > 2 {
+	var slots []netip.Addr
+	for _, raw := range []string{st.CurrentVIP, st.CandidateVIP, st.RetiringVIP} {
+		if raw != "" {
+			slots = append(slots, address(raw))
+		}
+	}
+	var marks []protection.Location
+	for ip, g := range known {
+		marks = append(marks, protection.Location{Deployment: r.DeploymentUID, VIP: ip, Generation: g})
+	}
+	if _, ok := r.claimScope(c).Collect(slots, marks, true); !ok {
 		return false, errors.New("ambiguous Claim inventory")
 	}
 	for a, g := range known {

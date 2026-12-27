@@ -86,12 +86,6 @@ func (p *reconcilePass) saveBinding(ctx context.Context) (bool, error) {
 		delete(s.Annotations, lbapi.BindingAnnotation)
 		s.Finalizers = slices.DeleteFunc(s.Finalizers, func(f string) bool { return f == lbapi.ServiceFinalizer })
 	} else {
-		// Once retired, a legacy address must meet the full identity check if
-		// requested again. Preserve the store's snapshot for this pass.
-		p.b.LegacyVIPs = slices.DeleteFunc(slices.Clone(p.b.LegacyVIPs), func(addr netip.Addr) bool {
-			fb := p.b.Families[addressFamily(addr)]
-			return fb == nil || !slices.Contains(fb.addresses(), addr)
-		})
 		records, sources := readPublications(s)
 		for f, fb := range p.b.Families {
 			if !p.frozen[f] && fb.Current.IsValid() && records[f] == fb.Current {

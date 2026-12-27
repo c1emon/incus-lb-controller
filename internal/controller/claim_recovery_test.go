@@ -8,6 +8,7 @@ import (
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
+	"github.com/c1emon/incus-lb-controller/internal/protection"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -307,7 +308,7 @@ func TestServiceBeforeHistoryRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			c = runClaim(t, f, c, 0)
-			if mode == "lost-marker" && history(c) != lbapi.ReasonReserveHistoryUnknown {
+			if mode == "lost-marker" && requestFacts(c).Derive().History != protection.Unknown {
 				t.Fatal("missing history fixture")
 			}
 			s.UID = "replacement"
@@ -407,5 +408,40 @@ func TestMisdeletedReserveUsesOriginalGeneration(t *testing.T) {
 	c = runClaim(t, f, c, 2)
 	if c.Status.Result != "Reserved" || c.Status.ObservedGeneration != c.Generation || c.Status.LastTransitionTime != original.LastTransitionTime || m.marks[vipA][0].Generation != original.ObservedGeneration {
 		t.Fatal(c.Status)
+	}
+}
+
+func TestReusedRequestIDNeedsFreshQualification(t *testing.T) {
+	f, m := claimFixture(t)
+	f.steps(5)
+	c := explicit("round", f.get())
+	c.Spec.RequestID = "A"
+	c = makeClaim(t, f, c)
+	for _, id := range []string{"B", "A"} {
+		if c.Status.Result != "Reserved" || c.Status.Protection.Generation != c.Generation {
+			t.Fatal("missing confirmation", c.Status)
+		}
+		m.marks[vipA][0].InvalidationPending = "Confirmed"
+		c = runClaim(t, f, c, 1)
+		if c.Status.Result != "Invalidated" || c.Status.Protection.History != "Invalidated" {
+			t.Fatal("not invalidated", c.Status)
+		}
+		c.Spec.RequestID = id
+		c.Generation++
+		if e := f.k.Update(f.ctx, c); e != nil {
+			t.Fatal(e)
+		}
+		f.restart()
+		c = runClaim(t, f, c, 2)
+		if c.Status.Result != "Pending" || c.Status.Protection.Generation != c.Generation || c.Status.Protection.History != "Unconfirmed" || m.marks[vipA][0].InvalidationPending != "" {
+			t.Fatal("inherited evidence", c.Status)
+		}
+		if id == "A" {
+			f.edit(func(s *corev1.Service) { s.Spec.Ports[0].Port = 81 })
+		}
+		c = attemptClaim(t, f, c)
+	}
+	if c.Status.Result == "Reserved" || c.Status.Protection.Effective != 0 || c.Status.Protection.Generation != 3 || m.marks[vipA][0].Generation != 2 {
+		t.Fatal("reused A inherited authority", c.Status)
 	}
 }

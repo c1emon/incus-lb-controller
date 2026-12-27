@@ -8,7 +8,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func (r *reconcileView) identified(c *claim) bool {
+func (r *Reconciler) identified(c *claim) bool {
 	p := c.Status.Protection
 	return p != nil && p.Version == lbapi.ProtectionVersion && p.DeploymentUID == r.DeploymentUID && p.ClaimUID == string(c.UID) && p.VIP == c.Spec.VIP && p.Generation > 0 && p.Generation <= c.Generation
 }

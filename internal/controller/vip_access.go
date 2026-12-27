@@ -9,6 +9,7 @@ import (
 
 	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
 	"github.com/c1emon/incus-lb-controller/internal/incus"
+	"github.com/c1emon/incus-lb-controller/internal/protection"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -89,12 +90,12 @@ func (r *reconcileView) access(ctx context.Context, snap incus.Snapshot, cs clai
 			return incus.ErrConflict
 		}
 		if !committed && c.Generation != m.Generation && !(svc != nil && c.Spec.Intent == lbapi.IntentReserve && m.Generation+1 == c.Generation &&
-			sameRound(c) && history(c) == lbapi.ReasonReserveUnverified && refers(c, ip) && matches(c.Spec.ServiceRef, svc)) {
+			sameRound(c) && requestFacts(c).Derive().History == protection.First && refers(c, ip) && matches(c.Spec.ServiceRef, svc)) {
 			return incus.ErrConflict
 		}
 		// A rebuilt marker cannot prove continuity. The Service key may
 		// run before the Claim key has reported the lost history.
-		if c.Spec.Intent == lbapi.IntentReserve && (c.Status.Result == "" || history(c) == lbapi.ReasonReserveHistoryUnknown) {
+		if c.Spec.Intent == lbapi.IntentReserve && (c.Status.Result == "" || requestFacts(c).Derive().History == protection.Unknown) {
 			return incus.ErrConflict
 		}
 		active = append(active, c.Spec.ServiceRef)
@@ -121,7 +122,7 @@ func (r *reconcileView) access(ctx context.Context, snap incus.Snapshot, cs clai
 			// A rejected first request with no mark has no protection to extend.
 			continue
 		}
-		if c.Spec.Intent == lbapi.IntentRelease || c.Spec.ReleasePolicy == lbapi.ReleasePolicyExplicit && (c.DeletionTimestamp != nil || c.Status.Result == lbapi.ResultInvalidated || history(c) != lbapi.ReasonReserveUnverified) {
+		if c.Spec.Intent == lbapi.IntentRelease || c.Spec.ReleasePolicy == lbapi.ReleasePolicyExplicit && (c.DeletionTimestamp != nil || c.Status.Result == lbapi.ResultInvalidated || requestFacts(c).Derive().History != protection.First) {
 			return incus.ErrConflict
 		}
 		if c.DeletionTimestamp != nil || c.Spec.RequireAllocated || !eligible(c.Spec.ServiceRef) {

@@ -17,6 +17,13 @@ func planOperation(s operationSubject, a, b incus.Snapshot) lbapi.Operation {
 	op := lbapi.Operation{ID: string(uuid.NewUUID()), Phase: "Prepared", SourceVersion: obj.GetResourceVersion(), Generation: obj.GetGeneration(), Method: "PUT", Action: "Protection", OriginalOwner: a.Owner.UID, TargetOwner: b.Owner.UID, Postcondition: "VerifyProtection"}
 	if s.claim != nil {
 		op.RequestID = s.claim.Spec.RequestID
+		if sameRound(s.claim) {
+			f := requestFacts(s.claim)
+			op.Generation = f.Reserve.Generation
+			if f.Releasing {
+				op.Generation = f.ReleaseKey.Generation
+			}
+		}
 	}
 	switch {
 	case !b.Exists:
@@ -60,6 +67,9 @@ func (r *reconcileView) checkDispatch(ctx context.Context, s operationSubject, i
 	services, e := r.services(ctx)
 	if e != nil {
 		return e
+	}
+	if !stableClaims(r.claims, cs.forScope(r.Reconciler), s, ip) {
+		return incus.ErrConflict
 	}
 	set, e := r.inventory(cs, services)
 	if e != nil {
@@ -153,4 +163,21 @@ func (r *reconcileView) execute(ctx context.Context, old, next incus.Snapshot, u
 		active.Annotations[lbapi.BindingAnnotation] = clean.service.Annotations[lbapi.BindingAnnotation]
 	}
 	return err
+}
+
+// Recheck other participants as well as the checkpoint holder. A new
+// reservation or a concurrent release invalidates the original decision.
+func stableClaims(before, after claimSet, subject operationSubject, ip netip.Addr) bool {
+	for _, set := range []claimSet{before, after} {
+		for name, c := range set {
+			if subject.claim != nil && subject.claim.UID == c.UID || address(c.Spec.VIP) != ip && !refers(c, ip) {
+				continue
+			}
+			a, b := before[name], after[name]
+			if a == nil || b == nil || a.UID != b.UID || a.ResourceVersion != b.ResourceVersion {
+				return false
+			}
+		}
+	}
+	return true
 }

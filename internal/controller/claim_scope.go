@@ -71,7 +71,7 @@ func refers(c *claim, ip netip.Addr) bool {
 }
 
 func released(c *claim) bool {
-	return c.Spec.Intent == lbapi.IntentRelease && c.Status.Result == lbapi.ResultReleased && c.Status.RequestID == c.Spec.RequestID && c.Generation == c.Status.ObservedGeneration
+	return releaseComplete(c) && c.Status.Result == lbapi.ResultReleased && c.Status.RequestID == c.Spec.RequestID && c.Generation == c.Status.ObservedGeneration
 }
 
 func ownerMatches(c *claim, o incus.ServiceOwner) bool {

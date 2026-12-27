@@ -37,7 +37,7 @@ func TestPendingCleanupAcrossRetirementAndOrphanRecovery(t *testing.T) {
 	f.store.lbs[vipC] = other
 	f.store.deleteFailure = vipC
 	for range 2 {
-		if err := f.view().collectReservations(f.ctx); !errors.Is(err, context.DeadlineExceeded) || m.count() != 2 || !m.cleanupEvidenceReady() {
+		if err := f.view().collectReservations(f.ctx); !errors.Is(err, errNoSubject) || m.count() != 2 || !m.cleanupEvidenceReady() {
 			t.Fatalf("orphan retry: count=%d baseline=%t err=%v", m.count(), m.cleanupEvidenceReady(), err)
 		}
 	}
@@ -90,7 +90,7 @@ func TestCleanupUnknownOwnerDelaysScanBaseline(t *testing.T) {
 		t.Fatalf("unknown ownership published a baseline: count=%d err=%v", m.count(), err)
 	}
 	f.r.Reader = f.k
-	if err := f.view().collectReservations(f.ctx); err != nil || !m.cleanupEvidenceReady() || m.count() != 0 {
+	if err := f.view().collectReservations(f.ctx); !errors.Is(err, errNoSubject) || !m.cleanupEvidenceReady() || m.count() != 1 {
 		t.Fatalf("completed scan: count=%d err=%v", m.count(), err)
 	}
 }
@@ -328,7 +328,7 @@ func TestRecoveryConfirmsRetiringVIPReassignedBeforeCleanup(t *testing.T) {
 	}
 }
 
-func TestPendingCleanupClearedByDisableAfterAmbiguousDelete(t *testing.T) {
+func TestPendingCleanupRetainedAfterAmbiguousDelete(t *testing.T) {
 	for _, reassign := range []bool{false, true} {
 		f := newReconcileFixture(t)
 		f.r.metrics = new(controllerMetrics)
@@ -337,23 +337,13 @@ func TestPendingCleanupClearedByDisableAfterAmbiguousDelete(t *testing.T) {
 		f.steps(3)
 		previous := f.store.lbs[vipA]
 		f.r.Store = ambiguousRetirementStore{f.store, reassign}
-		if err := f.step(); !errors.Is(err, context.DeadlineExceeded) || f.r.metrics.count() != 0 {
-			t.Fatalf("after disable confirmed release (reassigned=%t): count=%d err=%v", reassign, f.r.metrics.count(), err)
+		if err := f.step(); !errors.Is(err, context.DeadlineExceeded) || f.r.metrics.count() != 1 {
+			t.Fatalf("missing pending cleanup %v %d", err, f.r.metrics.count())
 		}
-		f.r.Store = unavailableRetirement{f.store, vipA}
-		if err := f.step(); !errors.Is(err, context.DeadlineExceeded) || f.r.metrics.count() != 0 {
-			t.Fatalf("stale retiring slot after release: count=%d err=%v", f.r.metrics.count(), err)
-		}
-		// If the previous owner actually reappears, a fresh inventory can
-		// establish the same pending address again.
+		f.restart()
 		f.store.lbs[vipA] = previous
-		if err := f.view().collectReservations(f.ctx); err != nil || f.r.metrics.count() != 1 {
-			t.Fatalf("after confirmed reappearance: count=%d err=%v", f.r.metrics.count(), err)
-		}
-		f.r.Store = f.store
-		f.steps(3)
-		if f.r.metrics.count() != 0 || len(f.r.metrics.targets) != 0 {
-			t.Fatal("release survived binding rotation")
+		if f.step() == nil || !f.view().unresolved(vipA) || f.store.lbs[vipA].uid != previous.uid || len(f.store.lbs[vipA].rules.Ports) != 0 {
+			t.Fatal("late delete not fenced")
 		}
 	}
 }
@@ -406,7 +396,7 @@ func TestUnboundExitReportedUntilReleaseOrAdoption(t *testing.T) {
 			t.Fatal("expected retained disabled reservation")
 		}
 		f.store.deleteFailure = vipA
-		if err := f.view().collectReservations(f.ctx); (!damaged) != errors.Is(err, context.DeadlineExceeded) || m.count() != 1 {
+		if err := f.view().collectReservations(f.ctx); err != nil || m.count() != 1 {
 			t.Fatalf("background retry (damage=%t): count=%d err=%v", damaged, m.count(), err)
 		}
 		if damaged {
@@ -417,6 +407,7 @@ func TestUnboundExitReportedUntilReleaseOrAdoption(t *testing.T) {
 			f.steps(1)
 		} else {
 			f.store.deleteFailure = netip.Addr{}
+			f.steps(2)
 			if err := f.view().collectReservations(f.ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -450,7 +441,7 @@ func TestPartiallyCompletedExitRetainsConfirmedRelease(t *testing.T) {
 	}
 }
 
-func TestGoneServiceReleasesRemainingCleanupState(t *testing.T) {
+func TestGoneServiceRetainsRemainingCleanupState(t *testing.T) {
 	f := newReconcileFixture(t)
 	m := new(controllerMetrics)
 	f.r.metrics = m
@@ -470,10 +461,10 @@ func TestGoneServiceReleasesRemainingCleanupState(t *testing.T) {
 		t.Fatal("disappearance discarded pending Incus work")
 	}
 	f.store.deleteFailure = netip.Addr{}
-	if err := f.view().collectReservations(f.ctx); err != nil {
+	if err := f.view().collectReservations(f.ctx); !errors.Is(err, errNoSubject) {
 		t.Fatal(err)
 	}
-	if len(m.targets) != 0 {
-		t.Fatal("orphan cleanup retained a checkpoint for a deleted Service")
+	if m.count() != 2 {
+		t.Fatal("unresolved orphan cleanup was not counted")
 	}
 }

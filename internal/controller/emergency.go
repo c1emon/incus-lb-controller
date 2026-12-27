@@ -76,6 +76,15 @@ func (r *reconcileView) emergency(ctx context.Context, old, n incus.Snapshot) er
 	if r.unresolved(ip) {
 		n.Rules = incus.Rules{}
 	}
+	if n.VIP != ip || len(n.Claims) < len(old.Claims) {
+		return incus.ErrConflict
+	}
+	for i, m := range old.Claims {
+		x := n.Claims[i]
+		if x.UID != m.UID || x.Generation != m.Generation || m.InvalidationPending == "Confirmed" && x != m {
+			return incus.ErrConflict
+		}
+	}
 	n.Claims = n.Claims[:len(old.Claims)]
 	res := old.Reservation
 	e := appendStop(nil)

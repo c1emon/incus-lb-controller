@@ -1,0 +1,82 @@
+package controller
+
+import (
+	lbapi "github.com/c1emon/incus-lb-controller/api/v1alpha1"
+	"github.com/c1emon/incus-lb-controller/internal/protection"
+)
+
+func requestFacts(c *claim) protection.RequestFacts {
+	uid := string(c.UID)
+	f := protection.RequestFacts{Observed: protection.Request{UID: uid, ID: c.Spec.RequestID, Generation: c.Generation}, Releasing: c.Spec.Intent == lbapi.IntentRelease, Deleting: c.DeletionTimestamp != nil, Unstarted: c.Annotations[lbapi.UnstartedAnnotation] == "v1"}
+	if p := c.Status.Protection; p != nil {
+		if p.Version != lbapi.ProtectionVersion || p.ClaimUID != uid || p.VIP != c.Spec.VIP || p.DeploymentUID == "" {
+			f.History = protection.Unknown
+			return f
+		}
+		if p.RequestID != "" || !f.Releasing || p.History != "Unconfirmed" || p.Effective != 0 {
+			f.Reserve = protection.Request{UID: p.ClaimUID, ID: p.RequestID, Generation: p.Generation}
+			f.History = protection.History(p.History)
+			f.Effective = p.Effective
+		}
+	}
+	if release := c.Status.Release; release != nil {
+		f.ReleaseKey = protection.Request{UID: uid, ID: release.RequestID, Generation: release.Generation}
+		f.Release = protection.Release(release.Phase)
+		if release.Checkpoint != release.Generation || !validOriginal(c.Status.Protection, release.Original) {
+			f.Release = protection.Unverified
+		}
+	}
+	return f
+}
+
+func sameRound(c *claim) bool {
+	f := requestFacts(c)
+	if f.Releasing {
+		return f.ReleaseKey.Matches(f.Observed, f.Deleting)
+	}
+	return f.Reserve.Matches(f.Observed, f.Deleting)
+}
+
+func historyReason(c *claim) string {
+	switch requestFacts(c).Derive().History {
+	case protection.Confirmed:
+		return lbapi.ReasonPreviouslyReserved
+	case protection.First:
+		return lbapi.ReasonReserveUnverified
+	default:
+		return lbapi.ReasonReserveHistoryUnknown
+	}
+}
+
+func renewingRequest(c *claim) bool {
+	f := requestFacts(c)
+	return !f.Releasing && f.History == protection.Invalidated && f.Derive().History == protection.First
+}
+
+func protectionGeneration(c *claim) int64 {
+	if p := c.Status.Protection; p != nil {
+		return p.Generation
+	}
+	return 0
+}
+
+func releaseStarted(c *claim) bool {
+	return c.Spec.Intent == lbapi.IntentRelease && requestFacts(c).Derive().Release == protection.Started
+}
+func releaseComplete(c *claim) bool {
+	return c.Spec.Intent == lbapi.IntentRelease && requestFacts(c).Derive().Release == protection.Complete && len(c.Status.PendingOperations) == 0
+}
+
+func validOriginal(p *lbapi.Protection, original *lbapi.Marker) bool {
+	if p == nil {
+		return false
+	}
+	expected := p.Previous
+	if p.Effective > 0 {
+		expected = &lbapi.Marker{UID: p.ClaimUID, RequestID: p.RequestID, Generation: p.Effective}
+	}
+	if expected == nil {
+		return original == nil
+	}
+	return original != nil && *original == *expected && original.UID == p.ClaimUID && original.RequestID != "" && original.Generation > 0
+}

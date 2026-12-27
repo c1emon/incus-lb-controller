@@ -157,7 +157,7 @@ func (r replicaLB) Commit(_ context.Context, old, next incus.Snapshot, _ string)
 	if !next.Exists {
 		if r.replica == 0 || s.holdTakeoverDelete {
 			s.blocked = true
-			return errors.New("injected cleanup failure")
+			return &incus.CommitError{Outcome: incus.Rejected, Err: errors.New("injected cleanup rejection")}
 		}
 		delete(s.objects, a)
 		return nil
@@ -445,7 +445,9 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 		state.Lock()
 		blocked := state.blocked
 		state.Unlock()
-		return blocked && published(next)
+		var current core.Service
+		return blocked && published(next) && api.Get(ctx, client.ObjectKeyFromObject(svc), &current) == nil &&
+			!strings.Contains(current.Annotations[lbapi.BindingAnnotation], "pendingOperations")
 	})
 	var lease coord.Lease
 	leaseKey := client.ObjectKey{Namespace: "incus-lb-system", Name: controller.LeaseName}
@@ -509,7 +511,7 @@ func testManagerTransfer(t *testing.T, reassigned bool) {
 		if reassigned {
 			retired = hasOld && reflect.DeepEqual(obj, foreign)
 		}
-		return retired && state.calls[1] > 0 && state.creates[next] == 1
+		return retired && (state.calls[1] == 0) == reassigned && state.creates[next] == 1
 	})
 	must(api.Get(ctx, leaseKey, &lease))
 	if *lease.Spec.HolderIdentity == firstHolder || !published(next) {
@@ -527,6 +529,7 @@ func verifyTimedDriftRepair(t *testing.T, api client.Client, svc *core.Service, 
 	// The binding can converge before the final Reconciled condition.
 	// Require a quiet Service for two drift intervals before injecting drift.
 	var baseline string
+	var stable core.Service
 	var stableSince time.Time
 	eventually("Service did not settle after takeover", func() bool {
 		var current core.Service
@@ -540,6 +543,7 @@ func verifyTimedDriftRepair(t *testing.T, api client.Client, svc *core.Service, 
 		}
 		if current.ResourceVersion != baseline {
 			baseline, stableSince = current.ResourceVersion, time.Now()
+			stable = current
 		}
 		return time.Since(stableSince) >= 2*time.Second
 	})
@@ -559,7 +563,13 @@ func verifyTimedDriftRepair(t *testing.T, api client.Client, svc *core.Service, 
 	if err := api.Get(ctx, client.ObjectKeyFromObject(svc), &after); err != nil {
 		t.Fatal(err)
 	}
-	if after.ResourceVersion != baseline {
-		t.Fatalf("Service changed during timer-only recovery (%s to %s)", baseline, after.ResourceVersion)
+	eventually("drift repair did not settle its journal", func() bool {
+		if err := api.Get(ctx, client.ObjectKeyFromObject(svc), &after); err != nil {
+			t.Fatal(err)
+		}
+		return after.ResourceVersion != baseline && reflect.DeepEqual(after.Annotations, stable.Annotations)
+	})
+	if !reflect.DeepEqual(after.Status, stable.Status) || !reflect.DeepEqual(after.Spec, stable.Spec) || !reflect.DeepEqual(after.Finalizers, stable.Finalizers) {
+		t.Fatal("drift repair changed public Service state")
 	}
 }

@@ -545,3 +545,30 @@ func (w releaseReceiptWriter) Update(ctx context.Context, o client.Object, opts 
 	}
 	return w.SubResourceWriter.Update(ctx, o, opts...)
 }
+
+func TestCompletedReleaseOnlyRefreshesObservation(t *testing.T) {
+	f, m := claimFixture(t)
+	c := emptyProtection(t, f, lbapi.ReleasePolicyExplicit)
+	c = runClaim(t, f, c, 2)
+	if !released(c) || c.Status.Release.Original == nil {
+		t.Fatal(c.Status)
+	}
+	generation := c.Status.Release.Generation
+	m.lbs[vipA] = foreignLB("successor")
+	if err := f.k.Delete(f.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	c = runClaim(t, f, c, 0)
+	if c.Generation == generation {
+		c.Generation++
+		if err := f.k.Update(f.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.restart()
+	f.r.Store = failedVIPRead{f.store}
+	c = runClaim(t, f, c, 1)
+	if !released(c) || c.Status.Release.Generation != generation || m.lbs[vipA].uid != "successor" {
+		t.Fatal(c.Status)
+	}
+}
