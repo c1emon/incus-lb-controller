@@ -86,7 +86,7 @@ func (r *reconcileView) emergencyFor(ctx context.Context, old, n incus.Snapshot,
 	if !old.Exists || !old.RulesKnown || old.Owner.DeploymentUID != r.DeploymentUID || old.Owner != n.Owner || !n.Exists || !r.allowedAddress(ip) {
 		return incus.ErrConflict
 	}
-	if r.unresolved(ip) {
+	if r.forwardingRisk(ip) {
 		n.Rules = incus.Rules{}
 	}
 	if n.VIP != ip || len(n.Claims) < len(old.Claims) {

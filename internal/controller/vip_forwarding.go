@@ -122,7 +122,7 @@ func retainedRules(s *corev1.Service, rules incus.Rules) incus.Rules {
 }
 
 func (r *reconcileView) reduce(ctx context.Context, snap incus.Snapshot, s *corev1.Service) error {
-	return r.reduceFor(ctx, snap, s, nil)
+	return r.reduceFor(ctx, snap, s, r.initiator)
 }
 func (r *reconcileView) reduceFor(ctx context.Context, snap incus.Snapshot, s *corev1.Service, c *claim) error {
 	if !snap.RulesKnown || !snap.Exists || snap.Owner.DeploymentUID != r.DeploymentUID || !r.allowedAddress(snap.VIP) {
@@ -132,7 +132,11 @@ func (r *reconcileView) reduceFor(ctx context.Context, snap incus.Snapshot, s *c
 	if incus.EqualRules(snap.Rules, keep) {
 		return nil
 	}
-	facts := protection.Facts{Owner: protection.Present, Rules: protection.Present, Pending: protection.Absent, Impact: protection.Revoked, Prunable: s != nil}
+	n := snap.Clone()
+	n.Rules = keep
+	// Attribute events to the unsafe subset before expanding a physical stop.
+	direct := r.recordStop(ctx, snap, &n)
+	facts := protection.Facts{Owner: protection.Present, Rules: protection.Present, Pending: protection.Absent, Impact: protection.Revoked, Prunable: s != nil, NoForwardingRisk: !r.forwardingRisk(snap.VIP)}
 	if r.unresolved(snap.VIP) {
 		facts.Pending = protection.Present
 	}
@@ -140,11 +144,6 @@ func (r *reconcileView) reduceFor(ctx context.Context, snap incus.Snapshot, s *c
 	if !decision.Allowed() {
 		return errors.New(decision.Missing)
 	}
-	n := snap.Clone()
-	n.Rules = keep
-	// Compute events against the unsafe subset before expanding the
-	// physical stop. A legal sibling is not evidence of misdelivery.
-	direct := r.recordStop(ctx, snap, &n)
 	if decision.WholeVIP {
 		n.Rules = incus.Rules{}
 	}

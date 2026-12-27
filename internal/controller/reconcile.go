@@ -97,6 +97,7 @@ func (controller *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			}
 		}
 	}
+	r.initiator = c
 	if req.Namespace == "" && viewErr != nil {
 		// Inventory failure blocks allocation, but a scoped Claim read can
 		// still revoke a stale success while the Kubernetes API is healthy.

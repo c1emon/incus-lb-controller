@@ -11,7 +11,8 @@ import (
 // reconcileView is discarded after one queue item. Never share its
 // claims, fallback lookups or derived disputes with the next item.
 type reconcileView struct {
-	active *core.Service
+	active    *core.Service
+	initiator *claim // scoped to the current Claim queue item
 	*Reconciler
 	claims         claimSet
 	incompleteView bool

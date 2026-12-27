@@ -13,15 +13,39 @@ import (
 )
 
 func (r *reconcileView) unresolved(a netip.Addr) bool {
-	return r.inventoryErr != nil || r.disputed[a] || r.Store.Unresolved(a)
+	return len(r.operations[a]) != 0 || r.inventoryErr != nil || r.disputed[a] || r.Store.Unresolved(a)
+}
+
+// Partial reads can add blockers, never establish permission to resume.
+func (r *reconcileView) observeStopRisk(ip netip.Addr, claims claimSet, services []core.Service) {
+	set, err := r.inventory(claims, services)
+	if err != nil {
+		r.inventoryErr = errors.Join(r.inventoryErr, err)
+	}
+	if hasForwardingRisk(set[ip]) {
+		r.disputed[ip] = true
+	}
+}
+
+func (r *reconcileView) forwardingRisk(ip netip.Addr) bool {
+	if r.inventoryErr != nil || r.disputed[ip] || r.Store.Unresolved(ip) {
+		return true
+	}
+	return hasForwardingRisk(r.operations[ip])
+}
+
+func hasForwardingRisk(entries []heldOperation) bool {
+	for _, h := range entries {
+		if h.record == (lbapi.Pending{}) || risk(h.record) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *reconcileView) recoverDisputes(ctx context.Context, all claimSet) error {
-	services, e := r.services(ctx)
+	services, e := r.serviceInventory(ctx)
 	r.operations, r.inventoryErr = r.inventory(all, services)
-	for ip := range r.operations {
-		r.disputed[ip] = true
-	}
 	if e != nil || all == nil {
 		return e
 	}

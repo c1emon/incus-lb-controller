@@ -16,6 +16,15 @@ import (
 )
 
 func (r *reconcileView) services(ctx context.Context) ([]corev1.Service, error) {
+	services, err := r.serviceInventory(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return services, nil
+}
+
+// Only dispute collection may consume a partially listed namespace set.
+func (r *reconcileView) serviceInventory(ctx context.Context) ([]corev1.Service, error) {
 	ns := []string(r.WatchNamespaces)
 	if len(ns) == 0 {
 		ns = []string{""}
@@ -24,7 +33,7 @@ func (r *reconcileView) services(ctx context.Context) ([]corev1.Service, error) 
 	for _, n := range ns {
 		var list corev1.ServiceList
 		if e := r.Reader.List(ctx, &list, client.InNamespace(n)); e != nil {
-			return nil, e
+			return services, e
 		}
 		services = append(services, list.Items...)
 	}

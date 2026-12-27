@@ -28,6 +28,7 @@ func (r *reconcileView) reconcileClaim(ctx context.Context, key client.ObjectKey
 		}
 		return ctrl.Result{}, nil
 	}
+	r.initiator = &c
 	if c.Spec.ReleasePolicy == lbapi.ReleasePolicyOnDelete && len(c.Finalizers) == 0 {
 		if c.DeletionTimestamp != nil {
 			return ctrl.Result{}, nil

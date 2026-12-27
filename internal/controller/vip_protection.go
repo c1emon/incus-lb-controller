@@ -124,10 +124,14 @@ func (r *reconcileView) recordStop(ctx context.Context, s incus.Snapshot, n *inc
 	if len(s.Rules.Ports) == 0 {
 		return nil
 	}
-	services, err := r.services(ctx)
+	services, err := r.serviceInventory(ctx)
 	claims := r.claims
 	if claims == nil && r.stopHints != nil {
 		claims = r.stopHints(s.VIP)
+	}
+	r.observeStopRisk(s.VIP, claims, services)
+	if err != nil {
+		services = nil
 	}
 	for _, c := range claims {
 		if r.identified(c) && c.Spec.Intent == lbapi.IntentReserve && requestFacts(c).Derive().History == protection.Confirmed && address(c.Spec.VIP) == s.VIP && s.Index(string(c.UID)) < 0 {
